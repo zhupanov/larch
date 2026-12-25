@@ -992,6 +992,18 @@ pub struct Branch {
     pub default: bool,
 }
 
+/// Every open change that needs a branch, as references.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct OpenChanges {
+    /// Those from the branch, whatever project they target.
+    pub from: Vec<String>,
+    /// Those of the branch's project that target it.
+    pub onto: Vec<String>,
+    /// Whether the lists found the branch itself; `None` when the forge's
+    /// lists don't tell.
+    pub exists: Option<bool>,
+}
+
 /// What closed an issue.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Closer {
@@ -1380,7 +1392,18 @@ pub trait RunForge: Send + Sync {
     fn read_pause(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>>;
     fn close_change<'a>(&'a self, change: &'a str) -> RunFuture<'a, ()>;
     fn branch<'a>(&'a self, project: &'a str, name: &'a str) -> RunFuture<'a, Option<Branch>>;
-    fn delete_branch<'a>(&'a self, project: &'a str, name: &'a str) -> RunFuture<'a, ()>;
+    /// The open changes that need branch `name` of `project`, every page; a
+    /// list the forge or a page limit cuts fails the call, and so does a branch
+    /// that goes missing between two pages. A missing branch has none from it.
+    fn open_changes<'a>(&'a self, project: &'a str, name: &'a str) -> RunFuture<'a, OpenChanges>;
+    /// Delete a branch whose tip the caller just read as `tip`. GitHub deletes
+    /// it only while it is there; GitLab has no such condition.
+    fn delete_branch<'a>(
+        &'a self,
+        project: &'a str,
+        name: &'a str,
+        tip: &'a str,
+    ) -> RunFuture<'a, ()>;
     fn commit_tags<'a>(&'a self, project: &'a str, sha: &'a str) -> RunFuture<'a, Vec<String>>;
     /// The PRs or MRs that contain a commit, as references, every page. An
     /// answer that is no list, or an entry with no number, fails the call.
@@ -1687,8 +1710,12 @@ macro_rules! impl_run_forge {
                 Box::pin(self.branch(project, name))
             }
 
-            fn delete_branch<'a>(&'a self, project: &'a str, name: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, ()> {
-                Box::pin(self.delete_branch(project, name))
+            fn open_changes<'a>(&'a self, project: &'a str, name: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, $crate::implement_epic::forge::OpenChanges> {
+                Box::pin(self.open_changes(project, name))
+            }
+
+            fn delete_branch<'a>(&'a self, project: &'a str, name: &'a str, tip: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, ()> {
+                Box::pin(self.delete_branch(project, name, tip))
             }
 
             fn commit_tags<'a>(&'a self, project: &'a str, sha: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Vec<String>> {

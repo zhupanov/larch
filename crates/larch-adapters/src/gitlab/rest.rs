@@ -11,7 +11,7 @@ use larch_core::{
         GitLabJob, GitLabLinkedIssue, GitLabMember, GitLabMergeRequest, GitLabMergeRequestVersion,
         GitLabMergeStatusClass, GitLabNamespaceKind, GitLabNamespacePath, GitLabNote,
         GitLabPipeline, GitLabProject, GitLabProjectPath, GitLabProtectedBranch,
-        GitLabRepositoryFile, GitLabStateEvent, GitLabStateEventInput, GitLabUser,
+        GitLabRepositoryFile, GitLabState, GitLabStateEvent, GitLabStateEventInput, GitLabUser,
         match_head_pipeline, runs_on_merge_commit,
     },
 };
@@ -120,6 +120,13 @@ fn iid_text(iid: u64) -> Result<String, GitLabError> {
         return Err(invalid("GitLab iid must be positive"));
     }
     Ok(iid.to_string())
+}
+
+/// Whether a merge request may still need its branches: `locked` is a merge
+/// GitLab is still carrying out. One list of every state is read, since a
+/// request can go from `opened` to `locked` and back between two lists.
+const fn still_open(request: &GitLabMergeRequest) -> bool {
+    !matches!(request.state, GitLabState::Merged | GitLabState::Closed)
 }
 
 fn labels_field(labels: &[String]) -> Result<String, GitLabError> {
@@ -817,6 +824,61 @@ impl GitLabClient {
             cancellation,
         )
         .await
+    }
+
+    /// `GET merge_requests?scope=all&state=all&source_branch=`: the open
+    /// merge requests from one branch of project `source`, whatever project
+    /// they target ([`still_open`]).
+    ///
+    /// # Errors
+    /// Returns a typed error.
+    pub async fn open_merge_requests_of_source(
+        &self,
+        source: u64,
+        branch: &str,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<Vec<GitLabMergeRequest>, GitLabError> {
+        let id = source.to_string();
+        // An instance that ignores the source filter answers for every
+        // project, so the rows are filtered here too.
+        let mut found: Vec<GitLabMergeRequest> = self
+            .get_paged(
+                &["merge_requests"],
+                &[
+                    ("scope", "all"),
+                    ("state", "all"),
+                    ("source_branch", branch),
+                    ("source_project_id", &id),
+                ],
+                cancellation,
+            )
+            .await?;
+        found.retain(|request| {
+            still_open(request) && request.source_project_id.is_none_or(|from| from == source)
+        });
+        Ok(found)
+    }
+
+    /// `GET projects/:id/merge_requests?state=all&target_branch=`: the open
+    /// merge requests onto one branch ([`still_open`]).
+    ///
+    /// # Errors
+    /// Returns a typed error.
+    pub async fn open_merge_requests_onto(
+        &self,
+        project: &GitLabProjectPath,
+        branch: &str,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<Vec<GitLabMergeRequest>, GitLabError> {
+        let mut found: Vec<GitLabMergeRequest> = self
+            .get_paged(
+                &["projects", project.as_str(), "merge_requests"],
+                &[("state", "all"), ("target_branch", branch)],
+                cancellation,
+            )
+            .await?;
+        found.retain(still_open);
+        Ok(found)
     }
 
     /// `PUT projects/:id/merge_requests/:iid` with `state_event=close`.

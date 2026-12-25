@@ -568,7 +568,7 @@ pub fn children(harness: &Harness, kind: ForgeKind) -> BTreeMap<&'static str, St
     state.branches.insert(
         format!("{}:old-work", n.app),
         Branch {
-            head: String::new(),
+            head: "a11ce".repeat(8),
             protected: false,
             default: false,
         },

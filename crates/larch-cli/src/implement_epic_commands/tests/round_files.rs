@@ -4,14 +4,14 @@
 //! protocol 1's version-58 verbs on the version-58 fixture.
 #[cfg(test)]
 mod round_files_tests {
-    use super::super::{World, lines, names};
+    use super::super::{World, block_on, lines, names};
     use crate::implement_epic_commands::{
         Outcome, RoundAdoptArgs, RoundArgs, RoundFetchArgs, RoundPostArgs, Run, SettleArgs,
         binding::set_test_forge,
         bindings::set_test_var,
         round_files::{
-            read_carried, round, round_adopt, round_count, round_fetch, round_post, round_review,
-            trusted_files, write_carried,
+            post_and_adopt, read_carried, round, round_adopt, round_count, round_fetch, round_post,
+            round_review, trusted_files, write_carried,
         },
         steps::settle,
     };
@@ -303,6 +303,74 @@ mod round_files_tests {
         }
     }
 
+    /// #9784: an older GitLab triage holds a token as written. Its correction,
+    /// posted redacted, has the same items, so it counts and is fetched.
+    #[test]
+    fn a_correction_of_an_older_triage_with_a_token_counts() {
+        let (world, pr, _) = world(ForgeKind::GitLab);
+        let token = format!("ghp_{}", "a1".repeat(18));
+        own(&world, &pr, "findings-2-codex.md", "## 1. blocking: a\n");
+        own(&world, &pr, "findings-2-opus.md", "result: none\n");
+        let old = triage("codex", &token).replace("reviewers: codex\n", "");
+        own(&world, &pr, "triage-2.md", &old);
+        own(&world, &pr, "findings-2.md", "## 1. blocking: a\n");
+        lines(round_fetch(&fetch_args(&world, &[])));
+        let path = dir(&world).join("triage-2.md");
+        assert!(!path.exists(), "the older one is not in its form");
+        fs::write(&path, triage("codex opus", &token)).expect("corrected");
+        assert_eq!(
+            post(&world, &pr, "triage-2.md"),
+            [format!("posted {pr} triage-2.md")]
+        );
+        fs::remove_file(&path).expect("a new session's directory");
+        lines(round_fetch(&fetch_args(&world, &[])));
+        let fetched = fs::read_to_string(&path).expect("fetched");
+        let public = redact_issue_text_outbound(&triage("codex opus", &token)).expect("public");
+        assert_eq!(fetched, public);
+        assert_eq!(
+            post(&world, &pr, "triage-2.md"),
+            [format!("there {pr} triage-2.md")]
+        );
+    }
+
+    /// #9784: a file posted in its public form stays as it is here, byte for
+    /// byte, whether or not its last line is ended.
+    #[test]
+    fn adoption_keeps_a_private_file_byte_for_byte() {
+        for kind in KINDS {
+            for end in ["", "\n"] {
+                let (world, pr, _) = world(kind);
+                let file = "findings-2-codex.md";
+                let path = dir(&world).join(file);
+                let text = format!(
+                    "heads: {}\n## 1. blocking: a ghp_{}{end}",
+                    "a".repeat(40),
+                    "a1".repeat(18)
+                );
+                fs::write(&path, &text).expect("local");
+                post(&world, &pr, file);
+                assert_eq!(lines(adopt(&world, &pr, file)), [format!("same {file}")]);
+                let dir = dir(&world);
+                let again = block_on(post_and_adopt(
+                    world.dyn_forge(),
+                    "s1",
+                    &dir,
+                    &pr,
+                    file,
+                    1.0,
+                ));
+                assert_eq!(
+                    again,
+                    [
+                        format!("posted {file} there already"),
+                        format!("same {file}")
+                    ]
+                );
+                assert_eq!(fs::read_to_string(&path).expect("file"), text);
+            }
+        }
+    }
+
     /// #9851: a triage's name gives its round one way only, so no other name
     /// passes the check of a valid one beside it.
     #[test]
@@ -401,8 +469,8 @@ mod round_files_tests {
         for kind in KINDS {
             let (world, pr, _) = world(kind);
             let file = "answers-1.md";
-            // GitHub's adapter redacts what it posts, so the comment there
-            // differs from the file; GitLab's posts it as written.
+            // Both adapters redact what they post, so the comment there
+            // differs from the file.
             let token = format!("ghp_{}", "a1".repeat(18));
             fs::write(dir(&world).join(file), format!("text {token}\n")).expect("file");
             comment(&world, &pr, "mallory", file, &format!("text {token}\n"));
@@ -419,11 +487,7 @@ mod round_files_tests {
             assert!(refused.contains("comment-read-back-failed"), "{refused}");
             assert_eq!(bodies(&world, &pr).len(), 3, "the refused post landed");
             let landed = bodies(&world, &pr)[2].clone();
-            assert_eq!(
-                landed.contains(&token),
-                kind == ForgeKind::GitLab,
-                "{landed}"
-            );
+            assert!(!landed.contains(&token), "{landed}");
             assert_eq!(post(&world, &pr, file), [format!("there {pr} {file}")]);
             assert_eq!(bodies(&world, &pr).len(), 3);
 
@@ -433,10 +497,19 @@ mod round_files_tests {
             world.forge.state().failing.clear();
             assert_eq!(bodies(&world, &pr).len(), 3);
 
-            // On GitLab a comment with the redacted text is another text.
+            // An older GitLab post holds the text as written: the same post.
             if kind == ForgeKind::GitLab {
-                let redacted = redact_issue_text_outbound(&landed).expect("redacted");
-                assert!(!redacted.contains(&token), "{redacted}");
+                let text = fs::read_to_string(dir(&world).join(file)).expect("file");
+                let written = larch_core::implement_epic::rounds::compose_protocol_two_comment(
+                    "s1",
+                    file,
+                    &larch_core::implement_epic::rounds::describe(file),
+                    &text,
+                )
+                .expect("comment");
+                assert!(written.contains(&token));
+                let redacted = redact_issue_text_outbound(&written).expect("redacted");
+                assert_eq!(redacted, landed);
                 world
                     .forge
                     .state()
@@ -444,9 +517,9 @@ mod round_files_tests {
                     .get_mut(&pr)
                     .expect("pr")
                     .comments[2]
-                    .body = redacted;
-                assert_eq!(post(&world, &pr, file), [format!("posted {pr} {file}")]);
-                assert_eq!(bodies(&world, &pr).len(), 4);
+                    .body = written;
+                assert_eq!(post(&world, &pr, file), [format!("there {pr} {file}")]);
+                assert_eq!(bodies(&world, &pr).len(), 3);
             }
         }
     }

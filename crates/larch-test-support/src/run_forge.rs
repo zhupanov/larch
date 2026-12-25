@@ -26,9 +26,9 @@ use larch_core::implement_epic::{
         AccessTier, Account, ApprovalTarget, Approvals, AuditItem, AuditPage, Branch, BranchCommit,
         ChangeRequest, ChangeSize, ChangeState, Closer, Comment, Commit, CommitRead, DefaultCi,
         EpicView, Failure, FailureKind, ForgeKind, Gate, Issue, IssueClosure, IssueText, Kept,
-        LastEditor, LiftReport, LiftRequest, MergeResult, Mergeability, Pipeline, RebaseResult,
-        RebaseWait, RepoSettings, Requirement, Resolution, RunForge, RunFuture, SourceClone,
-        SquashPolicy, StartResult, UpdateResult,
+        LastEditor, LiftReport, LiftRequest, MergeResult, Mergeability, OpenChanges, Pipeline,
+        RebaseResult, RebaseWait, RepoSettings, Requirement, Resolution, RunForge, RunFuture,
+        SourceClone, SquashPolicy, StartResult, UpdateResult,
     },
     forge::{ApprovalLift, ApprovalSetting, AutoMerge, Review, ReviewKind},
     identity::{ObjectSource, TreeJudge},
@@ -42,7 +42,9 @@ use larch_core::implement_epic::{
     settings::MergeMethod,
     table::project_of,
 };
-use larch_core::{DONE_PREFIX, IMPLEMENTING_PREFIX, redact_issue_text_outbound};
+use larch_core::{
+    DONE_PREFIX, IMPLEMENTING_PREFIX, redact_issue_description_outbound, redact_issue_text_outbound,
+};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{
     Arc, Mutex, MutexGuard,
@@ -258,6 +260,8 @@ pub struct FakeState {
     /// The default branch's own CI per `project@sha`: each read pops one,
     /// the last repeats; none scripted reads as `None`.
     pub default_ci: BTreeMap<String, VecDeque<Option<DefaultCi>>>,
+    /// Whether a retry's answer lacks the new job's id.
+    pub lost_retry_ids: bool,
     /// The files the change that landed a commit changed, per `project@sha`.
     pub landed_files: BTreeMap<String, Vec<ChangedFile>>,
     /// A failed job's repository-fetch error, per `project#job`.
@@ -317,6 +321,9 @@ pub struct FakeState {
     /// Comment posts and filed items that land and are refused all the same, as after a
     /// read-back that failed, this many more times.
     pub landed_refusals: u32,
+    /// Closes, status writes and branch deletions, by operation name, whose
+    /// next call lands and then fails: its answer is lost.
+    pub lost_answers: BTreeSet<String>,
     /// Scripted refusals per operation name, of any kind (a child limit, a
     /// timeout, a refusal whose text names a limit): each call pops one
     /// before anything else is checked.
@@ -416,6 +423,12 @@ impl std::fmt::Debug for CallHook {
 pub struct FakeRunForge {
     kind: ForgeKind,
     state: Mutex<FakeState>,
+}
+
+/// An outbound text whose redaction could not be proved, as both adapters
+/// refuse it.
+fn unpublished(error: larch_core::IssueMutationError) -> Failure {
+    Failure::new(FailureKind::Rejected, error.to_string())
 }
 
 fn not_found(what: &str) -> Failure {
@@ -608,7 +621,16 @@ impl FakeRunForge {
         Ok(())
     }
 
-    /// Lose the answer of a write that landed, when one is scripted.
+    /// Lose the answer of `operation`, which landed, when that is scripted.
+    fn answered(&self, operation: &str) -> Result<(), Failure> {
+        if self.state().lost_answers.remove(operation) {
+            let why = format!("{operation}'s answer was lost");
+            return Err(Failure::new(FailureKind::Other, why));
+        }
+        Ok(())
+    }
+
+    /// Lose the answer of a comment or item that landed, when one is scripted.
     fn landed(&self) -> Result<(), Failure> {
         let mut state = self.state();
         if state.landed_refusals == 0 {
@@ -1323,6 +1345,8 @@ impl RunForge for FakeRunForge {
         after: &'a str,
     ) -> RunFuture<'a, ()> {
         boxed(self.check("write_epic_body").and_then(|()| {
+            // As both adapters' mutation owner does.
+            let after = redact_issue_description_outbound(after).map_err(unpublished)?;
             let mut state = self.state();
             if let Some(path) = state.watch.clone() {
                 state.watched.push(format!("write {}", path.exists()));
@@ -1345,7 +1369,7 @@ impl RunForge for FakeRunForge {
                 return Ok(());
             }
             let issue = state.issues.get_mut(epic).ok_or_else(|| not_found(epic))?;
-            after.clone_into(&mut issue.body);
+            issue.body = after;
             state.calls.push(format!("write-body {epic}"));
             drop(state);
             if lost == Some(LostWrite::Applied) {
@@ -1466,7 +1490,7 @@ impl RunForge for FakeRunForge {
                 .calls
                 .push(format!("status {issue} {}", status.as_str()));
             drop(state);
-            Ok(())
+            self.answered("set_status")
         }))
     }
 
@@ -1549,14 +1573,9 @@ impl RunForge for FakeRunForge {
 
     fn post_comment<'a>(&'a self, target: &'a str, body: &'a str) -> RunFuture<'a, String> {
         boxed(self.check("post_comment").and_then(|()| {
-            self.refuse_quick_action(body)?;
-            // As the adapters do: GitHub's posts the text redacted, GitLab's
-            // as written.
-            let kept = match self.kind {
-                ForgeKind::GitHub => redact_issue_text_outbound(body)
-                    .map_err(|error| Failure::new(FailureKind::Rejected, error.to_string()))?,
-                ForgeKind::GitLab => body.to_owned(),
-            };
+            // As both adapters do.
+            let kept = redact_issue_text_outbound(body).map_err(unpublished)?;
+            self.refuse_quick_action(&kept)?;
             let id = self.new_number().to_string();
             let mut state = self.state();
             let comments =
@@ -1584,6 +1603,7 @@ impl RunForge for FakeRunForge {
         body: &'a str,
     ) -> RunFuture<'a, ()> {
         boxed(self.check("edit_comment").and_then(|()| {
+            let kept = redact_issue_text_outbound(body).map_err(unpublished)?;
             let mut state = self.state();
             let comments =
                 Self::comments_of(&mut state, target).ok_or_else(|| not_found(target))?;
@@ -1591,7 +1611,7 @@ impl RunForge for FakeRunForge {
                 .iter_mut()
                 .find(|comment| comment.id == id)
                 .ok_or_else(|| not_found(id))?;
-            body.clone_into(&mut comment.body);
+            comment.body = kept;
             state.calls.push(format!("edit-comment {target} {id}"));
             drop(state);
             Ok(())
@@ -1778,10 +1798,10 @@ impl RunForge for FakeRunForge {
     /// The retried job's new id is `<job>-retried`.
     fn retry_job<'a>(&'a self, project: &'a str, job: &'a str) -> RunFuture<'a, Option<String>> {
         self.log(format!("retry {project} {job}"));
-        boxed(
-            self.check("retry_job")
-                .map(|()| Some(format!("{job}-retried"))),
-        )
+        boxed(self.check("retry_job").map(|()| {
+            let lost = self.state().lost_retry_ids;
+            (!lost).then(|| format!("{job}-retried"))
+        }))
     }
 
     /// Logged as `default-ci <project> <commit> <pipeline id or ->`.
@@ -2126,24 +2146,59 @@ impl RunForge for FakeRunForge {
                 .state = ChangeState::Closed;
             state.calls.push(format!("close-change {change}"));
             drop(state);
-            Ok(())
+            self.answered("close_change")
         }))
     }
 
     fn branch<'a>(&'a self, project: &'a str, name: &'a str) -> RunFuture<'a, Option<Branch>> {
-        let state = self.state();
-        boxed(Ok(state
-            .branches
-            .get(&format!("{project}:{name}"))
-            .cloned()))
+        boxed(self.check("branch").map(|()| {
+            self.state()
+                .branches
+                .get(&format!("{project}:{name}"))
+                .cloned()
+        }))
     }
 
-    fn delete_branch<'a>(&'a self, project: &'a str, name: &'a str) -> RunFuture<'a, ()> {
-        boxed(self.check("delete_branch").map(|()| {
+    fn open_changes<'a>(&'a self, project: &'a str, name: &'a str) -> RunFuture<'a, OpenChanges> {
+        boxed(self.check("open_changes").map(|()| {
+            let state = self.state();
+            let open = |needs: &dyn Fn(&FakeChange) -> bool| {
+                state
+                    .changes
+                    .iter()
+                    .filter(|(_, item)| item.state == ChangeState::Open && needs(item))
+                    .map(|(reference, _)| reference.clone())
+                    .collect()
+            };
+            OpenChanges {
+                from: open(&|item| {
+                    item.source_project.as_deref() == Some(project) && item.branch == name
+                }),
+                onto: open(&|item| item.project == project && item.base == name),
+                exists: (self.kind == ForgeKind::GitHub)
+                    .then(|| state.branches.contains_key(&format!("{project}:{name}"))),
+            }
+        }))
+    }
+
+    /// As the adapters do: GitHub refuses a tip that moved, GitLab does not.
+    fn delete_branch<'a>(
+        &'a self,
+        project: &'a str,
+        name: &'a str,
+        tip: &'a str,
+    ) -> RunFuture<'a, ()> {
+        boxed(self.check("delete_branch").and_then(|()| {
             let mut state = self.state();
-            state.branches.remove(&format!("{project}:{name}"));
+            let key = format!("{project}:{name}");
+            let found = state.branches.get(&key).ok_or_else(|| not_found(&key))?;
+            if self.kind == ForgeKind::GitHub && found.head != tip {
+                return Err(Failure::new(FailureKind::Rejected, "the ref moved"));
+            }
+            state.branches.remove(&key);
             state.calls.push(format!("delete-branch {project} {name}"));
             drop(state);
+            self.answered("delete_branch")
         }))
     }
 

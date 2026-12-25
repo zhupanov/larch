@@ -6,7 +6,7 @@ mod caps_tests {
     use crate::implement_epic_commands::{
         BriefArgs, CheckWorkerArgs, DecideArgs, RoundFetchArgs,
         deciding::decide,
-        round_files::{round_count, round_review, write_carried},
+        round_files::{round_count, round_fetch, round_review, write_carried},
         steps::{brief_at, check_worker},
     };
     use larch_core::implement_epic::{
@@ -244,6 +244,42 @@ mod caps_tests {
             assert_eq!(bodies(&world, &pr).len(), 2);
             let other = decide(&args(&world, "other words")).expect_err("other words");
             assert!(other.contains("decides finding 1 already"), "{other}");
+        }
+    }
+
+    /// #9784: the published decision, fetched, holds the words in their public
+    /// form, and the same `decide` again keeps it; other words are refused and
+    /// neither is repeated.
+    #[test]
+    fn decide_again_after_a_fetch_keeps_the_published_decision() {
+        for kind in KINDS {
+            let (world, pr) = world(kind);
+            kept_and_short(&world);
+            let token = format!("ghp_{}", "a".repeat(24));
+            let why = format!("the check wants {token} kept");
+            lines(decide(&args(&world, &why)));
+            let path = dir(&world).join("decided-7.md");
+            fs::remove_file(&path).expect("a new session's directory");
+            lines(round_fetch(&fetch_args(&world)));
+            let fetched = fs::read_to_string(&path).expect("fetched");
+            assert!(!fetched.contains(&token), "{fetched}");
+            assert_eq!(
+                lines(decide(&args(&world, &why))),
+                [
+                    "kept decided-7.md".to_owned(),
+                    "logged already".to_owned(),
+                    format!("there {pr} decided-7.md"),
+                    format!("commented {pr} there already"),
+                    "decided 7 1".to_owned(),
+                ]
+            );
+            assert_eq!(fs::read_to_string(&path).expect("kept"), fetched);
+            assert_eq!(bodies(&world, &pr).len(), 2);
+            let other = decide(&args(&world, "other words here")).expect_err("other words");
+            assert_eq!(
+                other,
+                "decided-7.md decides finding 1 already, with other words"
+            );
         }
     }
 

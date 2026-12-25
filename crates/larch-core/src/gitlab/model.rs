@@ -709,8 +709,9 @@ pub struct GitLabCommitId {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
 pub struct GitLabBranch {
     pub name: String,
+    /// `None` when the answer does not say.
     #[serde(default)]
-    pub protected: bool,
+    pub protected: Option<bool>,
     pub commit: GitLabCommitId,
 }
 

@@ -2375,6 +2375,24 @@ fn validate_parent_chain(path: &Path, root: &Path, message: &str) -> Result<(), 
     }
 }
 
+#[cfg(test)]
+type AfterSeen = (PathBuf, Box<dyn FnOnce()>);
+
+#[cfg(test)]
+thread_local! {
+    /// What [`resolve_candidate`] runs once on this thread between seeing a
+    /// path and resolving it, as another process may act there.
+    static AFTER_SEEN: std::cell::RefCell<Option<AfterSeen>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn run_after_seen(path: &Path) {
+    let action = AFTER_SEEN.with_borrow_mut(|armed| armed.take_if(|(seen, _)| seen == path));
+    if let Some((_, action)) = action {
+        action();
+    }
+}
+
 fn resolve_candidate(path: &Path) -> Result<PathBuf, BgjobError> {
     let absolute = absolute_path(path)?;
     if absolute
@@ -2388,7 +2406,17 @@ fn resolve_candidate(path: &Path) -> Result<PathBuf, BgjobError> {
     }
     let mut ancestor = absolute.as_path();
     let mut tail = Vec::new();
-    while !ancestor.exists() {
+    let mut resolved = loop {
+        if ancestor.exists() {
+            #[cfg(test)]
+            run_after_seen(ancestor);
+            match fs::canonicalize(ancestor) {
+                // Another process removed it since, as a daemon removes its
+                // registry row while a wait reads it: it is a missing name.
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                result => break result.map_err(|error| BgjobError::Io(error.to_string()))?,
+            }
+        }
         let name = ancestor
             .file_name()
             .ok_or_else(|| BgjobError::Invalid(format!("unsafe path: {}", path.display())))?;
@@ -2396,9 +2424,7 @@ fn resolve_candidate(path: &Path) -> Result<PathBuf, BgjobError> {
         ancestor = ancestor
             .parent()
             .ok_or_else(|| BgjobError::Invalid(format!("unsafe path: {}", path.display())))?;
-    }
-    let mut resolved =
-        fs::canonicalize(ancestor).map_err(|error| BgjobError::Io(error.to_string()))?;
+    };
     for name in tail.iter().rev() {
         resolved.push(name);
     }
@@ -2467,22 +2493,22 @@ pub fn epoch_now() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::{
-        BGJOB_DAEMON_STATUS_SUFFIX, BGJOB_RESULT_ENV_SUFFIX, BGJOB_STARTUP_ENV_SUFFIX, BgjobError,
-        CompletionTransactionState, RECOVERY_LEASE_MALFORMED_STALE_AFTER, REGISTRY_SENTINEL_PREFIX,
-        RecoveryClaim, RecoveryLeaseFaultPhase, RegistryEntry, absolute_path, bgjob_dir,
-        checked_dir, child_liveness, claim_recovery, completion_result_is_visible, daemon_liveness,
-        daemon_status_path, default_run_id, ensure_directory, ensure_under, entry_expired,
-        entry_expired_at, epoch_now, expand_home, finish_completion_transaction, has_live_entry_at,
-        identity_rows, iter_entries_at, job_is_gone, log_paths, parse_identity,
-        prepare_completion_transaction, private_atomic_write, read_completion_transaction,
-        read_entry, read_recovery_lease, refresh_wait_lease, refresh_wait_lease_at,
-        refresh_wait_lease_for_pid, registry_path, reject_line_value, release_recovery_claim,
-        render_rows, resolve_candidate, resolve_run_id, resolved_directory, result_env_path,
-        set_recovery_lease_fault, startup_env_path, temporary_path, unlink_entry,
-        validate_initial_merge_rows, validate_merge_result_env, validate_parent_chain,
-        validate_run_id, validate_slug, validate_terminal_stdout_key, validated_path,
-        wait_lease_is_fresh, wait_lease_is_fresh_at, wait_lease_path, write_entry_at,
-        write_merge_result_env,
+        AFTER_SEEN, BGJOB_DAEMON_STATUS_SUFFIX, BGJOB_RESULT_ENV_SUFFIX, BGJOB_STARTUP_ENV_SUFFIX,
+        BgjobError, CompletionTransactionState, RECOVERY_LEASE_MALFORMED_STALE_AFTER,
+        REGISTRY_SENTINEL_PREFIX, RecoveryClaim, RecoveryLeaseFaultPhase, RegistryEntry,
+        absolute_path, bgjob_dir, checked_dir, child_liveness, claim_recovery,
+        completion_result_is_visible, daemon_liveness, daemon_status_path, default_run_id,
+        ensure_directory, ensure_under, entry_expired, entry_expired_at, epoch_now, expand_home,
+        finish_completion_transaction, has_live_entry_at, identity_rows, iter_entries_at,
+        job_is_gone, log_paths, parse_identity, prepare_completion_transaction,
+        private_atomic_write, read_completion_transaction, read_entry, read_for_at,
+        read_recovery_lease, refresh_wait_lease, refresh_wait_lease_at, refresh_wait_lease_for_pid,
+        registry_path, reject_line_value, release_recovery_claim, render_rows, resolve_candidate,
+        resolve_run_id, resolved_directory, result_env_path, set_recovery_lease_fault,
+        startup_env_path, temporary_path, unlink_entry, validate_initial_merge_rows,
+        validate_merge_result_env, validate_parent_chain, validate_run_id, validate_slug,
+        validate_terminal_stdout_key, validated_path, wait_lease_is_fresh, wait_lease_is_fresh_at,
+        wait_lease_path, write_entry_at, write_merge_result_env,
     };
     use crate::{
         IdentityProbeOutput, ProcessBirthIdentity, ProcessBirthIdentityProbeOutput,
@@ -3483,6 +3509,33 @@ mod tests {
         assert!(read_entry(&path).is_none());
         assert!(registry_path("current", "demo-step", Some(&registry)).is_err());
         assert!(registry_path("run-1", "bad/step", Some(&registry)).is_err());
+    }
+
+    #[test]
+    fn a_row_removed_while_a_wait_resolves_its_path_reads_as_no_row() {
+        let sandbox = tempfile::tempdir().expect("tempdir");
+        let tmpdir = checked_dir(sandbox.path(), "tmpdir", true).expect("tmpdir");
+        let registry = tmpdir.join("registry");
+        let path = write_entry_at(&entry(&tmpdir, None), Some(&registry)).expect("registry row");
+        let read = || read_for_at(&tmpdir, "demo-step", Some("run-1"), Some(&registry));
+        assert!(read().expect("live row").1.is_some());
+
+        // What a daemon does at its job's end, once the wait has seen the row.
+        let result = "STEP=demo-step\nBGJOB_RC=timeout\nBGJOB_ELAPSED_S=1\n";
+        let (job_tmpdir, row) = (tmpdir.clone(), path.clone());
+        let end_job = move || {
+            let transaction = prepare_completion_transaction(&job_tmpdir, "demo-step", &[], result)
+                .expect("completion intent");
+            finish_completion_transaction(&transaction).expect("completed result");
+            unlink_entry(&row);
+        };
+        AFTER_SEEN.set(Some((path.clone(), Box::new(end_job))));
+
+        let (resolved, row) = read().expect("a removed row is no failure");
+        assert!(AFTER_SEEN.take().is_none(), "the job ended inside the read");
+        assert_eq!(resolved, path);
+        assert!(row.is_none());
+        assert!(completion_result_is_visible(&tmpdir, "demo-step", result).expect("result"));
     }
 
     #[test]

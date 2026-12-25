@@ -10,7 +10,7 @@
 use super::{
     Run,
     binding::Pace,
-    landing::{self, settle_change, settled_mergeability},
+    landing::{self, patient, settle_change, settled_mergeability},
     reviewing,
 };
 use larch_core::implement_epic::{
@@ -26,7 +26,7 @@ use larch_core::implement_epic::{
     },
     reviewed::Verdict,
     scheduler::unmet,
-    settings::MergeMethod,
+    settings::{MergeMethod, limits},
     table::{Step, project_of},
 };
 use std::collections::BTreeMap;
@@ -104,6 +104,16 @@ pub(super) async fn ci_line(
         .gating_ci(pr, head)
         .await
         .map_err(|error| error.to_string())?;
+    gate_line(forge, repo, (pr, head, url), gate).await
+}
+
+/// The line that `gate`, the gating CI of `pr` at `head`, ends the check with.
+async fn gate_line(
+    forge: &dyn RunForge,
+    repo: &RepoSettings,
+    (pr, head, url): (&str, &str, &str),
+    gate: Gate,
+) -> Result<Option<String>, String> {
     let status = match gate {
         Gate::NotYet | Gate::NoHead => Some("pending"),
         // The landing would start the CI a configured head lacks.
@@ -254,7 +264,7 @@ impl<'a> Checker<'a> {
                 }
                 Mergeability::Behind if !change.queue => Ok(blocked("behind")),
                 mergeable => {
-                    if let Some(line) = ci_line(self.forge, &self.repo, pr, &head, &url).await? {
+                    if let Some(line) = self.ci_line(pr, &head, &url).await? {
                         return Ok(line);
                     }
                     let pending = *mergeable == Mergeability::Pending;
@@ -275,6 +285,19 @@ impl<'a> Checker<'a> {
                 }
             };
         }
+    }
+
+    /// [`ci_line`], a gating CI that can't be read asked again as a CI wait
+    /// does ([`patient`]).
+    async fn ci_line(&self, pr: &str, head: &str, url: &str) -> Result<Option<String>, String> {
+        let limit_at =
+            self.pace.now() + i64::try_from(limits::CI_LIMIT_SECONDS).unwrap_or(i64::MAX);
+        let what = format!("{pr}'s gating CI");
+        let gate = patient(self.pace, limit_at, &what, &mut Vec::new(), || {
+            self.forge.gating_ci(pr, head)
+        })
+        .await?;
+        gate_line(self.forge, &self.repo, (pr, head, url), gate).await
     }
 
     /// Whether a moved head is one rule 11 would take: the reviewed change,
@@ -323,7 +346,7 @@ impl<'a> Checker<'a> {
         }
         Ok(match requirement {
             Ok(Requirement::Lift(_)) if review.kind == ReviewKind::Approval => {
-                if let Some(line) = ci_line(self.forge, &self.repo, pr, head, url).await? {
+                if let Some(line) = self.ci_line(pr, head, url).await? {
                     return Ok(line);
                 }
                 if let Err(why) = self.methods(pr, change) {
