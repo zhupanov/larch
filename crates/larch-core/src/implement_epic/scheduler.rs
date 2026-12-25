@@ -291,6 +291,18 @@ fn walk<'a>(table: &'a StateTable, lender: &'a Step) -> Vec<&'a Step> {
     reached
 }
 
+/// The steps `held` with those held for a broken session, and how many of the
+/// latter no question asks about: the session waits for their end (#9777).
+fn with_recovering<'a>(
+    mut held: BTreeSet<&'a str>,
+    recovering: &'a [String],
+) -> (BTreeSet<&'a str>, usize) {
+    let before = held.len();
+    held.extend(recovering.iter().map(String::as_str));
+    let unasked = held.len() - before;
+    (held, unasked)
+}
+
 /// Run the scheduler.
 ///
 /// # Errors
@@ -298,15 +310,7 @@ fn walk<'a>(table: &'a StateTable, lender: &'a Step) -> Vec<&'a Step> {
 pub fn next(inputs: Inputs<'_>) -> Result<Vec<String>, String> {
     let table = inputs.table;
     let v2 = table.protocol == 2;
-    let waiting = held(table, inputs.waiting);
-    let mut held = waiting.clone();
-    held.extend(inputs.recovering.iter().map(String::as_str));
-    // Earlier work no question asks about: the session waits for its end.
-    let recovering = inputs
-        .recovering
-        .iter()
-        .filter(|name| !waiting.contains(name.as_str()))
-        .count();
+    let (held, recovering) = with_recovering(held(table, inputs.waiting), inputs.recovering);
     let running: BTreeSet<&str> = inputs.running.iter().map(String::as_str).collect();
     let with_agent = table
         .steps

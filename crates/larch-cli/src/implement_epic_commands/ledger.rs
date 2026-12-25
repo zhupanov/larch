@@ -1047,85 +1047,82 @@ pub fn conclude(
     let keep = |own: Option<&Path>| keep_questions(dir, own, &epic, n, &id);
     let resume = format!("resume\t/implement-epic {epic}");
     let left = |run: Option<&Path>| left_suffix(limited.as_ref(), run, &epic, n, &id);
-    let (lines, verdict, why, continuation) =
-        match read_handback(dir, &epic, n, &id, limited.is_some()) {
-            Err(why) => {
-                keep(None)?;
-                let why = one_line(&why);
-                let lines = if previous_broken {
-                    let named = named_run(dir, n);
-                    vec![
-                        format!("stop\tbroken\t{why}"),
-                        format!("{resume}{}", left(named.as_deref())),
-                    ]
-                } else {
-                    vec![format!("start\tbroken\t{why}")]
+    let read = read_handback(dir, &epic, n, &id, limited.is_some());
+    let (lines, verdict, why, continuation) = match read {
+        Err(why) => {
+            keep(None)?;
+            let why = one_line(&why);
+            let lines = if previous_broken {
+                let named = named_run(dir, n);
+                vec![
+                    format!("stop\tbroken\t{why}"),
+                    format!("{resume}{}", left(named.as_deref())),
+                ]
+            } else {
+                vec![format!("start\tbroken\t{why}")]
+            };
+            (lines, BROKEN.to_owned(), why, None)
+        }
+        Ok(handback) => {
+            let why = one_line(&handback.why);
+            let file = handback.continuation.clone();
+            let run = Path::new(&handback.run);
+            let left_own = left(Some(run));
+            // A stop before the limit names what is left of it; the end at
+            // the limit names none. Built before `keep` writes, so an epic
+            // that can't be read refuses the end with nothing written.
+            let resume_line = |limit: bool| -> Result<String, String> {
+                let named = match &file {
+                    Some(file) => unwritten(run, &epic, n, &id, Path::new(file), &body_now(&epic)?)
+                        .then(|| format!(" {file}")),
+                    None => None,
                 };
-                (lines, BROKEN.to_owned(), why, None)
-            }
-            Ok(handback) => {
-                let why = one_line(&handback.why);
-                let file = handback.continuation.clone();
-                let run = Path::new(&handback.run);
-                let left_own = left(Some(run));
-                // A stop before the limit names what is left of it; the end at
-                // the limit names none. Built before `keep` writes, so an epic
-                // that can't be read refuses the end with nothing written.
-                let resume_line = |limit: bool| -> Result<String, String> {
-                    let named = match &file {
-                        Some(file) => {
-                            unwritten(run, &epic, n, &id, Path::new(file), &body_now(&epic)?)
-                                .then(|| format!(" {file}"))
-                        }
-                        None => None,
-                    };
-                    let limit = if limit { left_own.as_str() } else { "" };
-                    Ok(format!("{resume}{}{limit}", named.unwrap_or_default()))
-                };
-                let mut lines = Vec::new();
-                match handback.verdict {
-                    SessionVerdict::Next => {
-                        keep(Some(Path::new(&handback.run)))?;
-                        lines.push(format!("start\t{}", file.clone().unwrap_or_default()));
-                    }
-                    SessionVerdict::Done => {
-                        remove_file(&dir.join(TRIPWIRE))?;
-                        lines.extend(done_output(&handback));
-                    }
-                    SessionVerdict::Blocked => {
-                        let resumed = resume_line(true)?;
-                        let asked = keep(Some(Path::new(&handback.run)))?;
-                        if asked.is_empty() {
-                            lines.push(format!("stop\tblocked\t{why}"));
-                        } else {
-                            lines.push(format!("ask\tblocked\t{why}"));
-                            lines.extend(asked.iter().map(tab_question_line));
-                        }
-                        lines.push(resumed);
-                    }
-                    SessionVerdict::Limit => {
-                        let resumed = resume_line(false)?;
-                        keep(Some(run))?;
-                        let limit = limited.as_ref().map_or(0, |limit| limit.n);
-                        lines.push(format!("limit\t{limit}\t{why}"));
-                        lines.push(resumed);
-                        lines.extend(limit_table(dir, &rows, &handback.run));
-                    }
-                    verdict => {
-                        let resumed = resume_line(true)?;
-                        keep(Some(Path::new(&handback.run)))?;
-                        lines.push(format!("stop\t{}\t{why}", verdict.as_str()));
-                        if verdict == SessionVerdict::Tripwire {
-                            let run =
-                                session_run(dir, Some(Path::new(&handback.run)), &epic, n, &id);
-                            lines.extend(trip_lines(run.as_deref(), n, root));
-                        }
-                        lines.push(resumed);
-                    }
+                let limit = if limit { left_own.as_str() } else { "" };
+                Ok(format!("{resume}{}{limit}", named.unwrap_or_default()))
+            };
+            let mut lines = Vec::new();
+            match handback.verdict {
+                SessionVerdict::Next => {
+                    keep(Some(Path::new(&handback.run)))?;
+                    lines.push(format!("start\t{}", file.clone().unwrap_or_default()));
                 }
-                (lines, handback.verdict.as_str().to_owned(), why, file)
+                SessionVerdict::Done => {
+                    remove_file(&dir.join(TRIPWIRE))?;
+                    lines.extend(done_output(&handback));
+                }
+                SessionVerdict::Blocked => {
+                    let resumed = resume_line(true)?;
+                    let asked = keep(Some(Path::new(&handback.run)))?;
+                    if asked.is_empty() {
+                        lines.push(format!("stop\tblocked\t{why}"));
+                    } else {
+                        lines.push(format!("ask\tblocked\t{why}"));
+                        lines.extend(asked.iter().map(tab_question_line));
+                    }
+                    lines.push(resumed);
+                }
+                SessionVerdict::Limit => {
+                    let resumed = resume_line(false)?;
+                    keep(Some(run))?;
+                    let limit = limited.as_ref().map_or(0, |limit| limit.n);
+                    lines.push(format!("limit\t{limit}\t{why}"));
+                    lines.push(resumed);
+                    lines.extend(limit_table(dir, &rows, &handback.run));
+                }
+                verdict => {
+                    let resumed = resume_line(true)?;
+                    keep(Some(Path::new(&handback.run)))?;
+                    lines.push(format!("stop\t{}\t{why}", verdict.as_str()));
+                    if verdict == SessionVerdict::Tripwire {
+                        let run = session_run(dir, Some(Path::new(&handback.run)), &epic, n, &id);
+                        lines.extend(trip_lines(run.as_deref(), n, root));
+                    }
+                    lines.push(resumed);
+                }
             }
-        };
+            (lines, handback.verdict.as_str().to_owned(), why, file)
+        }
+    };
     // The loop's end with no next session ends its standing grants (#9203).
     if !goes_on(&lines) {
         super::granting::end_at_loop_end(&grants, &verdict)?;

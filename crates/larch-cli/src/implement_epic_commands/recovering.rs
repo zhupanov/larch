@@ -27,6 +27,7 @@ use larch_core::implement_epic::{
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
     fs,
     path::{Path, PathBuf},
 };
@@ -122,7 +123,7 @@ fn settle(dir: &Path, id: &str, who: &str, why: &str) -> Result<(), String> {
     }
     let path = dir.join(RECOVERED);
     let mut text = super::granting::read_ledger(&path)?;
-    text.push_str(&format!("{id}\t{who}\t{}\n", one_line(why)));
+    let _ = writeln!(text, "{id}\t{who}\t{}", one_line(why));
     write_atomic(&path, &text)
 }
 
@@ -268,6 +269,14 @@ pub fn held(run: &Run) -> Result<(BTreeSet<String>, Vec<String>), String> {
         .flat_map(|hold| hold.steps.iter().cloned())
         .collect();
     Ok((steps, holds.iter().map(Hold::line).collect()))
+}
+
+/// The `recovering` lines `start-run` prints, or why they can't be read.
+pub fn start_lines(run: &Run) -> Vec<String> {
+    held(run).map_or_else(
+        |why| vec![format!("recovering unread {}", one_line(&why))],
+        |(_, lines)| lines,
+    )
 }
 
 /// Refuse to assign, land, close or clean a held step.
