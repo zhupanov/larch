@@ -32,6 +32,7 @@ use larch_core::implement_epic::{
         RunForge, RunFuture, SourceClone, SquashPolicy, StartResult, UpdateResult,
     },
     forge::{ApprovalLift, ApprovalSetting, ApprovalWrite, AutoMerge, Review, ReviewKind},
+    holder,
     identity::{ObjectSource, TreeJudge},
     landing::Change,
     lift::{
@@ -209,7 +210,7 @@ pub struct FakeLiftProject {
 #[derive(Clone, Debug)]
 pub struct FakeLiftEnv {
     pub pid: u32,
-    pub alive: fn(u32) -> bool,
+    pub holds: fn(&str) -> bool,
     /// Unix seconds now; a pause adds to it.
     pub clock: Arc<AtomicU64>,
     /// Set to stand for a stop signal.
@@ -223,7 +224,7 @@ impl Default for FakeLiftEnv {
     fn default() -> Self {
         Self {
             pid: std::process::id(),
-            alive: lift::alive,
+            holds: |line| holder::pid(line).is_some_and(lift::alive),
             clock: Arc::new(AtomicU64::new(1_800_000_000)),
             signalled: Arc::new(AtomicBool::new(false)),
             waits: false,
@@ -2192,7 +2193,8 @@ impl RunForge for FakeRunForge {
                     lift: self,
                     settings: request.settings,
                     pid: env.pid,
-                    alive: &env.alive,
+                    start: None,
+                    holds: &env.holds,
                     clock: &clock,
                     signalled: &signalled,
                 };
@@ -2208,7 +2210,7 @@ impl RunForge for FakeRunForge {
             };
             let env = self.state().lift_env.clone();
             let signalled = || env.signalled.load(Ordering::SeqCst);
-            lift::admin_merge(self, &place, &request, &env.alive, &signalled).await
+            lift::admin_merge(self, &place, &request, &env.holds, None, &signalled).await
         })
     }
 
@@ -2231,7 +2233,8 @@ impl RunForge for FakeRunForge {
                 lift: self,
                 settings,
                 pid: env.pid,
-                alive: &env.alive,
+                start: None,
+                holds: &env.holds,
                 clock: &FakeLiftClock(Arc::clone(&env.clock)),
                 signalled: &|| false,
             };

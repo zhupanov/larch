@@ -265,6 +265,7 @@ mod timeline_tests {
         "landing: takes the lock of acme/widgets as reformat, asked 2026-12-14T10:00:00Z, process 41, after 312s".to_owned(),
         "landing: gives up the lock of acme/widgets as driver, asked 2026-12-14T10:00:00Z, process 41, after 9s: stopped by TERM".to_owned(),
         "landing: gives up the lock of acme/widgets as owner, asked 2026-12-14T10:00:00Z, process 41, after 9s: exit 2".to_owned(),
+        "landing: gives up the lock of acme/widgets as owner, asked 2026-12-14T10:00:00Z, process 41, after 7200s: queue timeout".to_owned(),
         "landing: takes over the lock of acme/widgets from s3 of acme/widgets#9, whose process 77 is gone".to_owned(),
         "landing: waits for the lock of acme/widgets, held by s3 of acme/widgets#9, behind the ticket of s5 of acme/widgets#9".to_owned(),
         "landing: still waits for the lock of acme/widgets, held by s3 of g&1, behind the ticket of s5 of g&1, after 600s".to_owned(),
@@ -346,6 +347,10 @@ mod timeline_tests {
                 step: "s3".to_owned(),
                 epic: "acme/widgets#9".to_owned(),
             })
+        );
+        assert_eq!(
+            Holder::of_lock_line("4242 s3 of acme/widgets#9\tstarted darwin:5:6\n"),
+            Holder::of_lock_line("4242 s3 of acme/widgets#9\n")
         );
         assert_eq!(Holder::of_lock_line(""), None);
     }

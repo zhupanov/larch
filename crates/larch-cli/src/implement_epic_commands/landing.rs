@@ -7,7 +7,7 @@ use super::{
     binding::{Pace, with_forge},
     gating::{gated_wait, gated_wait_after},
     land_check::{check_one, ci_line},
-    locks::{Taken, alive, lock_dir, take, try_lock, unlock},
+    locks::{self, Taken, lock_dir, started, take, try_lock, unlock},
     read_file,
     scripted::{GitWorkspace, MergeInFailure, Workspace, await_head, merge_target_in},
     steps::{question_reads, step_op},
@@ -22,6 +22,7 @@ use larch_core::implement_epic::{
         Recovery, RepoSettings, Review, ReviewKind, RunForge, RunFuture, StillAuthorized,
         UpdateResult,
     },
+    holder,
     identity::{StackResult, stack_change, step_prs},
     landing::{
         AfterRebase, BringUp, Checked, KeptSquash, MergeCall, Outcome as Landing, SENT_SECONDS,
@@ -413,7 +414,7 @@ async fn acquire_v58(
                 &waiting::log_line(
                     &utc_now(),
                     "wait",
-                    &format!("landing lock held by {}", holder.trim()),
+                    &format!("landing lock held by {}", holder::shown(&holder)),
                 ),
             )?;
         }
@@ -428,6 +429,7 @@ thread_local! {
     static TEST_STOP: std::cell::RefCell<Option<std::sync::Arc<std::sync::Mutex<Option<&'static str>>>>> =
         const { std::cell::RefCell::new(None) };
     static TEST_POLL_MILLIS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static TEST_ENDLESS_QUEUE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Land this thread's steps as process `pid`, so one test runs several
@@ -447,6 +449,28 @@ pub fn set_test_stop(stop: Option<std::sync::Arc<std::sync::Mutex<Option<&'stati
 #[cfg(test)]
 pub fn set_test_poll_millis(millis: u64) {
     TEST_POLL_MILLIS.with(|slot| slot.set(millis));
+}
+
+/// Let this thread's landings wait for a lock without a limit: a fake clock
+/// runs past it before another thread of the test has let the lock go.
+#[cfg(test)]
+pub fn set_test_endless_queue(endless: bool) {
+    TEST_ENDLESS_QUEUE.with(|slot| slot.set(endless));
+}
+
+/// How long a landing waits for its project's lock.
+#[cfg(not(test))]
+const fn queue_seconds() -> u64 {
+    limits::LANDING_QUEUE_SECONDS
+}
+
+#[cfg(test)]
+fn queue_seconds() -> u64 {
+    if TEST_ENDLESS_QUEUE.with(std::cell::Cell::get) {
+        u64::MAX
+    } else {
+        limits::LANDING_QUEUE_SECONDS
+    }
 }
 
 /// The landing's process: its pid names its locks and its ticket.
@@ -536,8 +560,9 @@ impl Stops {
         }
     }
 
-    /// Sleep one lock poll; the signal that came meanwhile, if one did.
-    async fn pause(&mut self, pace: &Pace) -> Option<&'static str> {
+    /// Sleep one lock poll, of `seconds`; the signal that came meanwhile, if
+    /// one did.
+    async fn pause(&mut self, pace: &Pace, seconds: u64) -> Option<&'static str> {
         #[cfg(test)]
         {
             let millis = TEST_POLL_MILLIS.with(std::cell::Cell::get);
@@ -545,14 +570,14 @@ impl Stops {
                 std::thread::sleep(std::time::Duration::from_millis(millis));
             }
             if let Self::Test(stop) = self {
-                pace.sleep(limits::LOCK_POLL_SECONDS).await;
+                pace.sleep(seconds).await;
                 return *stop
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
             }
         }
         tokio::select! {
-            () = pace.sleep(limits::LOCK_POLL_SECONDS) => None,
+            () = pace.sleep(seconds) => None,
             signal = self.next() => Some(signal),
         }
     }
@@ -673,19 +698,41 @@ fn ticket_at(seconds: i64, pid: u32) -> Result<Ticket, String> {
 enum Waited {
     Taken,
     Stopped(&'static str),
+    /// The wait's limit ran out.
+    TimedOut,
+}
+
+/// The line of the ticket `request` waits with.
+fn own_ticket(request: &Request<'_>) -> String {
+    let run_dir = request.run_dir.display().to_string();
+    let line = ticket_line(request.pid, request.step, request.epic, &run_dir);
+    started(request.pid, &line)
+}
+
+/// A ticket's line, and whether its landing may still wait. A ticket that
+/// can't be read is judged by the pid in its name.
+fn waiting_ticket(dir: &Path, ticket: Ticket) -> (String, bool) {
+    let text = fs::read_to_string(dir.join(ticket.name())).unwrap_or_default();
+    let held = if holder::pid(&text) == Some(ticket.pid) {
+        locks::held(&text)
+    } else {
+        locks::held(&format!("{}\n", ticket.pid))
+    };
+    (text, held)
 }
 
 /// Hold the machine-wide lock of one repository under protocol 2, in the
 /// order the landings asked for it: `asks` before the first try, a ticket in
 /// the queue while it must wait, the `waits` note when it starts and a
 /// `still waits` note every 5 minutes, and `takes` or `gives up` at the end.
-/// A `wait` line always means CI.
+/// A `wait` line always means CI. Returns whether it holds the lock: `false`
+/// after [`limits::LANDING_QUEUE_SECONDS`] without it, its ticket removed.
 async fn acquire(
     pace: &Pace,
     run: &Run,
     request: &Request<'_>,
     stops: &mut Stops,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let asked = pace.now();
     let key = RequestKey {
         project: request.project.to_owned(),
@@ -706,7 +753,14 @@ async fn acquire(
     // while it holds this landing's own line.
     match waited {
         Ok(Waited::Taken) => note(LandingNote::Takes { key, seconds })
+            .map(|()| true)
             .inspect_err(|_| unlock(request.lock, request.line)),
+        Ok(Waited::TimedOut) => note(LandingNote::GivesUp {
+            key,
+            seconds,
+            stop: Stop::Timeout,
+        })
+        .map(|()| false),
         Ok(Waited::Stopped(signal)) => {
             note(LandingNote::GivesUp {
                 key,
@@ -727,6 +781,41 @@ async fn acquire(
     }
 }
 
+/// Try once to take the lock for the ticket `own`, with no ticket ahead of
+/// it. Reading the queue and the take itself both spend the wait, so the
+/// limit is looked at right before the take and after it: `None` once
+/// nothing is `left`, the lock let go.
+fn take_turn(
+    request: &Request<'_>,
+    own: Ticket,
+    left: &impl Fn() -> u64,
+) -> Result<Option<Taken>, String> {
+    if left() == 0 {
+        return Ok(None);
+    }
+    let taken = take(request.lock, request.line)?;
+    if taken == Taken::No {
+        return Ok(Some(taken));
+    }
+    // A ticket that came before this one while the queue was read and the
+    // lock taken keeps its turn: the lock is let go again.
+    let dir = request.tickets;
+    let overtaken = ahead(&queue(dir)?, own)
+        .iter()
+        .any(|ticket| waiting_ticket(dir, *ticket).1);
+    let late = left() == 0;
+    if overtaken || late {
+        unlock(request.lock, request.line);
+    }
+    Ok(if late {
+        None
+    } else if overtaken {
+        Some(Taken::No)
+    } else {
+        Some(taken)
+    })
+}
+
 async fn wait_in_turn(
     pace: &Pace,
     request: &Request<'_>,
@@ -736,17 +825,20 @@ async fn wait_in_turn(
 ) -> Result<Waited, String> {
     let project = request.project;
     let dir = request.tickets;
-    let ticket_text = ticket_line(
-        request.pid,
-        request.step,
-        request.epic,
-        &request.run_dir.display().to_string(),
-    );
+    let ticket_text = own_ticket(request);
     let mut own = ticket_at(asked, request.pid)?;
     let mut placed: Option<Placed> = None;
     let mut noted = asked;
     let mut waits_noted = false;
+    let left = || {
+        let waited = u64::try_from(pace.now() - asked).unwrap_or(0);
+        queue_seconds().saturating_sub(waited)
+    };
     loop {
+        // At the top of every pass, the one that asks for a new ticket too.
+        if left() == 0 {
+            return Ok(Waited::TimedOut);
+        }
         let tickets = queue(dir)?;
         if placed.is_some() && !tickets.contains(&own) {
             note(LandingNote::TicketGone {
@@ -759,11 +851,12 @@ async fn wait_in_turn(
         let mut behind = None;
         for other in ahead(&tickets, own) {
             let path = dir.join(other.name());
-            let text = fs::read_to_string(&path).unwrap_or_default();
+            let (text, held) = waiting_ticket(dir, other);
             let holder = ticket_holder(&text).and_then(Holder::parse);
-            if alive(other.pid) {
+            if held {
                 behind = behind.or(Some(holder));
-            } else if fs::remove_file(&path).is_ok()
+            } else if fs::read_to_string(&path).unwrap_or_default() == text
+                && fs::remove_file(&path).is_ok()
                 && let Some(holder) = holder
             {
                 note(LandingNote::PassesOver {
@@ -774,16 +867,10 @@ async fn wait_in_turn(
             }
         }
         if behind.is_none() {
-            let taken = take(request.lock, request.line)?;
-            // A ticket that came before this one while the queue was read
-            // and the lock taken keeps its turn: the lock is let go again.
-            let overtaken = taken != Taken::No
-                && ahead(&queue(dir)?, own)
-                    .iter()
-                    .any(|ticket| alive(ticket.pid));
-            if overtaken {
-                unlock(request.lock, request.line);
-            } else if taken != Taken::No {
+            let Some(taken) = take_turn(request, own, &left)? else {
+                return Ok(Waited::TimedOut);
+            };
+            if taken != Taken::No {
                 if let Taken::Over(dead) = taken
                     && let (Some(holder), Some(pid)) =
                         (Holder::of_lock_line(&dead), lock_pid(&dead))
@@ -823,7 +910,8 @@ async fn wait_in_turn(
             waits_noted = true;
             note(wait)?;
         }
-        if let Some(signal) = stops.pause(pace).await {
+        let poll = limits::LOCK_POLL_SECONDS.min(left());
+        if let Some(signal) = stops.pause(pace, poll).await {
             return Ok(Waited::Stopped(signal));
         }
     }
@@ -2456,7 +2544,7 @@ pub async fn land_given(
         Waiter::Driver
     };
     let dir = run.step_dir(name)?;
-    let line = lock_line(own_pid(), name, &run.epic());
+    let line = started(own_pid(), &lock_line(own_pid(), name, &run.epic()));
     let step_lock = dir.join("landing.lock");
     if !try_lock(&step_lock, &line)? {
         return Ok(vec![
@@ -2582,7 +2670,10 @@ async fn land_locked(
     };
     let mut stops = Stops::catch();
     let halt = Halt::new(Stops::catch());
-    acquire(pace, run, &request, &mut stops).await?;
+    if !acquire(pace, run, &request, &mut stops).await? {
+        let why = format!("landing queue timeout {project}");
+        return Ok(vec![Landing::Blocked(why).line(&name)]);
+    }
     // A stop signal after the take ends the landing, and the lock is let go,
     // but not before a lift under way has restored its settings.
     let result = {

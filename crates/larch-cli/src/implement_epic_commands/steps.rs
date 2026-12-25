@@ -357,7 +357,7 @@ fn scripted_steps(run: &Run, table: &StateTable) -> Vec<String> {
             let lock = run.dir.join("steps").join(&step.name);
             let holder =
                 fs::read_to_string(lock.join(super::scripted::SCRIPT_LOCK)).unwrap_or_default();
-            larch_core::implement_epic::landing::lock_pid(&holder).is_some_and(super::locks::alive)
+            super::locks::held(&holder)
         })
         .map(|step| step.name.clone())
         .collect()
@@ -1261,17 +1261,63 @@ pub fn panel(args: &PanelArgs) -> Verb {
     Ok(Outcome::ok(vec![risk::panel_line(&panel)]))
 }
 
+/// The deadline the step's newest agent was given, `None` before its first:
+/// a deadline from before that agent's brief is a predecessor's.
+fn given_deadline(dir: &Path) -> Option<watch::Deadline> {
+    let path = dir.join("deadline");
+    let text = fs::read_to_string(&path).ok()?;
+    let given = watch::Deadline::parse(&text, super::watching::mtime(&path)?)?;
+    let briefed = fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .filter(|entry| {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            name.starts_with("brief-own") || name.starts_with("brief-skill")
+        })
+        .filter_map(|entry| super::watching::mtime(&entry.path()))
+        .max();
+    briefed
+        .is_none_or(|briefed| briefed <= given.cutoff)
+        .then_some(given)
+}
+
+/// The time a new owner starts at: a second after that of its predecessor's
+/// hand-back in `dir`, waited for where the two are the same, so the cutoff
+/// tells them apart and is never in the future.
+fn owner_start(dir: &Path) -> i64 {
+    let handback = super::watching::mtime(&dir.join("handback.md"));
+    loop {
+        let now = Pace::real().now();
+        if handback != Some(now) {
+            return now;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+/// `deadline`: a new owner's first deadline, or more time for the owner under
+/// way, whose hand-back written since its start is named instead, by the
+/// watcher's own test.
 pub fn deadline(args: &DeadlineArgs) -> Verb {
     let run = Run::open(&args.run)?;
     let minutes = watch::deadline_minutes(args.minutes, args.ci);
-    let now = Pace::real().now();
-    let due = now + i64::try_from(minutes * 60).unwrap_or(i64::MAX / 2);
     let dir = run.step_dir(&args.step)?;
-    super::write_atomic(&dir.join("deadline"), &format!("{due} {minutes}\n"))?;
+    let next = match given_deadline(&dir) {
+        Some(given) if given.handed_back(super::watching::mtime(&dir.join("handback.md"))) => {
+            return Ok(Outcome::ok(vec![format!("handback {}", args.step)]));
+        }
+        Some(given) => {
+            let now = Pace::real().now();
+            given.renewed(now, minutes, now)
+        }
+        None => watch::Deadline::new(owner_start(&dir), minutes),
+    };
+    super::write_atomic(&dir.join("deadline"), &next.text())?;
     Ok(Outcome::ok(vec![format!(
         "deadline {} {}",
         args.step,
-        larch_core::implement_epic::utc_seconds(due)
+        larch_core::implement_epic::utc_seconds(next.due)
     )]))
 }
 

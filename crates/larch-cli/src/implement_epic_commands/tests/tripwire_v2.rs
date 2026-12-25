@@ -213,7 +213,10 @@ mod tripwire_v2_tests {
         }
 
         fn kept(&self) -> Option<String> {
-            fs::read_to_string(self.run().dir.join("tripped")).ok()
+            fs::read_to_string(self.run().dir.join("tripped"))
+                .ok()
+                // The trip's own line; what its pricing lacked follows it.
+                .map(|text| format!("{}\n", text.lines().next().unwrap_or("")))
         }
 
         fn last_lines(&self) -> String {
@@ -411,6 +414,38 @@ mod tripwire_v2_tests {
                     last(&set),
                     Some(format!("tripwire {limit}.00 can't tell: agent s1 has no files").as_str())
                 );
+            }
+        }
+    }
+
+    /// #9795: a limit under the figures never replaces the record of an
+    /// unpriced session, or an unreadable one, with a monetary trip; one the
+    /// figures pass removes it, and whether the run may go on is the same.
+    #[test]
+    fn a_new_limit_does_not_hide_a_missing_price() {
+        for kind in KINDS {
+            for unpriced in [true, false] {
+                let session = Session::new(kind, Some(2), DOLLARS_25);
+                set_test_var(TRIPWIRE, "30");
+                assert_eq!(session.checkpoint().code, 0);
+                if unpriced {
+                    session.unpriced_agent(true);
+                    assert_eq!(session.checkpoint().code, EXIT_UNPRICED);
+                } else {
+                    let run = session.run();
+                    run.write("tripped", "tripped 30.00 s1 5.00\n")
+                        .expect("kept");
+                }
+                let kept = session.kept();
+                let lower = session.set(Some("20"));
+                assert_eq!(lower.code, EXIT_TRIPWIRE, "{:?}", lower.lines);
+                assert_eq!(last(&lower), Some("tripwire 20.00 tripped s1 25.00"));
+                assert_eq!(session.kept(), kept);
+                let record = kept.expect("a record");
+                assert!(has(&lower, &format!("trip kept: {}", record.trim_end())));
+                let higher = session.set(Some("40"));
+                assert_eq!(higher.code, 0, "{:?}", higher.lines);
+                assert_eq!(session.kept(), None);
             }
         }
     }

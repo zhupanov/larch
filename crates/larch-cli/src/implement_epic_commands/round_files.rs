@@ -18,9 +18,9 @@ use super::{
 };
 use larch_adapters::atomic_write_in_with;
 use larch_core::implement_epic::{
-    caps::REVIEW_CAP, checks::Files, forge::RunForge, inputs, publishing::Kind, read_evidence,
-    read_optional, reviewed, rounds, settings::round_lock_seconds_setting, table::reference_parts,
-    utc_now,
+    caps::REVIEW_CAP, checks::Files, forge::RunForge, holder, inputs, publishing::Kind,
+    read_evidence, read_optional, reviewed, rounds, settings::round_lock_seconds_setting,
+    table::reference_parts, utc_now,
 };
 use larch_core::redact_issue_text_outbound;
 use std::{
@@ -33,9 +33,6 @@ use std::{
 
 /// The lock's file in the step directory.
 const LOCK: &str = ".round.lock";
-
-/// The lock under which a dead holder's lock is removed.
-const RECLAIM: &str = ".round.lock.reclaim";
 
 /// A step's list of the files `continuation-read` carried into it and no
 /// fetch verified, one path a line. A file is listed before it is there. The
@@ -502,15 +499,15 @@ pub(super) struct RoundLock {
     line: String,
 }
 
-/// The text of a lock whose process is gone. An entry that is no regular
+/// The text of a lock whose process is gone or replaced. An entry that is no regular
 /// file, or names no process, is no lock and is never taken.
 fn dead_holder(path: &Path) -> Option<String> {
     if !fs::symlink_metadata(path).ok()?.file_type().is_file() {
         return None;
     }
     let text = fs::read_to_string(path).ok()?;
-    let pid: u32 = text.split_whitespace().next()?.parse().ok()?;
-    (!locks::alive(pid)).then_some(text)
+    holder::pid(&text)?;
+    (!locks::held(&text)).then_some(text)
 }
 
 /// Remove `path` only while it holds `line`.
@@ -518,27 +515,6 @@ fn release(path: &Path, line: &str) {
     if fs::read_to_string(path).ok().as_deref() == Some(line) {
         let _ = fs::remove_file(path);
     }
-}
-
-/// Remove a dead holder's lock under the reclaim lock, re-reading it there
-/// and removing it only while it is still the dead one's. Returns whether it
-/// was removed.
-fn reclaim(dir: &Path, path: &Path, dead: &str) -> Result<bool, String> {
-    let reclaim = dir.join(RECLAIM);
-    let line = format!(
-        "{} reclaim {}\n",
-        std::process::id(),
-        uuid::Uuid::new_v4().simple()
-    );
-    if !locks::create(&reclaim, &line)? {
-        if let Some(stale) = dead_holder(&reclaim) {
-            release(&reclaim, &stale);
-        }
-        return Ok(false);
-    }
-    let removed = dead_holder(path).as_deref() == Some(dead) && fs::remove_file(path).is_ok();
-    release(&reclaim, &line);
-    Ok(removed)
 }
 
 /// Who takes a round lock, and what runs just before.
@@ -559,7 +535,7 @@ pub(super) fn set_test_before_lock(who: &str, then: impl FnOnce() + 'static) {
 
 impl RoundLock {
     /// Take `dir`'s round lock, waiting up to `seconds` while a live process
-    /// holds it and reclaiming a dead holder's.
+    /// holds it and taking over a dead holder's ([`locks::take_over`]).
     ///
     /// # Errors
     /// Names the holder when the wait runs out, or the file that failed.
@@ -571,33 +547,34 @@ impl RoundLock {
             then();
         }
         let path = dir.join(LOCK);
-        let line = format!(
-            "{} {who} {}\n",
-            std::process::id(),
-            uuid::Uuid::new_v4().simple()
-        );
+        let pid = std::process::id();
+        let mark = uuid::Uuid::new_v4().simple();
+        let line = locks::started(pid, &format!("{pid} {who} {mark}"));
         // A wait too long for a `Duration` or an `Instant` has no deadline.
         let deadline = Duration::try_from_secs_f64(seconds)
             .ok()
             .and_then(|wait| Instant::now().checked_add(wait));
+        let left = || {
+            deadline.map_or(Duration::MAX, |deadline| {
+                deadline.saturating_duration_since(Instant::now())
+            })
+        };
         loop {
             if locks::create(&path, &line)? {
                 return Ok(Self { path, line });
             }
             if let Some(dead) = dead_holder(&path)
-                && reclaim(dir, &path, &dead)?
+                && locks::take_over(&path, &dead, &line, left())? != locks::Taken::No
             {
-                continue;
+                return Ok(Self { path, line });
             }
-            let left = deadline.map_or(Duration::MAX, |deadline| {
-                deadline.saturating_duration_since(Instant::now())
-            });
+            let left = left();
             if left.is_zero() {
                 let holder = fs::read_to_string(&path).unwrap_or_else(|_| "no lock".to_owned());
                 return Err(format!(
                     "the round lock {} is held by {}: nothing was counted",
                     path.display(),
-                    holder.trim()
+                    holder::shown(&holder)
                 ));
             }
             std::thread::sleep(left.min(Duration::from_millis(50)));

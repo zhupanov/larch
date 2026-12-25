@@ -206,7 +206,7 @@ pub fn with_github_forge<T>(
 pub(super) fn lift_watch() -> Result<LiftWatch, String> {
     Ok(LiftWatch {
         dir: lift_settings(|name| env::var(name).ok())?.state_dir,
-        alive: larch_adapters::lift_holder,
+        holds: larch_adapters::lift_holder,
     })
 }
 

@@ -35,7 +35,15 @@ mod round_files_tests {
     use larch_core::{hex_lower, redact_issue_text_outbound};
     use larch_test_support::CallHook;
     use sha2::{Digest as _, Sha256};
-    use std::{fs, path::PathBuf, sync::Arc};
+    use std::{
+        fs,
+        path::PathBuf,
+        sync::{
+            Arc, Barrier,
+            atomic::{AtomicUsize, Ordering},
+        },
+        time::Duration,
+    };
 
     const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
 
@@ -1926,7 +1934,6 @@ mod round_files_tests {
                 Some("round 2")
             );
             assert!(!lock.exists(), "released");
-            assert!(!step_dir.join(".round.lock.reclaim").exists());
 
             set_test_var("LARCH_IMPLEMENT_EPIC_ROUND_LOCK_SECONDS", "0");
             fs::create_dir(&lock).expect("directory");
@@ -1934,6 +1941,68 @@ mod round_files_tests {
             assert!(lock.is_dir(), "never taken");
             assert_eq!(reservations(&world), ["round-2"]);
         }
+    }
+
+    #[test]
+    fn a_busy_take_over_of_a_dead_round_lock_is_waited_for_only_as_long_as_the_lock() {
+        let dir = tempfile::tempdir().expect("dir");
+        let lock = dir.path().join(".round.lock");
+        let dead = format!("{} round of s1 gone\n", i32::MAX);
+        fs::write(&lock, &dead).expect("dead lock");
+        let marker = fs::File::create(dir.path().join(".round.lock.takeover")).expect("marker");
+        marker.lock().expect("hold the marker");
+        for seconds in [0.0, 0.2] {
+            let started = std::time::Instant::now();
+            let refused = RoundLock::take(dir.path(), "round of s1", seconds).err();
+            let took = started.elapsed();
+            assert!(
+                refused.is_some_and(|why| why.contains("is held by")),
+                "{seconds}"
+            );
+            // A take-over alone would be waited for a whole second.
+            assert!(
+                (Duration::from_secs_f64(seconds)..Duration::from_secs(1)).contains(&took),
+                "{seconds}: {took:?}"
+            );
+            assert_eq!(fs::read_to_string(&lock).expect("lock"), dead);
+        }
+        drop(marker);
+        drop(RoundLock::take(dir.path(), "round of s1", 0.0).expect("one try takes it"));
+        assert!(!lock.exists(), "released");
+    }
+
+    #[test]
+    fn takers_racing_a_dead_round_lock_beside_a_dead_reclaim_guard_go_one_at_a_time() {
+        const TAKERS: usize = 3;
+        let dir = tempfile::tempdir().expect("dir");
+        let lock = dir.path().join(".round.lock");
+        // What an older larch, killed while it reclaimed a lock, left.
+        let guard = dir.path().join(".round.lock.reclaim");
+        let left = format!("{} reclaim gone\n", i32::MAX);
+        fs::write(&guard, &left).expect("dead guard");
+        let inside = AtomicUsize::new(0);
+        for _ in 0..25 {
+            fs::write(&lock, format!("{} round of s1 gone\n", i32::MAX)).expect("dead lock");
+            let start = Barrier::new(TAKERS);
+            std::thread::scope(|scope| {
+                for n in 0..TAKERS {
+                    let (start, inside, dir, lock) = (&start, &inside, dir.path(), &lock);
+                    scope.spawn(move || {
+                        start.wait();
+                        let who = format!("taker {n}");
+                        let taken = RoundLock::take(dir, &who, 30.0).expect("taken");
+                        assert_eq!(inside.fetch_add(1, Ordering::SeqCst), 0, "alone");
+                        std::thread::sleep(Duration::from_millis(1));
+                        let text = fs::read_to_string(lock).expect("lock");
+                        assert!(text.contains(&who), "{text}");
+                        inside.fetch_sub(1, Ordering::SeqCst);
+                        drop(taken);
+                    });
+                }
+            });
+            assert!(!lock.exists(), "released");
+        }
+        assert_eq!(fs::read_to_string(&guard).expect("guard"), left, "unused");
     }
 
     #[test]

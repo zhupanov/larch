@@ -11,7 +11,7 @@ use super::{
     issuing::{occurrence, occurrence_asked},
     ledger::{self, questions, session_run},
     lifting::loop_dir,
-    locks::{try_lock, unlock},
+    locks::{started, try_lock, unlock},
     origins::take_input,
     recording::RecordLock,
     write_atomic,
@@ -21,6 +21,7 @@ use larch_core::implement_epic::{
     blocks::{self, parts},
     evidence::{Checked, Evidence},
     grants::answer_by,
+    holder,
     ledger::cell_text,
     looping::recorded_entry,
     operator_answers::{
@@ -440,7 +441,8 @@ pub fn hold_ledger(pace: &Pace, dir: &Path) -> Result<LedgerLock, String> {
 /// As [`hold_ledger`].
 pub async fn hold_ledger_async(pace: &Pace, dir: &Path) -> Result<LedgerLock, String> {
     let path = dir.join(LEDGER_LOCK);
-    let line = format!("{} ledger of {}\n", std::process::id(), dir.display());
+    let pid = std::process::id();
+    let line = started(pid, &format!("{pid} ledger of {}", dir.display()));
     let start = pace.now();
     loop {
         let taken = try_lock(&path, &line)
@@ -454,7 +456,7 @@ pub async fn hold_ledger_async(pace: &Pace, dir: &Path) -> Result<LedgerLock, St
             return Err(format!(
                 "the ledger lock {} is held by {}",
                 path.display(),
-                holder.trim()
+                holder::shown(&holder)
             ));
         }
         pace.sleep(1).await;

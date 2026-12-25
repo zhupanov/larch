@@ -248,9 +248,13 @@ pub fn grant_refusal(projects: &str, words: &str, gitlab: bool) -> Option<String
 ///
 /// It has when its last session's verdict is `done`, `limit`, `denied` or
 /// `tripwire`, a second `broken` in a row, or `blocked` with no question
-/// kept for the operator (`asked`). An empty ledger has no loop under way.
+/// kept for the operator (`asked`), or whatever the verdict when its end
+/// `stopped` the loop (#9795). An empty ledger has no loop under way.
 #[must_use]
-pub fn loop_ended(rows: &[LedgerRow], asked: bool) -> bool {
+pub fn loop_ended(rows: &[LedgerRow], asked: bool, stopped: bool) -> bool {
+    if stopped {
+        return true;
+    }
     let Some(last) = rows.last() else {
         return true;
     };
@@ -485,16 +489,17 @@ mod tests {
             verdict: verdict.to_owned(),
             ..LedgerRow::default()
         };
-        assert!(loop_ended(&[], false));
+        assert!(loop_ended(&[], false, false));
         for verdict in ["-", "next"] {
-            assert!(!loop_ended(&[row(verdict)], false), "{verdict}");
+            assert!(!loop_ended(&[row(verdict)], false, false), "{verdict}");
+            assert!(loop_ended(&[row(verdict)], true, true), "{verdict}");
         }
         for verdict in ["done", "limit", "denied", "tripwire"] {
-            assert!(loop_ended(&[row(verdict)], true), "{verdict}");
+            assert!(loop_ended(&[row(verdict)], true, false), "{verdict}");
         }
-        assert!(!loop_ended(&[row("blocked")], true));
-        assert!(loop_ended(&[row("blocked")], false));
-        assert!(!loop_ended(&[row(BROKEN)], false));
-        assert!(loop_ended(&[row(BROKEN), row(BROKEN)], false));
+        assert!(!loop_ended(&[row("blocked")], true, false));
+        assert!(loop_ended(&[row("blocked")], false, false));
+        assert!(!loop_ended(&[row(BROKEN)], false, false));
+        assert!(loop_ended(&[row(BROKEN), row(BROKEN)], false, false));
     }
 }

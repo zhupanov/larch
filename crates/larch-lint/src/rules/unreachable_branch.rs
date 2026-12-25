@@ -20,7 +20,7 @@ use crate::{
     Finding, LintError, PathSelector, Repository, Rule, RuleDispatchPriority, RuleMetadata,
     RuleOutput,
     suppression::reason as suppression_reason,
-    syntax::RustSyntax,
+    syntax::{RustSyntax, SpanSource},
 };
 
 const NAME: &str = "unreachable-branch";
@@ -101,15 +101,17 @@ struct BranchVisitor<'source> {
     findings: Vec<Finding>,
     path: &'source str,
     source: &'source str,
+    spans: SpanSource<'source>,
 }
 
 impl<'source> BranchVisitor<'source> {
-    const fn new(path: &'source str, source: &'source str) -> Self {
+    fn new(path: &'source str, source: &'source str) -> Self {
         Self {
             error: None,
             findings: Vec::new(),
             path,
             source,
+            spans: SpanSource::new(source),
         }
     }
 
@@ -132,7 +134,7 @@ impl<'source> BranchVisitor<'source> {
         for (index, statement) in block.stmts.iter().enumerate() {
             match statement {
                 Stmt::Expr(Expr::Return(returned), _) => {
-                    let value = return_value(returned, self.source)?;
+                    let value = return_value(returned, &self.spans)?;
                     self.scan_unreachable_tail(&block.stmts[index + 1..], &value)?;
                     return Ok(());
                 }
@@ -143,7 +145,7 @@ impl<'source> BranchVisitor<'source> {
                     }
                 }
                 Stmt::Expr(Expr::Match(branch), _) => {
-                    state = Self::scan_match(branch, state, self.source)?;
+                    state = Self::scan_match(branch, state, &self.spans)?;
                 }
                 Stmt::Local(_) | Stmt::Expr(Expr::Assign(_), _) => {
                     state = PathState::invalidated();
@@ -161,8 +163,8 @@ impl<'source> BranchVisitor<'source> {
     }
 
     fn scan_if(&mut self, branch: &ExprIf, state: PathState) -> Result<PathState, LintError> {
-        let condition = expression_key(&branch.cond, self.source)?;
-        if let Some(returned) = block_return_value(&branch.then_branch, self.source)? {
+        let condition = expression_key(&branch.cond, &self.spans)?;
+        if let Some(returned) = block_return_value(&branch.then_branch, &self.spans)? {
             self.record_if_contradiction(branch, &condition, &returned, &state)?;
             self.scan_block(&branch.then_branch, state.clone())?;
             let next = state.with_return(condition, returned);
@@ -196,15 +198,15 @@ impl<'source> BranchVisitor<'source> {
     fn scan_match(
         branch: &ExprMatch,
         state: PathState,
-        source: &str,
+        spans: &SpanSource<'_>,
     ) -> Result<PathState, LintError> {
-        let condition = expression_key(&branch.expr, source)?;
+        let condition = expression_key(&branch.expr, spans)?;
         let mut next = state;
         for arm in &branch.arms {
             if matches!(arm.pat, Pat::Guard(_)) || !is_true_pattern(&arm.pat) {
                 continue;
             }
-            let Some(returned) = expression_return_value(&arm.body, source)? else {
+            let Some(returned) = expression_return_value(&arm.body, spans)? else {
                 continue;
             };
             next = next.with_return(condition.clone(), returned);
@@ -243,7 +245,7 @@ impl<'source> BranchVisitor<'source> {
             let Stmt::Expr(Expr::If(branch), _) = statement else {
                 continue;
             };
-            let Some(candidate) = block_return_value(&branch.then_branch, self.source)? else {
+            let Some(candidate) = block_return_value(&branch.then_branch, &self.spans)? else {
                 continue;
             };
             if candidate == returned {
@@ -280,10 +282,10 @@ impl<'ast> Visit<'ast> for BranchVisitor<'_> {
     }
 }
 
-fn block_return_value(block: &Block, source: &str) -> Result<Option<String>, LintError> {
+fn block_return_value(block: &Block, spans: &SpanSource<'_>) -> Result<Option<String>, LintError> {
     for statement in block.stmts.iter().rev() {
         match statement {
-            Stmt::Expr(Expr::Return(returned), _) => return return_value(returned, source).map(Some),
+            Stmt::Expr(Expr::Return(returned), _) => return return_value(returned, spans).map(Some),
             Stmt::Item(_) => {}
             Stmt::Local(_) | Stmt::Macro(_) | Stmt::Expr(_, _) => return Ok(None),
         }
@@ -291,19 +293,19 @@ fn block_return_value(block: &Block, source: &str) -> Result<Option<String>, Lin
     Ok(None)
 }
 
-fn expression_return_value(expression: &Expr, source: &str) -> Result<Option<String>, LintError> {
+fn expression_return_value(expression: &Expr, spans: &SpanSource<'_>) -> Result<Option<String>, LintError> {
     match expression {
-        Expr::Return(returned) => return_value(returned, source).map(Some),
-        Expr::Block(block) => block_return_value(&block.block, source),
+        Expr::Return(returned) => return_value(returned, spans).map(Some),
+        Expr::Block(block) => block_return_value(&block.block, spans),
         _ => Ok(None),
     }
 }
 
-fn return_value(returned: &ExprReturn, source: &str) -> Result<String, LintError> {
+fn return_value(returned: &ExprReturn, spans: &SpanSource<'_>) -> Result<String, LintError> {
     let Some(expression) = &returned.expr else {
         return Ok("()".to_owned());
     };
-    expression_key(expression, source)
+    expression_key(expression, spans)
 }
 
 fn if_always_returns(branch: &ExprIf) -> bool {
@@ -331,47 +333,13 @@ const fn is_true_pattern(pattern: &Pat) -> bool {
     )
 }
 
-fn expression_key(expression: &Expr, source: &str) -> Result<String, LintError> {
-    let text = span_text(expression.span(), source)?;
+fn expression_key(expression: &Expr, spans: &SpanSource<'_>) -> Result<String, LintError> {
+    let text = spans.text(expression.span())?;
     let normalized: String = text.chars().filter(|character| !character.is_whitespace()).collect();
     if normalized.is_empty() {
         return Err(LintError::new("cannot normalize an empty Rust expression"));
     }
     Ok(normalized)
-}
-
-fn span_text(span: Span, source: &str) -> Result<String, LintError> {
-    let start = span.start();
-    let end = span.end();
-    let lines: Vec<&str> = source.lines().collect();
-    let start_index = start.line.saturating_sub(1);
-    let end_index = end.line.saturating_sub(1);
-    let first = lines
-        .get(start_index)
-        .ok_or_else(|| LintError::new("expression span start line is outside the source"))?;
-    let last = lines
-        .get(end_index)
-        .ok_or_else(|| LintError::new("expression span end line is outside the source"))?;
-    if start_index == end_index {
-        return first
-            .get(start.column..end.column)
-            .map(str::to_owned)
-            .ok_or_else(|| LintError::new("expression span columns are outside the source"));
-    }
-    let mut text = first
-        .get(start.column..)
-        .ok_or_else(|| LintError::new("expression span start column is outside the source"))?
-        .to_owned();
-    for line in &lines[start_index + 1..end_index] {
-        text.push('\n');
-        text.push_str(line);
-    }
-    text.push('\n');
-    text.push_str(
-        last.get(..end.column)
-            .ok_or_else(|| LintError::new("expression span end column is outside the source"))?,
-    );
-    Ok(text)
 }
 
 fn span_line(span: Span) -> Result<u32, LintError> {

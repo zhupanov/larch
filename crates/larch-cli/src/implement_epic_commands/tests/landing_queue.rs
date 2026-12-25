@@ -8,12 +8,16 @@ pub(in crate::implement_epic_commands::tests) mod landing_queue_tests {
         Run,
         binding::Pace,
         bindings::set_test_env,
-        landing::{land, set_test_pid, set_test_poll_millis, set_test_stop},
-        locks::{Taken, lock_dir, set_test_locks, take, take_over},
+        landing::{
+            land, record_landing, set_test_endless_queue, set_test_pid, set_test_poll_millis,
+            set_test_stop,
+        },
+        locks::{TAKEOVER_WAIT, Taken, held, lock_dir, set_test_locks, started, take, take_over},
     };
     use larch_core::implement_epic::{
-        ci::Conclusion,
+        ci::{CheckState, Conclusion},
         forge::ForgeKind,
+        holder,
         landing::{lock_name, tickets_name},
         table::{StateTable, Step, StepKind, StepState},
         timeline::{Text, parse_timeline},
@@ -135,6 +139,8 @@ pub(in crate::implement_epic_commands::tests) mod landing_queue_tests {
         pid: u32,
         start: i64,
         poll_millis: u64,
+        /// A clock the test also moves, in place of one from `start`.
+        clock: Option<Arc<Pace>>,
         stop: Option<Arc<Mutex<Option<&'static str>>>>,
     }
 
@@ -151,7 +157,8 @@ pub(in crate::implement_epic_commands::tests) mod landing_queue_tests {
             set_test_pid(Some(who.pid));
             set_test_poll_millis(who.poll_millis);
             set_test_stop(who.stop);
-            let pace = Pace::fake(who.start);
+            set_test_endless_queue(who.clock.is_none());
+            let pace = who.clock.unwrap_or_else(|| Arc::new(Pace::fake(who.start)));
             block_on(land(
                 forge.as_ref(),
                 &pace,
@@ -538,8 +545,13 @@ pub(in crate::implement_epic_commands::tests) mod landing_queue_tests {
             // One that read the dead holder late finds a successor's lock.
             let live = format!("{} s2 of {epic}\n", std::process::id());
             fs::write(&path, &live).expect("live lock");
-            let taken = take_over(&path, &format!("{dead} s8 of {epic}\n"), "1 s3 of e\n")
-                .expect("take over");
+            let taken = take_over(
+                &path,
+                &format!("{dead} s8 of {epic}\n"),
+                "1 s3 of e\n",
+                TAKEOVER_WAIT,
+            )
+            .expect("take over");
             assert_eq!(taken, Taken::No);
             assert_eq!(fs::read_to_string(&path).expect("lock"), live);
         }
@@ -594,15 +606,285 @@ pub(in crate::implement_epic_commands::tests) mod landing_queue_tests {
             .open(dir.path().join("forge.test_lib.lock.takeover"))
             .expect("marker");
         marker.lock().expect("hold the marker");
-        assert_eq!(take_over(&path, &dead, "1 s3 of e\n"), Ok(Taken::No));
+        assert_eq!(
+            take_over(&path, &dead, "1 s3 of e\n", TAKEOVER_WAIT),
+            Ok(Taken::No)
+        );
         assert_eq!(fs::read_to_string(&path).expect("lock"), dead);
         // The system lets go of a taker's marker when it ends; the file
         // itself, left behind, holds nobody off.
         drop(marker);
         assert_eq!(
-            take_over(&path, &dead, "1 s3 of e\n"),
+            take_over(&path, &dead, "1 s3 of e\n", TAKEOVER_WAIT),
             Ok(Taken::Over(dead.clone()))
         );
         assert_eq!(fs::read_to_string(&path).expect("lock"), "1 s3 of e\n");
+    }
+
+    /// `text`, a line of the living `pid`, with the start of another process:
+    /// as a dead holder left it whose number `pid` was given since.
+    fn reused(text: &str) -> String {
+        let other = larch_adapters::process_start(std::os::unix::process::parent_id());
+        assert!(other.is_some(), "the test's parent has a start");
+        holder::with_start(text, other.as_deref())
+    }
+
+    #[test]
+    fn a_reused_pid_holds_neither_the_lock_nor_a_place_in_the_queue() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let n = names(kind);
+            let world = world(kind, &[("s1", n.lib)]);
+            let epic = world.run.epic();
+            let sleeper = Sleeper::new();
+            let pid = sleeper.pid();
+            let path = lock(&world, n.lib);
+            let queue = tickets(&world, n.lib);
+            fs::create_dir_all(&queue).expect("queue");
+            let ticket = queue.join(format!("1.{pid}"));
+            let holds = format!("{pid} s8 of {epic}\n");
+            let waits = format!("{pid}\ts7 of {epic}\t/runs/r\ts7\n");
+            let timeout = format!("blocked landing queue timeout {}", n.lib);
+
+            // The holder itself, an old line of a living pid, and a start
+            // that can't be read all keep their place.
+            for (file, text) in [(&path, &holds), (&ticket, &waits)] {
+                for line in [
+                    started(pid, text),
+                    text.clone(),
+                    format!("{}\tstarted ?\n", text.trim_end()),
+                ] {
+                    fs::write(file, &line).expect("line");
+                    assert_eq!(last(&landed(&world, "s1")), timeout, "{line:?}");
+                    assert_eq!(fs::read_to_string(file).expect("kept"), line);
+                    fs::remove_file(file).expect("remove");
+                }
+            }
+
+            // A process given the dead one's number keeps nothing.
+            fs::write(&path, reused(&holds)).expect("lock");
+            fs::write(&ticket, reused(&waits)).expect("ticket");
+            assert_eq!(last(&landed(&world, "s1")), "merged s1");
+            let text = log(&world, "s1");
+            for note in [
+                format!(
+                    "landing: takes over the lock of {} from s8 of {epic}, ",
+                    n.lib
+                ),
+                format!("landing: passes over the ticket of s7 of {epic} for "),
+            ] {
+                assert!(text.contains(&note), "{note}\n{text}");
+            }
+            assert!(!ticket.exists() && !path.exists());
+            notes_parse(&world, "s1");
+        }
+    }
+
+    #[test]
+    fn a_reused_holders_lock_taken_meanwhile_is_left_to_its_successor() {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("forge.test_lib.lock");
+        let own = std::process::id();
+        let read = reused(&format!("{own} s8 of e\n"));
+        // Same pid, same step: only the start tells the successor's line.
+        let successor = started(own, &format!("{own} s8 of e\n"));
+        assert!(!held(&read) && held(&successor));
+        fs::write(&path, &successor).expect("lock");
+        assert_eq!(
+            take_over(&path, &read, "1 s3 of e\n", TAKEOVER_WAIT),
+            Ok(Taken::No)
+        );
+        assert_eq!(take(&path, "1 s3 of e\n"), Ok(Taken::No));
+        assert_eq!(fs::read_to_string(&path).expect("lock"), successor);
+    }
+
+    #[test]
+    fn a_long_wait_for_the_lock_leaves_a_whole_ci_wait() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let n = names(kind);
+            let world = world(kind, &[("s1", n.lib)]);
+            let mut running = check("test", Conclusion::Success);
+            running.state = CheckState::Running;
+            running.completed = None;
+            let mut snapshots = vec![vec![running]; 230];
+            snapshots.push(vec![check("test", Conclusion::Success)]);
+            world.forge.script_checks(n.lib, HEAD, snapshots);
+            let held = hold(&world, n.lib);
+            let sleeper = Sleeper::new();
+            let clock = Arc::new(Pace::fake(START));
+            let stop = Arc::new(Mutex::new(None));
+            // The landing's first pause ends once the test lets go of `stop`.
+            let paused = stop.lock().expect("stop");
+            let landing = spawn(
+                &world,
+                "s1",
+                As {
+                    pid: sleeper.pid(),
+                    clock: Some(clock.clone()),
+                    stop: Some(stop.clone()),
+                    ..As::default()
+                },
+            );
+            until("the first pause", || clock.now() == START + 10);
+            block_on(clock.sleep(7_180));
+            fs::remove_file(&held).expect("let go");
+            drop(paused);
+            let lines = landing.join().expect("thread").expect("land");
+            assert_eq!(last(&lines), "merged s1");
+            assert!(log(&world, "s1").contains(", after 7190s"));
+            let ci = clock.now() - START - 7_190;
+            assert!((6_800..=7_500).contains(&ci), "{ci}");
+        }
+    }
+
+    #[test]
+    fn a_line_with_an_unreadable_start_keeps_another_users_live_process() {
+        // Process 1 is another user's, so a signal to it is refused, unless
+        // the tests run as root.
+        assert!(held("1 s8 of e\tstarted ?\n"));
+        assert!(held("1 s8 of e\tstarted darwin:5"));
+        assert!(!held(&format!("{} s8 of e\tstarted ?\n", gone_pid())));
+    }
+
+    #[test]
+    fn a_lock_let_go_in_the_last_poll_is_not_taken_past_the_limit() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            // The time waited when the landing looks again, and whether the
+            // lock and the landing's ticket are gone by then. At 7195 s the
+            // lock is still held, and the last pause is of 5 s.
+            for (waited, freed, ticket_gone) in [
+                (7_200, true, false),
+                (7_200, true, true),
+                (7_195, false, false),
+            ] {
+                let n = names(kind);
+                let world = world(kind, &[("s1", n.lib)]);
+                let held = hold(&world, n.lib);
+                let sleeper = Sleeper::new();
+                let clock = Arc::new(Pace::fake(START));
+                let stop = Arc::new(Mutex::new(None));
+                // The landing's first pause ends once the test lets go of
+                // `stop`.
+                let paused = stop.lock().expect("stop");
+                let landing = spawn(
+                    &world,
+                    "s1",
+                    As {
+                        pid: sleeper.pid(),
+                        clock: Some(clock.clone()),
+                        stop: Some(stop.clone()),
+                        ..As::default()
+                    },
+                );
+                until("the first pause", || clock.now() == START + 10);
+                block_on(clock.sleep(waited - 10));
+                if freed {
+                    fs::remove_file(&held).expect("let go");
+                }
+                let queue = tickets(&world, n.lib);
+                if ticket_gone {
+                    fs::remove_file(queue.join(format!("{START}.{}", sleeper.pid())))
+                        .expect("remove");
+                }
+                drop(paused);
+                let lines = landing.join().expect("thread").expect("land");
+                assert_eq!(
+                    last(&lines),
+                    format!("blocked landing queue timeout {}", n.lib)
+                );
+                assert_eq!(clock.now() - START, 7_200);
+                assert_eq!(held.exists(), !freed);
+                assert_eq!(count_tickets(&queue), 0);
+                notes_parse(&world, "s1");
+            }
+        }
+    }
+
+    #[test]
+    fn a_dead_holders_lock_taken_over_past_the_limit_is_let_go() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let n = names(kind);
+            let world = world(kind, &[("s1", n.lib)]);
+            let path = hold(&world, n.lib);
+            let sleeper = Sleeper::new();
+            let clock = Arc::new(Pace::fake(START));
+            let stop = Arc::new(Mutex::new(None));
+            let paused = stop.lock().expect("stop");
+            let landing = spawn(
+                &world,
+                "s1",
+                As {
+                    pid: sleeper.pid(),
+                    clock: Some(clock.clone()),
+                    stop: Some(stop.clone()),
+                    ..As::default()
+                },
+            );
+            until("the first pause", || clock.now() == START + 10);
+            // One second is left when the landing finds a dead holder's lock
+            // whose take-over another process has under way.
+            block_on(clock.sleep(7_189));
+            let dead = format!("{} s8 of e\n", gone_pid());
+            fs::write(&path, &dead).expect("dead lock");
+            let mut name = path.clone().into_os_string();
+            name.push(".takeover");
+            let marker = fs::File::create(PathBuf::from(name)).expect("marker");
+            marker.lock().expect("hold the marker");
+            drop(paused);
+            // The limit runs out while the landing waits for the marker. One
+            // slower than this sleep meets the limit earlier, and ends alike.
+            std::thread::sleep(Duration::from_millis(300));
+            block_on(clock.sleep(1));
+            drop(marker);
+            let lines = landing.join().expect("thread").expect("land");
+            assert_eq!(
+                last(&lines),
+                format!("blocked landing queue timeout {}", n.lib)
+            );
+            assert_eq!(clock.now() - START, 7_200);
+            assert!(fs::read_to_string(&path).map_or(true, |text| text == dead));
+            assert_eq!(count_tickets(&tickets(&world, n.lib)), 0);
+            notes_parse(&world, "s1");
+        }
+    }
+
+    #[test]
+    fn a_wait_past_its_limit_gives_up_and_leaves_the_step_agreed() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let n = names(kind);
+            let world = world(kind, &[("s1", n.lib)]);
+            let held = hold(&world, n.lib);
+            let holder = fs::read_to_string(&held).expect("lock");
+            let start = world.pace.now();
+            let lines = landed(&world, "s1");
+            assert_eq!(
+                last(&lines),
+                format!("blocked landing queue timeout {}", n.lib)
+            );
+            assert_eq!(world.pace.now() - start, 7_200);
+            assert_eq!(count_tickets(&tickets(&world, n.lib)), 0);
+            assert_eq!(fs::read_to_string(&held).expect("lock"), holder);
+            let text = log(&world, "s1");
+            assert!(text.contains(", after 7200s: queue timeout"), "{text}");
+            notes_parse(&world, "s1");
+
+            // Recorded, it asks nobody, and the step lands again later.
+            let next = block_on(record_landing(
+                world.dyn_forge(),
+                &world.run,
+                "s1",
+                &lines.join("\n"),
+            ))
+            .expect("land-record");
+            assert_eq!(
+                next,
+                [format!("blocked s1 landing queue timeout {}", n.lib)]
+            );
+            let table = world.run.table().expect("table");
+            assert_eq!(table.get("s1").expect("s1").state, StepState::Agreed);
+            let waiting = fs::read_to_string(world.run.dir.join("waiting.tsv"));
+            assert!(!waiting.unwrap_or_default().contains("s1"));
+            fs::remove_file(&held).expect("let go");
+            assert_eq!(last(&landed(&world, "s1")), "merged s1");
+        }
     }
 }

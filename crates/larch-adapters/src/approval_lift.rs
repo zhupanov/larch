@@ -1,8 +1,11 @@
 //! What a lift of an owed approval asks of this machine on either forge: the
-//! stop signals it watches, and whether a pid still holds an approvals lock.
+//! stop signals it watches, and whether a line's process still holds an
+//! approvals lock.
 
 use crate::SystemProcessIdentityHost;
-use larch_core::implement_epic::lift::alive;
+use crate::process_identity::probe_system_process_birth_identity;
+use larch_core::ProcessBirthIdentityProbeOutput;
+use larch_core::implement_epic::{holder, lift::alive};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// HUP, INT and TERM, caught from a lift's start, so the lift stops and
@@ -61,12 +64,31 @@ impl Stops {
     }
 }
 
-/// Whether `pid` may still hold an approvals lock.
-///
-/// It does while it lives and isn't shown to be another program than larch,
-/// as one is that was given a dead landing's number. A process whose program can't be read may be larch.
+/// When the process `pid` started, as the system's own record of its birth:
+/// the same whatever the time zone, and never another process's. `None` when
+/// it can't be read.
 #[must_use]
-pub fn lift_holder(pid: u32) -> bool {
+pub fn process_start(pid: u32) -> Option<String> {
+    let pid = i32::try_from(pid).ok()?;
+    match probe_system_process_birth_identity(pid) {
+        ProcessBirthIdentityProbeOutput::Identity(identity) => Some(identity.wire_value()),
+        _ => None,
+    }
+}
+
+/// Whether the process an approvals lock's `line` names may still hold it.
+///
+/// The start the line records settles it. On a line without one, or when it
+/// can't be compared, the process holds the lock while it lives and isn't
+/// shown to be another program than larch.
+#[must_use]
+pub fn lift_holder(line: &str) -> bool {
+    holder::held(line, &process_start, &larch_lives)
+}
+
+/// Whether `pid` lives and may be larch: a process whose program can't be
+/// read may be.
+fn larch_lives(pid: u32) -> bool {
     alive(pid)
         && i32::try_from(pid).is_ok_and(|pid| {
             // The host's probe runs on a runtime of its own, which a caller
@@ -96,16 +118,27 @@ mod tests {
     #[test]
     fn a_reused_pid_holds_no_lock() {
         let own = std::process::id();
-        assert!(lift_holder(own), "this test is larch's");
+        let legacy = |pid: u32| format!("{pid} /s/a\n");
+        let started =
+            |pid: u32, start: Option<String>| holder::with_start(&legacy(pid), start.as_deref());
+        assert!(lift_holder(&legacy(own)), "this test is larch's");
+        let ours = process_start(own);
+        assert!(ours.is_some() && lift_holder(&started(own, ours)));
         let mut other = std::process::Command::new("/bin/sleep") // lint-subprocess-via-runner: ok a process that is no larch
             .arg("60")
             .spawn()
             .expect("sleep");
-        let (living, held) = (alive(other.id()), lift_holder(other.id()));
+        let (living, held) = (alive(other.id()), lift_holder(&legacy(other.id())));
+        let start = process_start(other.id());
+        // The start settles it, whatever the program; another's is replaced.
+        let same = lift_holder(&started(other.id(), start.clone()));
+        let parent = std::os::unix::process::parent_id();
+        let reused = lift_holder(&started(parent, start));
         other.kill().expect("kill");
         other.wait().expect("wait");
         assert!(living && !held);
-        assert!(!lift_holder(other.id()), "it has ended");
+        assert!(same && !reused);
+        assert!(!lift_holder(&legacy(other.id())), "it has ended");
     }
 
     #[test]

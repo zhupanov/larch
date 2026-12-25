@@ -68,17 +68,17 @@ mod lift_tests {
     fn a_live_lock_holds_and_only_its_holder_removes_it() {
         let dir = tempfile::tempdir().expect("dir"); // lint-tempfile-dir: ok a disposable state directory per test
         let path = dir.path().join("h_1.lock");
-        let first = ApprovalsLock::take(&path, &lock_line(10, "a"), &|_| true)
+        let first = ApprovalsLock::take(&path, &lock_line(10, "a", None), &|_| true)
             .expect("take")
             .expect("held");
         assert!(
-            ApprovalsLock::take(&path, &lock_line(11, "b"), &|_| true)
+            ApprovalsLock::take(&path, &lock_line(11, "b", None), &|_| true)
                 .expect("take")
                 .is_none()
         );
         drop(first);
         assert!(!path.exists());
-        let second = ApprovalsLock::take(&path, &lock_line(11, "b"), &|_| true)
+        let second = ApprovalsLock::take(&path, &lock_line(11, "b", None), &|_| true)
             .expect("take")
             .expect("held");
         assert_eq!(second.path(), path);
@@ -90,9 +90,9 @@ mod lift_tests {
         for _ in 0..20 {
             let dir = tempfile::tempdir().expect("dir"); // lint-tempfile-dir: ok a disposable state directory per test
             let path = dir.path().join("h_1.lock");
-            std::fs::write(&path, lock_line(DEAD, "gone")).expect("dead lock");
+            std::fs::write(&path, lock_line(DEAD, "gone", None)).expect("dead lock");
             // A dead take-over's lock is taken over too.
-            std::fs::write(with_suffix(&path, ".take"), lock_line(DEAD, "gone"))
+            std::fs::write(with_suffix(&path, ".take"), lock_line(DEAD, "gone", None))
                 .expect("dead take");
             let barrier = std::sync::Arc::new(std::sync::Barrier::new(12));
             #[expect(
@@ -105,8 +105,9 @@ mod lift_tests {
                     let barrier = std::sync::Arc::clone(&barrier);
                     std::thread::spawn(move || {
                         barrier.wait();
-                        let line = lock_line(100 + taker, "x");
-                        ApprovalsLock::take(&path, &line, &|pid| pid != DEAD).expect("take")
+                        let line = lock_line(100 + taker, "x", None);
+                        ApprovalsLock::take(&path, &line, &|line| holder::pid(line) != Some(DEAD))
+                            .expect("take")
                     })
                 })
                 .collect();
@@ -373,17 +374,19 @@ mod implement_epic_lift_tests {
     fn a_kept_lock_outlives_its_holder_until_a_dead_pid_s_lock_is_taken_over() {
         let dir = tempfile::tempdir().expect("dir"); // lint-tempfile-dir: ok a disposable state directory per test
         let path = dir.path().join("h_1.lock");
-        ApprovalsLock::take(&path, &lock_line(10, "a"), &|_| true)
+        ApprovalsLock::take(&path, &lock_line(10, "a", None), &|_| true)
             .expect("take")
             .expect("held")
             .keep();
         assert_eq!(
             std::fs::read_to_string(&path).ok(),
-            Some(lock_line(10, "a"))
+            Some(lock_line(10, "a", None))
         );
-        let taken = ApprovalsLock::take(&path, &lock_line(11, "b"), &|pid| pid == 11)
-            .expect("take")
-            .expect("taken over");
+        let taken = ApprovalsLock::take(&path, &lock_line(11, "b", None), &|line| {
+            line.starts_with("11 ")
+        })
+        .expect("take")
+        .expect("taken over");
         drop(taken);
         assert!(!path.exists());
     }
@@ -391,7 +394,7 @@ mod implement_epic_lift_tests {
     #[test]
     fn a_lock_line_names_its_pid_and_state_file() {
         let state = "/s/gitlab.com_42.20261217T120000Z.77.json";
-        assert_eq!(lock_holder(&lock_line(77, state)), Some((77, state)));
+        assert_eq!(lock_holder(&lock_line(77, state, None)), Some((77, state)));
         assert_eq!(lock_holder("77\n"), None);
         assert_eq!(lock_holder("x /s/a\n"), None);
     }

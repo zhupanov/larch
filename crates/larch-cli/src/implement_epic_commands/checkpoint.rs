@@ -9,7 +9,7 @@ use super::{
     issuing::UNCOUNTED,
     ledger::{RUN_TSV, render_pairs},
     lifting::loop_dir,
-    locks::{EpicLocks, alive, hold, lock_dir, unlock, write_line},
+    locks::{EpicLocks, held, hold, lock_dir, unlock, write_line},
     loop_driver::{LoopRow, at_checkpoint},
     looping::loop_skill,
     operator_answers::{consume, hold_run_ledger, published, publishing, settling},
@@ -39,9 +39,7 @@ use larch_core::implement_epic::{
     },
     draft,
     forge::{ChangeState, Closer, Comment, FailureKind, ForgeKind, Mergeability, RunForge},
-    is_token,
-    landing::lock_pid,
-    ledger,
+    is_token, ledger,
     limit::{RunLimit, StateLimit, state_line},
     ops::{Op, shared_status},
     reports::{
@@ -74,7 +72,29 @@ pub fn start_run(args: &StartRunArgs) -> Verb {
     } else {
         Vec::new()
     };
-    with_restored(start_run_with(args, &epic, limit.as_ref()), restored)
+    let started = start_run_with(args, &epic, limit.as_ref()).and_then(|outcome| {
+        let mut lines = outcome.lines.iter();
+        if args.protocol == 2
+            && let Some(dir) = lines.find_map(|line| line.strip_prefix("run "))
+        {
+            keep_restoration(&Run::open(std::path::Path::new(dir))?, &restored)?;
+        }
+        Ok(outcome)
+    });
+    with_restored(started, restored)
+}
+
+/// Keep in the run what the last restore could not put back, each line as
+/// printed, for `loop-end` to report; empty when nothing is outstanding.
+fn keep_restoration(run: &Run, restored: &[String]) -> Result<(), String> {
+    let left: String = restored
+        .iter()
+        .filter(|line| {
+            line.starts_with("approvals\tleft ") || line.starts_with("approvals\tfailed ")
+        })
+        .flat_map(|line| [line.as_str(), "\n"])
+        .collect();
+    run.write(super::ledger::APPROVALS_LEFT, &left)
 }
 
 /// A verb's outcome with the start's or checkpoint's restore lines after
@@ -1721,11 +1741,16 @@ pub fn checkpoint_verb(args: &CheckpointArgs) -> Verb {
     let run = Run::open(&args.run)?;
     // Protocol 2 (#9200): every checkpoint puts back what a killed or failed
     // lift left.
-    let restored = if run.protocol()? == 2 {
-        super::approvals::restore_lines()
+    let (restored, kept) = if run.protocol()? == 2 {
+        let restored = super::approvals::restore_lines();
+        let kept = keep_restoration(&run, &restored);
+        (restored, kept)
     } else {
-        Vec::new()
+        (Vec::new(), Ok(()))
     };
+    if let Err(why) = kept {
+        return with_restored(Err(why), restored);
+    }
     let outcome = with_forge(&run.epic(), async |forge, pace| {
         checkpoint_with(
             forge,
@@ -1917,7 +1942,7 @@ fn under_way(run: &Run, step: &str) -> Result<bool, String> {
     let ours = |path: &std::path::Path| {
         let line = std::fs::read_to_string(path).unwrap_or_default();
         Holder::of_lock_line(&line).is_some_and(|holder| holder.step == step && holder.epic == epic)
-            && lock_pid(&line).is_some_and(alive)
+            && held(&line)
     };
     if ours(&run.dir.join("steps").join(step).join("landing.lock")) {
         return Ok(true);

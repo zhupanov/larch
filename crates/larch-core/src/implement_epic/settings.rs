@@ -92,6 +92,8 @@ pub mod limits {
     pub const BASE_ADVANCES: u32 = 3;
     pub const LOCK_POLL_SECONDS: u64 = 10;
     pub const LOCK_NOTE_SECONDS: u64 = 300;
+    /// How long a protocol-2 landing waits for its project's lock.
+    pub const LANDING_QUEUE_SECONDS: u64 = 7_200;
     pub const MERGE_STATUS_SECONDS: u64 = 300;
     /// Post-merge wait on the default branch.
     pub const POST_MERGE_SECONDS: u64 = 3_600;

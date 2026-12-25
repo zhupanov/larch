@@ -6,7 +6,7 @@
 mod kept_installation_tests {
     use super::super::{World, names, panel};
     use crate::implement_epic_commands::{
-        ImplementEpicCommand, LoopDirArgs, LoopHoldArgs, Run,
+        ImplementEpicCommand, LoopEndArgs, LoopHoldArgs, Run,
         binding::Pace,
         bindings::{set_test_env, set_test_var},
         dispatch,
@@ -333,7 +333,12 @@ mod kept_installation_tests {
                 )]
             );
             assert_eq!(kept.sessions(), sessions);
-            let end = || ImplementEpicCommand::LoopEnd(LoopDirArgs { dir: kept.dir() });
+            let end = || {
+                ImplementEpicCommand::LoopEnd(LoopEndArgs {
+                    dir: kept.dir(),
+                    cancel: false,
+                })
+            };
             assert_eq!(
                 dispatch(end()).expect_err("handed over"),
                 format!("handed over to {root}")
@@ -424,7 +429,10 @@ mod kept_installation_tests {
                 kept.costs(skill, trusted);
                 let pin = kept.dir().join(INSTALLATION_FILE);
                 fs::remove_file(&pin).expect("an earlier larch's loop");
-                let end = ImplementEpicCommand::LoopEnd(LoopDirArgs { dir: kept.dir() });
+                let end = ImplementEpicCommand::LoopEnd(LoopEndArgs {
+                    dir: kept.dir(),
+                    cancel: false,
+                });
                 let why = dispatch(end).expect_err("no pin");
                 assert!(why.contains("only `loop-start` can establish"), "{why}");
                 let Some(missing) = missing else {

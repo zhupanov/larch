@@ -1282,7 +1282,9 @@ another one. A state
 directory, lock or state file it can't read, or a live process that holds the
 approvals lock, ends the landing with nothing changed; only a state directory
 that was never made counts as clean. An approvals lock is abandoned when its
-process has ended or runs a program other than larch, and a process whose
+process has ended, or when its line records another start than the process
+with that pid has now. Where no start can be compared, it is also abandoned
+when that process runs a program other than larch, and a process whose
 program can't be read still holds it. A landing killed in the window thus
 leaves its record, and no later landing on that machine merges under its
 lowered settings.

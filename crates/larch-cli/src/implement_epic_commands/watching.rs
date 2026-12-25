@@ -12,9 +12,9 @@ use larch_core::implement_epic::{
     cost::{
         AgentFile, AgentRow, CARRIED_FILE, CARRIED_PARTIAL_FILE, LOOP_AGENT, Members, Pricing,
         StepInputs, Trip, TripInputs, TripLine, add_loop_line, agent_id, check_priced, cli,
-        kept_trip_figure, kept_trip_line, measure, measure_tiered, owner_reading, owner_step,
-        parse_carried, parse_trip_line, prices::PriceTable, read_agents_in, rejudge, render_agents,
-        session_kept, session_root, step_tripwire, tripwire, unpriced_trip_line,
+        kept_trip, kept_trip_figure, kept_trip_record, measure, measure_tiered, owner_reading,
+        owner_step, parse_carried, parse_trip_line, prices::PriceTable, read_agents_in, rejudge,
+        render_agents, session_kept, session_root, step_tripwire, tripwire, unpriced_trip_line,
     },
     is_token,
     origins::text_of,
@@ -25,7 +25,7 @@ use larch_core::implement_epic::{
     table::{StepKind, one_line, parse_list},
     timeline::{self, Context},
     utc_now,
-    watch::{Event, Owner, look},
+    watch::{Deadline, Event, Owner, look},
 };
 use serde_json::Value;
 use std::{
@@ -43,7 +43,7 @@ pub const EXIT_TRIPWIRE: u8 = 3;
 pub const EXIT_UNPRICED: u8 = 4;
 pub const EXIT_LATE: u8 = 5;
 
-fn mtime(path: &Path) -> Option<i64> {
+pub(super) fn mtime(path: &Path) -> Option<i64> {
     let modified = fs::metadata(path).ok()?.modified().ok()?;
     i64::try_from(modified.duration_since(UNIX_EPOCH).ok()?.as_secs()).ok()
 }
@@ -1332,7 +1332,7 @@ pub fn keep_priced(run: &Run, priced: &Result<(Vec<String>, bool), String>) -> R
 /// # Errors
 /// Fails on a file error.
 pub fn keep_verdict(run: &Run, lines: &[String]) -> Result<(), String> {
-    let line = kept_trip_line(lines).unwrap_or_else(|| "tripped - unread".to_owned());
+    let line = kept_trip_record(lines).unwrap_or_else(|| "tripped - unread".to_owned());
     keep_trip(run, &line)
 }
 
@@ -1377,15 +1377,24 @@ pub fn tripwire_verb(args: &TripwireArgs) -> Verb {
     // The trip's own figure decides whether it stands: a later reading may
     // have lost some of what it was made from (#9526).
     let record = run.read("tripped");
-    let record = record.trim_end();
+    let record = record.lines().next().unwrap_or("");
     let mut tripped = kept_trip_figure(record).is_some_and(|figure| figure > cents);
-    if tripped {
+    let again = rejudge(&last, cents);
+    // A session that was not priced, or whose record can't be read, stopped
+    // for no figure: one that still trips is not told in its place (#9795).
+    let other_cause = run.exists("tripped") && kept_trip(record).is_none();
+    if tripped || (other_cause && again.as_ref().is_some_and(|trip| trip.tripped)) {
         lines.push(format!("trip kept: {record}"));
     } else {
         larch_adapters::remove_file_if_present(&run.path("tripped"))?;
     }
-    if let Some(trip) = rejudge(&last, cents) {
+    if let Some(trip) = again {
         keep_lines(&run, &trip.lines);
+        if trip.tripped {
+            // The figures trip anew: they are the cause of this stop, unless
+            // an earlier record stands.
+            keep_verdict(&run, &trip.lines)?;
+        }
         lines.extend(trip.lines);
         tripped |= trip.tripped;
     }
@@ -1599,19 +1608,13 @@ fn newest_progress(dir: &Path) -> Option<i64> {
 }
 
 /// The owners the watcher looks at: steps on the running list with a deadline.
-fn owners(run: &Run) -> Vec<Owner> {
+pub(super) fn owners(run: &Run) -> Vec<Owner> {
     parse_list(&run.read("running"))
         .into_iter()
         .filter_map(|step| {
             let dir = run.dir.join("steps").join(&step);
             let deadline = dir.join("deadline");
             let text = fs::read_to_string(&deadline).ok()?;
-            let mut words = text.split_whitespace();
-            let due = words.next()?.parse().ok()?;
-            let minutes = words
-                .next()
-                .and_then(|word| word.parse().ok())
-                .unwrap_or(10);
             let newest = newest_progress(&dir);
             let last_log = fs::read_to_string(dir.join("log.md"))
                 .unwrap_or_default()
@@ -1621,9 +1624,7 @@ fn owners(run: &Run) -> Vec<Owner> {
                 .to_owned();
             Some(Owner {
                 step,
-                set_at: mtime(&deadline)?,
-                due,
-                minutes,
+                deadline: Deadline::parse(&text, mtime(&deadline)?)?,
                 handback: mtime(&dir.join("handback.md")),
                 newest,
                 last_log,
@@ -1632,14 +1633,10 @@ fn owners(run: &Run) -> Vec<Owner> {
         .collect()
 }
 
-fn renew(run: &Run, renewals: &[(String, i64)]) -> Result<(), String> {
-    for (step, due) in renewals {
+pub(super) fn renew(run: &Run, renewals: &[(String, Deadline)]) -> Result<(), String> {
+    for (step, deadline) in renewals {
         let path = run.dir.join("steps").join(step).join("deadline");
-        let minutes = fs::read_to_string(&path)
-            .ok()
-            .and_then(|text| text.split_whitespace().nth(1).map(str::to_owned))
-            .unwrap_or_else(|| "10".to_owned());
-        super::write_atomic(&path, &format!("{due} {minutes}\n"))?;
+        super::write_atomic(&path, &deadline.text())?;
     }
     Ok(())
 }

@@ -2,6 +2,7 @@
 
 use std::sync::LazyLock;
 
+use proc_macro2::{LineColumn, Span};
 use pulldown_cmark::Parser;
 use regex::Regex;
 use tree_sitter::Parser as TreeSitterParser;
@@ -52,6 +53,60 @@ impl RustSyntax {
     #[must_use]
     pub const fn file(&self) -> &syn::File {
         &self.file
+    }
+}
+
+/// Rust source to read the text of [`RustSyntax`]'s spans from.
+pub(crate) struct SpanSource<'source> {
+    source: &'source str,
+    /// For each line, the byte offset of each of its characters and of its end.
+    lines: Vec<Vec<usize>>,
+}
+
+impl<'source> SpanSource<'source> {
+    pub(crate) fn new(source: &'source str) -> Self {
+        // `syn` drops a byte order mark, so spans count from the character after it.
+        let source = source.strip_prefix('\u{feff}').unwrap_or(source);
+        let mut start = 0;
+        let lines = source
+            .split('\n')
+            .map(|line| {
+                let offsets = line
+                    .char_indices()
+                    .map(|(offset, _)| start + offset)
+                    .chain([start + line.len()])
+                    .collect();
+                start += line.len() + 1;
+                offsets
+            })
+            .collect();
+        Self { source, lines }
+    }
+
+    /// The source text a span covers.
+    pub(crate) fn text(&self, span: Span) -> Result<&'source str, LintError> {
+        let start = self.byte_offset(span.start())?;
+        let end = self.byte_offset(span.end())?;
+        self.source
+            .get(start..end)
+            .ok_or_else(|| LintError::new("token span escaped source bounds"))
+    }
+
+    /// The byte offset of a span's start or end. `LineColumn::column` counts characters.
+    fn byte_offset(&self, location: LineColumn) -> Result<usize, LintError> {
+        let line_index = location
+            .line
+            .checked_sub(1)
+            .ok_or_else(|| LintError::new(format!("invalid token line {}", location.line)))?;
+        let line = self.lines.get(line_index).ok_or_else(|| {
+            LintError::new(format!("token line {} exceeds source", location.line))
+        })?;
+        line.get(location.column).copied().ok_or_else(|| {
+            LintError::new(format!(
+                "token column {} exceeds source line {}",
+                location.column, location.line
+            ))
+        })
     }
 }
 
@@ -599,7 +654,7 @@ impl<'source> OpenFence<'source> {
 
 #[cfg(test)]
 mod tests {
-    use super::{FenceState, MarkdownDocument, RustSyntax, line_of_occurrence};
+    use super::{FenceState, MarkdownDocument, RustSyntax, SpanSource, line_of_occurrence};
 
     #[test]
     fn rust_syntax_reports_the_source_path() {
@@ -611,6 +666,26 @@ mod tests {
                 .to_string()
                 .starts_with("src/bad.rs: invalid Rust syntax:")
         );
+    }
+
+    #[test]
+    fn a_column_is_a_character_of_its_line_or_an_error() {
+        let spans = SpanSource::new("a≥b\nc");
+        let offset = |line, column| {
+            spans
+                .byte_offset(proc_macro2::LineColumn { line, column })
+                .map_err(|error| error.to_string())
+        };
+        assert_eq!(
+            [offset(1, 1), offset(1, 2), offset(1, 3)],
+            [Ok(1), Ok(4), Ok(5)]
+        );
+        assert_eq!([offset(2, 0), offset(2, 1)], [Ok(6), Ok(7)]);
+        assert_eq!(
+            offset(1, 4),
+            Err("token column 4 exceeds source line 1".to_owned())
+        );
+        assert!(offset(0, 0).is_err() && offset(2, 2).is_err() && offset(3, 0).is_err());
     }
 
     #[test]

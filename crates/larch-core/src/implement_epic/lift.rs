@@ -20,6 +20,7 @@ use super::forge::{
     ApprovalTarget, Authorization, ChangeRequest, ChangeState, Failure, ForgeKind, Kept,
     LiftReport, LiftRequest, MergeResult, Owed, Requirement, RunForge,
 };
+use super::holder;
 use super::landing::{MergeCall, settle_merge};
 use super::settings::ENV_PREFIX;
 use super::table::reference_parts;
@@ -140,7 +141,8 @@ impl LiftPlace {
 }
 
 /// Whether process `pid` is alive. A process of another user is alive.
-/// Whether it still is the lock's holder is the adapters' `lift_holder`.
+/// Whether the holder a lock's line names still runs is the adapters'
+/// `lift_holder`.
 #[must_use]
 pub fn alive(pid: u32) -> bool {
     #[cfg(unix)]
@@ -161,23 +163,19 @@ pub fn alive(pid: u32) -> bool {
 }
 
 /// A lock's line: `<pid> <detail>`, the detail naming what holds it (the
-/// state file's path on GitLab, the PR on GitHub).
+/// state file's path on GitLab, the PR on GitHub), then the process's
+/// `start` where it could be read ([`holder::with_start`]).
 #[must_use]
-pub fn lock_line(pid: u32, detail: &str) -> String {
-    format!("{pid} {detail}\n")
+pub fn lock_line(pid: u32, detail: &str, start: Option<&str>) -> String {
+    holder::with_start(&format!("{pid} {detail}"), start)
 }
 
 /// The pid and detail a lock's line names, as [`lock_line`] writes it; `None`
 /// when it is no such line.
 #[must_use]
 pub fn lock_holder(line: &str) -> Option<(u32, &str)> {
-    let (pid, detail) = line.strip_suffix('\n').unwrap_or(line).split_once(' ')?;
+    let (pid, detail) = holder::split_start(line).0.split_once(' ')?;
     Some((pid.parse().ok()?, detail))
-}
-
-/// The pid a lock's line starts with, a line cut short after it included.
-fn lock_pid(line: &str) -> Option<u32> {
-    line.split_whitespace().next()?.parse().ok()
 }
 
 fn temporary(path: &Path) -> PathBuf {
@@ -241,7 +239,7 @@ pub struct ApprovalsLock {
 
 impl ApprovalsLock {
     /// Try once to take the lock at `path` with `line`. A lock whose process
-    /// is gone (`alive` false) is taken over under `<lock>.take`, held the
+    /// is gone (`holds` its line false) is taken over under `<lock>.take`, held the
     /// same way; a dead take-over's lock is taken over under
     /// `<lock>.take.take`. However many take one dead lock over at once,
     /// exactly one ends up holding it. `None` when a live process holds it.
@@ -251,9 +249,9 @@ impl ApprovalsLock {
     pub fn take(
         path: &Path,
         line: &str,
-        alive: &dyn Fn(u32) -> bool,
+        holds: &dyn Fn(&str) -> bool,
     ) -> Result<Option<Self>, String> {
-        Ok(take_at(path, line, alive, 0)?.then(|| Self {
+        Ok(take_at(path, line, holds, 0)?.then(|| Self {
             path: path.to_owned(),
             line: line.to_owned(),
         }))
@@ -281,7 +279,7 @@ impl Drop for ApprovalsLock {
 fn take_at(
     path: &Path,
     line: &str,
-    alive: &dyn Fn(u32) -> bool,
+    holds: &dyn Fn(&str) -> bool,
     depth: usize,
 ) -> Result<bool, String> {
     if depth > TAKE_DEPTH {
@@ -290,23 +288,23 @@ fn take_at(
     if create(path, line)? {
         return Ok(true);
     }
-    let holder = match fs::read_to_string(path) {
-        Ok(holder) => holder,
+    let read = match fs::read_to_string(path) {
+        Ok(read) => read,
         // Released since: one more try, as a newcomer.
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return create(path, line),
         Err(error) => return Err(format!("{}: {error}", path.display())),
     };
-    if lock_pid(&holder).is_some_and(alive) {
+    if holder::pid(&read).is_some() && holds(&read) {
         return Ok(false);
     }
     let take = with_suffix(path, ".take");
-    if !take_at(&take, line, alive, depth + 1)? {
+    if !take_at(&take, line, holds, depth + 1)? {
         return Ok(false);
     }
     // Holding the take-over lock, the lock is replaced only while it still
     // holds the dead line read above.
     let taken = match fs::read_to_string(path) {
-        Ok(now) if now == holder => replace(path, line).map(|()| true),
+        Ok(now) if now == read => replace(path, line).map(|()| true),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => create(path, line),
         Ok(_) => Ok(false),
         Err(error) => Err(format!("{}: {error}", path.display())),
@@ -422,7 +420,8 @@ pub async fn admin_merge(
     forge: &dyn RunForge,
     place: &LiftPlace,
     request: &LiftRequest<'_>,
-    alive: &(dyn Fn(u32) -> bool + Sync),
+    holds: &(dyn Fn(&str) -> bool + Sync),
+    start: Option<&str>,
     signalled: &(dyn Fn() -> bool + Sync),
 ) -> Result<LiftReport, Failure> {
     let pr = request.change;
@@ -447,8 +446,8 @@ pub async fn admin_merge(
         )));
     }
     let lock_path = place.lock(&settings.state_dir);
-    let line = lock_line(std::process::id(), pr);
-    let lock = match ApprovalsLock::take(&lock_path, &line, alive) {
+    let line = lock_line(std::process::id(), pr, start);
+    let lock = match ApprovalsLock::take(&lock_path, &line, holds) {
         Ok(Some(lock)) => lock,
         Ok(None) => {
             return Ok(LiftReport::none(format!(
