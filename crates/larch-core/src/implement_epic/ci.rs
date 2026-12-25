@@ -11,6 +11,7 @@ use super::settings::limits;
 use regex::Regex;
 use std::{
     collections::{BTreeMap, BTreeSet},
+    fmt,
     sync::LazyLock,
 };
 
@@ -68,7 +69,35 @@ pub enum CheckState {
     Running,
     /// A run waits on an environment approval (GitHub) or a manual job (GitLab).
     WaitingApproval,
+    /// A result the base branch requires and nobody it takes one from has
+    /// given ([`require`]).
+    Missing,
     Done(Conclusion),
+}
+
+/// Who gave a check, as a required check may be bound to it (#9770).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Producer {
+    /// The forge's app of this id.
+    App(u64),
+    #[default]
+    Unknown,
+    /// No one: the check stands for a run's own state, which no requirement
+    /// names.
+    Run,
+}
+
+/// Whether a check is shown not to be required (#9770).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Optional {
+    /// Not shown: it is required, unknown, or CI of the forge's own.
+    #[default]
+    No,
+    /// Shown by what an ordinary account can read: enough for an ordinary
+    /// landing only.
+    Ordinary,
+    /// Shown by the whole protection of the base branch.
+    Proven,
 }
 
 /// One check run or commit status on the commit.
@@ -90,6 +119,8 @@ pub struct Check {
     /// The forge's failure reason when `infra` is not set, shown in output
     /// lines; `None` when the forge gives none.
     pub cause: Option<String>,
+    pub producer: Producer,
+    pub optional: Optional,
 }
 
 impl Check {
@@ -108,6 +139,12 @@ impl Check {
     #[must_use]
     pub const fn failed(&self) -> bool {
         matches!(self.state, CheckState::Done(conclusion) if !conclusion.passed())
+    }
+
+    /// Whether the check is still to end.
+    #[must_use]
+    pub const fn running(&self) -> bool {
+        matches!(self.state, CheckState::Pending | CheckState::Running)
     }
 
     fn reason(&self) -> String {
@@ -133,6 +170,112 @@ fn word(text: &str) -> String {
     } else {
         joined
     }
+}
+
+/// A status check the base branch requires: its context, and the app it is
+/// bound to, `None` where any producer's result will do.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RequiredCheck {
+    pub context: String,
+    pub app: Option<u64>,
+}
+
+impl RequiredCheck {
+    /// Whether `check` has the required context, whoever gave it.
+    #[must_use]
+    pub fn names(&self, check: &Check) -> bool {
+        check.producer != Producer::Run && check.name == self.context
+    }
+
+    /// Whether `check` is a result this requirement takes: its context, from
+    /// the app it is bound to. An unknown producer is no bound app.
+    #[must_use]
+    pub fn takes(&self, check: &Check) -> bool {
+        self.names(check)
+            && self
+                .app
+                .is_none_or(|app| check.producer == Producer::App(app))
+    }
+}
+
+impl fmt::Display for RequiredCheck {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.context)?;
+        self.app
+            .map_or(Ok(()), |app| write!(formatter, " (app {app})"))
+    }
+}
+
+/// Mark the checks the base branch requires.
+pub fn mark_required(checks: &mut [Check], required: &[RequiredCheck]) {
+    for check in checks {
+        check.required |= required.iter().any(|rule| rule.takes(check));
+    }
+}
+
+/// [`mark_required`], and a [`CheckState::Missing`] check for each
+/// requirement no result answers.
+pub fn require(checks: &mut Vec<Check>, required: &[RequiredCheck]) {
+    mark_required(checks, required);
+    let missing = |rule: &&RequiredCheck| !checks.iter().any(|check| rule.takes(check));
+    let missing: Vec<Check> = required
+        .iter()
+        .filter(missing)
+        .map(|rule| Check {
+            job: "-".to_owned(),
+            workflow: "required".to_owned(),
+            name: rule.to_string(),
+            state: CheckState::Missing,
+            required: true,
+            started: None,
+            completed: None,
+            url: String::new(),
+            infra: None,
+            cause: None,
+            producer: Producer::Unknown,
+            optional: Optional::No,
+        })
+        .collect();
+    checks.extend(missing);
+}
+
+/// Whether nothing at all was observed: at most requirements no one answered.
+#[must_use]
+pub fn unobserved(checks: &[Check]) -> bool {
+    checks
+        .iter()
+        .all(|check| check.state == CheckState::Missing)
+}
+
+/// Whether all that is still open is required results no one gave: at least
+/// one, beside checks that all passed.
+#[must_use]
+pub fn only_missing(checks: &[Check]) -> bool {
+    let missing = |check: &Check| check.state == CheckState::Missing;
+    let passed = |check: &Check| matches!(check.state, CheckState::Done(end) if end.passed());
+    checks.iter().any(missing) && checks.iter().all(|check| missing(check) || passed(check))
+}
+
+/// The checks to judge once a wait has `waived` some, by their ids.
+///
+/// Left out is one still running and shown to be optional, for a
+/// `privileged` merge by the whole protection. One that failed since, or is
+/// no longer shown optional, counts again.
+#[must_use]
+pub fn waive(checks: &[Check], waived: &BTreeSet<String>, privileged: bool) -> Vec<Check> {
+    let left_out = |check: &Check| {
+        let shown = match check.optional {
+            Optional::No => false,
+            Optional::Ordinary => !privileged,
+            Optional::Proven => true,
+        };
+        shown && check.running() && waived.contains(&check.job)
+    };
+    checks
+        .iter()
+        .filter(|check| !left_out(check))
+        .cloned()
+        .collect()
 }
 
 /// The final verdict on one commit.
@@ -205,16 +348,17 @@ pub fn decide(
         let waiting = checks
             .iter()
             .any(|check| check.state == CheckState::WaitingApproval);
-        let others_done = checks
-            .iter()
-            .all(|check| !open(&check) || check.state == CheckState::WaitingApproval);
+        // What a run held for an approval still owes is missing, not running.
+        let others_done = !checks.iter().any(Check::running);
         return if waiting && others_done {
             Decision::Final(CiVerdict::Manual)
         } else {
             Decision::Wait
         };
     }
-    if checks.iter().filter(open).any(|check| check.required) {
+    // A missing result takes nothing from a failure that is here.
+    let held = |check: &Check| check.required && check.state != CheckState::Missing;
+    if checks.iter().filter(open).any(held) {
         return Decision::Wait;
     }
     if failed.iter().any(|check| check.infra.is_none()) {
@@ -360,8 +504,10 @@ const GITHUB_RUNNER_MESSAGES: [(&str, &str); 4] = [
 ///   `Build <owner>/<action>@<ref>` step, see [`github_action_build`]) before
 ///   any step of its own ran, as when Docker Hub refuses the image pull.
 ///
-/// Everything else, including a `timed_out` job (a hang can be the code's),
-/// is a real failure.
+/// The caller names the step a job's own time limit cancelled as the failed
+/// one only when it is a checkout step ([`github_time_limit`]). Everything
+/// else, including a `timed_out` job (a hang can be the code's), is a real
+/// failure.
 #[must_use]
 pub fn github_infra(
     failed_step: Option<&str>,
@@ -387,8 +533,25 @@ pub fn github_infra(
     if github_action_build(&step) {
         return Some("action-image");
     }
-    let checkout = step.contains("actions/checkout") || step.starts_with("checkout");
-    checkout.then_some("source-fetch")
+    github_checkout_step(&step).then_some("source-fetch")
+}
+
+/// Whether a GitHub Actions step is a checkout, by its name.
+#[must_use]
+pub fn github_checkout_step(step: &str) -> bool {
+    let step = step.trim().to_ascii_lowercase();
+    step.contains("actions/checkout") || step.starts_with("checkout")
+}
+
+/// Whether a GitHub Actions job's messages say its own time limit stopped it.
+#[must_use]
+pub fn github_time_limit(messages: &[String]) -> bool {
+    messages.iter().any(|message| {
+        message
+            .trim()
+            .to_ascii_lowercase()
+            .starts_with("the job has exceeded the maximum execution time")
+    })
 }
 
 /// The infrastructure reason of a gate job that failed only because a job it
@@ -404,25 +567,34 @@ pub fn github_gate_step(step: &str) -> bool {
 }
 
 /// The jobs a failed GitHub Actions job names, when it says only that jobs it
-/// needs failed.
+/// needs failed or were cancelled, as a job its time limit stopped is.
 ///
 /// Its one failed step is a gate's ([`github_gate_step`]), and its
-/// failure-level annotations are `<name> result=failure`, at least one, and
-/// the exit code 1 GitHub adds. A name may hold spaces.
+/// failure-level annotations are `<name> result=failure` or
+/// `<name> result=cancelled`, at least one, and the exit code 1 GitHub adds.
+/// A name may hold spaces.
 #[must_use]
 pub fn github_reported_needs(failed_steps: &[String], messages: &[String]) -> Option<Vec<String>> {
-    needs_with(failed_steps, messages, " result=failure")
+    needs_with(
+        failed_steps,
+        messages,
+        &[" result=failure", " result=cancelled"],
+    )
 }
 
 /// Whether a failed GitHub Actions job says only that jobs it needs were
-/// cancelled: [`github_reported_needs`] with `<name> result=cancelled`.
+/// cancelled: [`github_reported_needs`] with `<name> result=cancelled` alone.
 #[must_use]
 pub fn github_cancelled_needs(failed_steps: &[String], messages: &[String]) -> bool {
-    needs_with(failed_steps, messages, " result=cancelled").is_some()
+    needs_with(failed_steps, messages, &[" result=cancelled"]).is_some()
 }
 
-/// The jobs a gate's messages name, each with `result` behind it.
-fn needs_with(failed_steps: &[String], messages: &[String], result: &str) -> Option<Vec<String>> {
+/// The jobs a gate's messages name, each with one of `results` behind it.
+fn needs_with(
+    failed_steps: &[String],
+    messages: &[String],
+    results: &[&str],
+) -> Option<Vec<String>> {
     let [step] = failed_steps else {
         return None;
     };
@@ -436,7 +608,10 @@ fn needs_with(failed_steps: &[String], messages: &[String], result: &str) -> Opt
     needs
         .into_iter()
         .map(|message| {
-            let name = message.strip_suffix(result)?.trim();
+            let name = results
+                .iter()
+                .find_map(|result| message.strip_suffix(result))?
+                .trim();
             (!name.is_empty()).then(|| name.to_owned())
         })
         .collect()
@@ -795,9 +970,9 @@ pub fn gitlab_default_retryable(reason: &str, trace: Option<&str>) -> bool {
 ///
 /// Stricter than [`github_infra`], since a runner lost mid-job may have run a
 /// publishing step. Only a job not acquired by a runner, one failed in
-/// `Set up job`, or one failed in a checkout step or a container action's
-/// image build before any step of its own qualifies; a `timed_out` job never
-/// does.
+/// `Set up job`, or one failed in a checkout step (its time limit's
+/// cancellation of one included) or a container action's image build before
+/// any step of its own qualifies; a `timed_out` job never does.
 #[must_use]
 pub fn github_default_infra(
     failed_step: Option<&str>,
@@ -1319,7 +1494,7 @@ pub fn post_merge_look(
 pub fn retried_line(check: &Check, new_job: &str) -> String {
     format!(
         "retried {} {} {} {}",
-        check.job,
+        word(&check.job),
         check.label(),
         check.reason(),
         word(new_job)
@@ -1333,7 +1508,7 @@ pub fn retried_line(check: &Check, new_job: &str) -> String {
 pub fn rerun_held_line(check: &Check, refusal: &super::forge::Failure) -> String {
     format!(
         "retry of {} {} held until its run finishes, asked again at the next poll: {refusal}",
-        check.job,
+        word(&check.job),
         check.label()
     )
 }
@@ -1361,7 +1536,7 @@ pub fn post_merge_lines(
     for check in checks.iter().filter(|check| check.failed()) {
         lines.push(format!(
             "failed {} {} {} {}",
-            check.job,
+            word(&check.job),
             check.label(),
             check.reason(),
             word(&check.url)
@@ -1369,7 +1544,7 @@ pub fn post_merge_lines(
     }
     for (job, what) in diagnosed {
         if let Some(check) = checks.iter().find(|check| &check.job == job) {
-            lines.push(format!("diagnosed {job} {} {what}", check.label()));
+            lines.push(format!("diagnosed {} {} {what}", word(job), check.label()));
         }
     }
     lines
@@ -1391,6 +1566,8 @@ mod tests {
             url: format!("u/{name}"),
             infra: None,
             cause: None,
+            producer: Producer::Unknown,
+            optional: Optional::No,
         }
     }
 
@@ -1449,6 +1626,54 @@ mod tests {
             decide(&red, &none, 0, true),
             Decision::Final(CiVerdict::Red)
         );
+    }
+
+    #[test]
+    fn a_missing_required_result_waits_and_hides_no_failure() {
+        let none = BTreeMap::new();
+        let rule = RequiredCheck {
+            context: "lint".to_owned(),
+            app: None,
+        };
+        let mut checks = vec![done("a", Conclusion::Success)];
+        require(&mut checks, std::slice::from_ref(&rule));
+        assert_eq!(checks[1].state, CheckState::Missing);
+        assert_eq!(decide(&checks, &none, 7_000, false), Decision::Wait);
+        assert!(!unobserved(&checks) && unobserved(&checks[1..]));
+        assert!(only_missing(&checks) && !only_missing(&checks[..1]));
+        for state in [
+            CheckState::Running,
+            CheckState::WaitingApproval,
+            CheckState::Done(Conclusion::Failure),
+        ] {
+            let beside = [checks[1].clone(), check("b", state)];
+            assert!(!only_missing(&beside), "{state:?}");
+        }
+        checks[0] = done("a", Conclusion::Failure);
+        assert_eq!(
+            decide(&checks, &none, 0, true),
+            Decision::Final(CiVerdict::Red)
+        );
+        let mut answered = vec![done("lint", Conclusion::Success)];
+        require(&mut answered, &[rule]);
+        assert_eq!(answered.len(), 1);
+    }
+
+    #[test]
+    fn only_a_running_check_shown_optional_is_waived() {
+        let waived = BTreeSet::from(["scan-id".to_owned()]);
+        let left = |state: CheckState, optional: Optional, privileged: bool| {
+            let mut scan = check("scan", state);
+            scan.optional = optional;
+            waive(&[scan], &waived, privileged).len()
+        };
+        let running = CheckState::Running;
+        assert_eq!(left(running, Optional::Ordinary, false), 0);
+        assert_eq!(left(running, Optional::Ordinary, true), 1, "not enough");
+        assert_eq!(left(running, Optional::Proven, true), 0);
+        assert_eq!(left(running, Optional::No, false), 1);
+        let failed = CheckState::Done(Conclusion::Failure);
+        assert_eq!(left(failed, Optional::Proven, false), 1, "never a failure");
     }
 
     #[test]
@@ -1611,6 +1836,10 @@ mod tests {
             needs(&[gate], &[need, "rust-full shard result=failure", exit]),
             named(&["rust-deny", "rust-full shard"])
         );
+        assert_eq!(
+            needs(&[gate], &[exit, need, "rust-full shard result=cancelled"]),
+            named(&["rust-deny", "rust-full shard"])
+        );
         for (steps, messages) in [
             (&["Run tests"][..], &[exit, need][..]),
             (&[gate, "Upload"], &[exit, need]),
@@ -1620,7 +1849,7 @@ mod tests {
             (&[gate], &[]),
             (&[gate], &[exit, need, "coverage is under 88%"]),
             (&[gate], &["Process completed with exit code 2.", need]),
-            (&[gate], &[exit, "rust-deny result=cancelled"]),
+            (&[gate], &[exit, "rust-deny result=skipped"]),
             (&[gate], &[exit, " result=failure"]),
         ] {
             assert_eq!(needs(steps, messages), None, "{steps:?} {messages:?}");
@@ -2246,6 +2475,21 @@ mod tests {
         assert_eq!(
             post_merge_lines(CiVerdict::Red, "failed", "u/p", &[stuck], &[])[1],
             "failed slow-id ci/slow stuck_or_timeout_failure u/slow"
+        );
+        // A status's id holds its context, which may hold spaces.
+        let mut scan = done("scan", Conclusion::Failure);
+        scan.job = "status-security scan".to_owned();
+        let named = [(scan.job.clone(), "why".to_owned())];
+        assert_eq!(
+            retried_line(&scan, "7"),
+            "retried status-security_scan ci/scan failure 7"
+        );
+        assert_eq!(
+            post_merge_lines(CiVerdict::Red, "failed", "u/p", &[scan], &named)[1..],
+            [
+                "failed status-security_scan ci/scan failure u/scan",
+                "diagnosed status-security_scan ci/scan why",
+            ]
         );
         // Two retries, listed or this call's, end the retries.
         let spent = BTreeMap::from([("ci/fetch".to_owned(), 2)]);

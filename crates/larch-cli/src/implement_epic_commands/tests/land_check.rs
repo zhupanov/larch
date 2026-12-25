@@ -3,7 +3,10 @@
 //! and protocol 1 refusing the flag while keeping version 58's line.
 #[cfg(test)]
 mod land_check_tests {
-    use super::super::{World, block_on, check, names, reviewed_at};
+    use super::super::{
+        World, block_on, check, lifts_landing::lifts_landing_tests::require_check, names,
+        reviewed_at,
+    };
     use crate::implement_epic_commands::{
         LandArgs, Run,
         land_check::land_check,
@@ -12,7 +15,7 @@ mod land_check_tests {
     };
     use larch_core::implement_epic::{
         approvals::{ClassicProtection, GitHubBranch, GitLabBranch, ProjectRule, RuleKind},
-        ci::Conclusion,
+        ci::{CheckState, Conclusion, RequiredCheck, require},
         forge::{
             AccessTier, ChangeState, ForgeKind, Mergeability, Review, ReviewKind, RunForge as _,
             SquashPolicy,
@@ -283,6 +286,63 @@ mod land_check_tests {
                 checked(&world, &pr),
                 [format!("blocked pipeline failed {}", url(&world, &pr))],
                 "{kind:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_required_check_nobody_gave_blocks_the_check() {
+        for (observed, status) in [
+            (vec![], "missing"),
+            (vec![check("test", Conclusion::Success)], "running"),
+        ] {
+            let (world, pr) = agreed(ForgeKind::GitHub);
+            owe_approval(&world, ForgeKind::GitHub, &pr);
+            let rule = RequiredCheck {
+                context: "ci".to_owned(),
+                app: Some(7),
+            };
+            let mut checks = observed;
+            require(&mut checks, &[rule]);
+            let lib = names(ForgeKind::GitHub).lib;
+            world.forge.script_checks(lib, &head(), vec![checks]);
+            assert_eq!(
+                checked(&world, &pr),
+                [format!("blocked pipeline {status} {}", url(&world, &pr))]
+            );
+        }
+    }
+
+    #[test]
+    fn an_owed_approval_with_a_required_check_still_to_come_is_the_pipeline_line() {
+        let lib = names(ForgeKind::GitHub).lib;
+        for (state, plain, line) in [
+            (None, true, "blocked pipeline missing"),
+            (Some(CheckState::Running), true, "blocked pipeline pending"),
+            (
+                Some(CheckState::Done(Conclusion::Failure)),
+                true,
+                "review-required required check ci failed",
+            ),
+            (None, false, "review-required required check ci missing"),
+        ] {
+            let (world, pr) = agreed(ForgeKind::GitHub);
+            owe_approval(&world, ForgeKind::GitHub, &pr);
+            if !plain {
+                let review = Review::new(ReviewKind::Other, "changes");
+                set(&world, &pr, Mergeability::ReviewRequired(review), false);
+            }
+            require_check(&world, &format!("{lib}:main"), "ci", None);
+            let mut checks = vec![check("test", Conclusion::Success)];
+            checks.extend(state.map(|state| {
+                let mut ci = check("ci", Conclusion::Success);
+                ci.state = state;
+                ci
+            }));
+            world.forge.script_checks(lib, &head(), vec![checks]);
+            assert_eq!(
+                checked(&world, &pr),
+                [format!("{line} {}", url(&world, &pr))]
             );
         }
     }

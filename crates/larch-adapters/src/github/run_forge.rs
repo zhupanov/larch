@@ -21,10 +21,11 @@ use larch_core::{
             self, ClassicProtection, GitHubBranch, GitHubChange, MergeStatus, PrState, Ruleset,
         },
         ci::{
-            ChangedFile, Check, CheckState, Conclusion, github_action_build,
-            github_cancelled_needs, github_checkout_error, github_default_infra, github_gate_step,
-            github_infra, github_reported_needs, inherit_infra, landed_change, unexplained,
-            wall_seconds,
+            ChangedFile, Check, CheckState, Conclusion, Optional, Producer, RequiredCheck,
+            github_action_build, github_cancelled_needs, github_checkout_error,
+            github_checkout_step, github_default_infra, github_gate_step, github_infra,
+            github_reported_needs, github_time_limit, inherit_infra, landed_change, mark_required,
+            require, unexplained, wall_seconds,
         },
         first_parents::FirstParents,
         forge::{
@@ -41,7 +42,7 @@ use larch_core::{
         lift::{self, LiftPlace},
         ops::ChildStatus,
         settings::MergeMethod,
-        table::{project_of, reference_parts},
+        table::project_of,
         timeline::is_full_sha,
     },
     strip_lifecycle_prefix,
@@ -56,9 +57,11 @@ use std::{
 
 mod ci_pages;
 use ci_pages::{
-    CiList, EntryCheck, annotation_entry, default_run_entry, first_entries, job_entry,
-    later_run_entry, run_entry, status_entry,
+    CiList, EntryCheck, annotation_entry, check_run_entry, default_run_entry, first_entries,
+    job_entry, later_run_entry, run_entry, status_entry,
 };
+mod producers;
+use producers::{ACTIONS_APP, JudgedRuns, classic_checks, other_checks, ruleset_checks, unnamed};
 mod workflow_runs;
 use workflow_runs::{
     RunChecks, newer_push, newest_runs, only_pull, run_check, run_id, unlisted_head, unlisted_heads,
@@ -781,6 +784,29 @@ fn gate_report(job: &Value, annotations: &[Value]) -> Option<(Vec<String>, Vec<S
     Some((steps, messages))
 }
 
+/// The step that stopped a job: the first of its `steps` that did not pass.
+fn stopped_step(steps: &[Value]) -> Option<usize> {
+    steps.iter().position(|step| {
+        matches!(
+            text(step, "conclusion").as_str(),
+            "failure" | "cancelled" | "timed_out"
+        )
+    })
+}
+
+/// The checkout step a `cancelled` job was stopped in ([`stopped_step`]),
+/// itself `cancelled`.
+fn cancelled_checkout(job: &Value) -> Option<usize> {
+    if text(job, "conclusion") != "cancelled" {
+        return None;
+    }
+    let steps = job.get("steps").and_then(Value::as_array)?;
+    let stopped = stopped_step(steps)?;
+    let step = &steps[stopped];
+    (text(step, "conclusion") == "cancelled" && github_checkout_step(&text(step, "name")))
+        .then_some(stopped)
+}
+
 /// Map one Actions job to a check, classifying an infrastructure failure.
 #[must_use]
 pub fn job_check(workflow: &str, job: &Value, messages: &[String]) -> Check {
@@ -870,9 +896,24 @@ fn job_check_by(workflow: &str, job: &Value, messages: &[String], default_branch
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    let failed = steps
-        .iter()
-        .position(|step| text(step, "conclusion") == "failure");
+    // A checkout the job's own time limit stopped counts as a failed one. Any
+    // other cancelled job is judged without its messages.
+    let limited = cancelled_checkout(job).filter(|_| github_time_limit(messages));
+    let messages: &[String] = if conclusion == Some(Conclusion::Cancelled) && limited.is_none() {
+        &[]
+    } else {
+        messages
+    };
+    // In a cancelled job only the step that stopped it can be the failed one,
+    // never a cleanup that failed after a cancelled step.
+    let failed = limited.or_else(|| {
+        let failure = |step: &Value| text(step, "conclusion") == "failure";
+        if conclusion == Some(Conclusion::Cancelled) {
+            stopped_step(&steps).filter(|&index| failure(&steps[index]))
+        } else {
+            steps.iter().position(failure)
+        }
+    });
     let failed_name = failed.map(|index| text(&steps[index], "name"));
     // GitHub builds container action images right after `Set up job`, ahead
     // of every workflow step. Only a `Build ...` step in that leading block
@@ -889,10 +930,11 @@ fn job_check_by(workflow: &str, job: &Value, messages: &[String], default_branch
             return index >= lead;
         }
         steps[..index].iter().skip(lead).any(|step| {
-            let name = text(step, "name").to_ascii_lowercase();
+            let name = text(step, "name").trim().to_ascii_lowercase();
             text(step, "conclusion") == "success"
                 && name != "set up job"
-                && !name.contains("checkout")
+                && !github_checkout_step(&name)
+                && !name.ends_with("checkout timing")
         })
     });
     let failure = matches!(state, CheckState::Done(conclusion) if !conclusion.passed());
@@ -934,6 +976,8 @@ fn job_check_by(workflow: &str, job: &Value, messages: &[String], default_branch
         url: text(job, "html_url"),
         infra,
         cause,
+        producer: Producer::App(ACTIONS_APP),
+        optional: Optional::No,
     }
 }
 
@@ -958,10 +1002,8 @@ pub fn status_check(status: &Value) -> Check {
         _ => CheckState::Pending,
     };
     Check {
-        job: format!(
-            "status-{}",
-            status.get("id").and_then(Value::as_u64).unwrap_or(0)
-        ),
+        // By its context: a provider that posts it again posts a new id.
+        job: format!("status-{}", text(status, "context")),
         workflow: "status".to_owned(),
         name: text(status, "context"),
         state,
@@ -971,19 +1013,14 @@ pub fn status_check(status: &Value) -> Check {
         url: text(status, "target_url"),
         infra: None,
         cause: None,
-    }
-}
-
-/// Mark checks the base branch requires.
-pub fn mark_required(checks: &mut [Check], required: &BTreeSet<String>) {
-    for check in checks {
-        check.required = required.contains(&check.name) || required.contains(&check.label());
+        producer: Producer::Unknown,
+        optional: Optional::No,
     }
 }
 
 /// Classic branch protection from a `branches/{branch}/protection` answer,
 /// with `login` the run's account; `None` when the answer says nothing of
-/// whether admins are enforced.
+/// whether admins are enforced, or a required check in it can't be read.
 #[must_use]
 pub fn classic_protection(value: &Value, login: &str) -> Option<ClassicProtection> {
     let enforce_admins = value.pointer("/enforce_admins/enabled")?.as_bool()?;
@@ -998,24 +1035,7 @@ pub fn classic_protection(value: &Value, login: &str) -> Option<ClassicProtectio
         .into_iter()
         .flatten()
         .any(|user| !login.is_empty() && text(user, "login") == login);
-    let mut checks: Vec<String> = value
-        .pointer("/required_status_checks/contexts")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|context| context.as_str().map(str::to_owned))
-        .collect();
-    for check in value
-        .pointer("/required_status_checks/checks")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        let context = text(check, "context");
-        if !checks.contains(&context) {
-            checks.push(context);
-        }
-    }
+    let checks = classic_checks(value.get("required_status_checks"))?;
     let gates = [
         "required_signatures",
         "lock_branch",
@@ -1074,7 +1094,8 @@ const UNGATED_RULES: [&str; 4] = [
 /// order its first rule comes, named and judged for bypass by `details`
 /// (each ruleset's own answer, by id). A rule of a type not read here, and
 /// not in [`UNGATED_RULES`], is one of the ruleset's gates, unknown types
-/// included. `None` when a rule names no ruleset or a ruleset has no answer.
+/// included. `None` when a rule names no ruleset, a ruleset has no answer or a
+/// required check can't be read.
 #[must_use]
 pub fn branch_rulesets(rules: &[Value], details: &BTreeMap<u64, Value>) -> Option<Vec<Ruleset>> {
     let mut rulesets: Vec<(u64, Ruleset)> = Vec::new();
@@ -1126,13 +1147,7 @@ pub fn branch_rulesets(rules: &[Value], details: &BTreeMap<u64, Value>) -> Optio
             }
             "merge_queue" => ruleset.merge_queue = true,
             "required_status_checks" => {
-                ruleset.checks.extend(
-                    rule.pointer("/parameters/required_status_checks")
-                        .and_then(Value::as_array)
-                        .into_iter()
-                        .flatten()
-                        .map(|check| text(check, "context")),
-                );
+                ruleset.checks.extend(ruleset_checks(rule)?);
                 ruleset.strict |= flag("strict_required_status_checks_policy");
             }
             kind if UNGATED_RULES.contains(&kind) => {}
@@ -1599,52 +1614,6 @@ impl<'a> GitHubRunForge<'a> {
         ))
     }
 
-    async fn required_checks(
-        &self,
-        repository: &GitHubRepositoryRef,
-        branch: &str,
-    ) -> BTreeSet<String> {
-        let branch = ref_path(branch);
-        let mut required = BTreeSet::new();
-        if let Ok(value) = self
-            .get(&route(
-                repository,
-                &format!("branches/{branch}/protection/required_status_checks"),
-            ))
-            .await
-        {
-            for context in value
-                .get("contexts")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-            {
-                required.extend(context.as_str().map(str::to_owned));
-            }
-        }
-        if let Ok(rules) = self
-            .get(&route(repository, &format!("rules/branches/{branch}")))
-            .await
-        {
-            for rule in rules
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|rule| text(rule, "type") == "required_status_checks")
-            {
-                for check in rule
-                    .pointer("/parameters/required_status_checks")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                {
-                    required.insert(text(check, "context"));
-                }
-            }
-        }
-        required
-    }
-
     async fn repo(&self, project: &str) -> Result<(GitHubRepositoryRef, Value), Failure> {
         let repository = repository(project)?;
         let value = self.get(&format!("/repos/{project}")).await?;
@@ -1667,8 +1636,28 @@ impl<'a> GitHubRunForge<'a> {
         Ok(rerun_job(&old, &jobs))
     }
 
+    /// Every check at `sha`, each with its producer where `required` binds
+    /// its context to an app.
+    async fn produced_checks(
+        &self,
+        project: &str,
+        sha: &str,
+        required: &[RequiredCheck],
+    ) -> Result<Vec<Check>, Failure> {
+        let repository = repository(project)?;
+        let mut checks = self.observed(&repository, sha, None).await?.checks;
+        self.name_producers(&repository, sha, &mut checks, required)
+            .await?;
+        Ok(checks)
+    }
+
     async fn all_checks(&self, project: &str, sha: &str) -> Result<Vec<Check>, Failure> {
-        Ok(self.checks_on(project, sha, false).await?.checks)
+        let (repository, value) = self.repo(project).await?;
+        let mut checks = self.observed(&repository, sha, None).await?.checks;
+        let base = text(&value, "default_branch");
+        let required = self.required_checks(&repository, &base).await?;
+        mark_required(&mut checks, &required.checks);
+        Ok(checks)
     }
 
     /// The default branch's own CI on `sha` (protocol 2's `post-merge`,
@@ -1684,46 +1673,86 @@ impl<'a> GitHubRunForge<'a> {
         project: &str,
         sha: &str,
     ) -> Result<DefaultCi, Failure> {
-        self.checks_on(project, sha, true).await
-    }
-
-    async fn checks_on(
-        &self,
-        project: &str,
-        sha: &str,
-        default_branch: bool,
-    ) -> Result<DefaultCi, Failure> {
         let (repository, value) = self.repo(project).await?;
         let base = text(&value, "default_branch");
+        // No run would be found to be the default branch's own.
+        if base.is_empty() {
+            return Err(failure(
+                FailureKind::Other,
+                format!("/repos/{project} names no default branch"),
+            ));
+        }
+        let mut read = self.observed(&repository, sha, Some(&base)).await?;
+        let required = self.required_checks(&repository, &base).await?;
+        // No PR is left to ask about, and nothing privileged follows: the
+        // branch's summary will do, but something must show it.
+        let shown = match (required.refused, required.outlined) {
+            (false, _) => Optional::Proven,
+            (true, true) => Optional::Ordinary,
+            (true, false) => Optional::No,
+        };
+        mark_required(&mut read.checks, &required.checks);
+        for check in unnamed(&mut read.checks, &required.checks) {
+            check.optional = shown;
+        }
+        Ok(read)
+    }
+
+    /// Every check at `sha`: the jobs of the judged workflow runs, the check
+    /// runs of every other app, and the commit statuses. With a `default`
+    /// branch only its own runs are judged, by its rule.
+    async fn observed(
+        &self,
+        repository: &GitHubRepositoryRef,
+        sha: &str,
+        default: Option<&str>,
+    ) -> Result<DefaultCi, Failure> {
+        let default_branch = default.is_some();
         let usable = if default_branch {
-            // No run would be found to be the default branch's own.
-            if base.is_empty() {
-                return Err(failure(
-                    FailureKind::Other,
-                    format!("/repos/{project} names no default branch"),
-                ));
-            }
             default_run_entry
         } else {
             run_entry
         };
+        // Read before the runs, so an Actions check no judged job accounts
+        // for is not one GitHub started between the two reads.
+        let check_runs = self
+            .ci_rows(
+                &route(
+                    repository,
+                    &format!("commits/{sha}/check-runs?filter=latest"),
+                ),
+                "check_runs",
+                check_run_entry,
+            )
+            .await?;
+        let mut judged = JudgedRuns::default();
         let mut runs = self
             .ci_rows(
-                &route(&repository, &format!("actions/runs?head_sha={sha}")),
+                &route(repository, &format!("actions/runs?head_sha={sha}")),
                 "workflow_runs",
                 usable,
             )
             .await?;
-        if default_branch {
-            runs.retain(|run| default_branch_run(run, &base));
+        if let Some(base) = default {
+            runs.retain(|run| {
+                let own = default_branch_run(run, base);
+                if !own {
+                    judged.discard(run);
+                }
+                own
+            });
         }
-        self.name_pulls(&repository, &mut runs).await;
+        self.name_pulls(repository, &mut runs).await;
         let mut read = DefaultCi::default();
         let mut groups = Vec::new();
         let (newest, replaced) = newest_runs(runs);
         read.replaced = replaced.iter().filter_map(run_id).collect();
+        for run in &replaced {
+            judged.discard(run);
+        }
         for run in newest {
-            let group = self.run_checks(&repository, run, default_branch).await?;
+            let group = self.run_checks(repository, run, default_branch).await?;
+            judged.judge(&group);
             if default_branch {
                 for check in &group.checks {
                     let entry = read.retries.entry(check.label()).or_insert(0);
@@ -1732,24 +1761,23 @@ impl<'a> GitHubRunForge<'a> {
             }
             groups.push(group);
         }
-        let statuses: Vec<Check> = self
+        let mut others = other_checks(&check_runs, &judged);
+        let statuses = self
             .ci_rows(
-                &route(&repository, &format!("commits/{sha}/status")),
+                &route(repository, &format!("commits/{sha}/status")),
                 "statuses",
                 status_entry,
             )
-            .await?
-            .iter()
-            .map(status_check)
-            .collect();
+            .await?;
+        others.extend(statuses.iter().map(status_check));
         // A failure of the code's own decides without the newer push.
         let decided =
-            groups.iter().any(RunChecks::failed_itself) || statuses.iter().any(Check::failed);
+            groups.iter().any(RunChecks::failed_itself) || others.iter().any(Check::failed);
         for mut group in groups {
-            if default_branch
+            if let Some(base) = default
                 && !decided
                 && group.may_be_superseded()
-                && self.superseded(&repository, &group.run, &base).await?
+                && self.superseded(repository, &group.run, base).await?
             {
                 read.superseded.extend(group.supersede());
                 let left = group.checks.iter().map(|check| check.job.clone());
@@ -1761,9 +1789,7 @@ impl<'a> GitHubRunForge<'a> {
             }
             read.checks.extend(group.checks);
         }
-        read.checks.extend(statuses);
-        let required = self.required_checks(&repository, &base).await;
-        mark_required(&mut read.checks, &required);
+        read.checks.extend(others);
         Ok(read)
     }
 
@@ -1781,7 +1807,7 @@ impl<'a> GitHubRunForge<'a> {
         let mut gates = BTreeMap::new();
         for job in self.run_jobs(repository, &run).await? {
             let failed = text(&job, "conclusion") == "failure";
-            let annotations = if failed {
+            let annotations = if failed || cancelled_checkout(&job).is_some() {
                 self.annotations(repository, &job).await?
             } else {
                 Vec::new()
@@ -1801,7 +1827,8 @@ impl<'a> GitHubRunForge<'a> {
             {
                 if let Some(needs) = github_reported_needs(&steps, &messages) {
                     gates.insert(check.job.clone(), needs);
-                } else if github_cancelled_needs(&steps, &messages) {
+                }
+                if github_cancelled_needs(&steps, &messages) {
                     cancelled.insert(check.job.clone());
                 }
             }
@@ -1812,7 +1839,11 @@ impl<'a> GitHubRunForge<'a> {
         if text(&run, "status") == "waiting" {
             let waits = |check: &Check| check.state == CheckState::WaitingApproval;
             if !checks.iter().any(waits) {
-                checks.push(job_check(&workflow, &json!({"id": run.get("id"), "name": "approval", "status": "waiting", "html_url": text(&run, "html_url")}), &[]));
+                let approval = json!({"id": run.get("id"), "name": "approval", "status": "waiting", "html_url": text(&run, "html_url")});
+                checks.push(Check {
+                    producer: Producer::Run,
+                    ..job_check(&workflow, &approval, &[])
+                });
             }
         } else if let Some(own) = &own
             && unexplained(&checks, own.state)
@@ -2435,24 +2466,20 @@ impl GitHubRunForge<'_> {
         .ok_or_else(|| failure(FailureKind::Other, format!("{change} could not be read")))?;
         let branch = self.approval_branch(project, &pull.base, methods).await?;
         let reviews = tried(self.read_poll, || self.reviews_of(change)).await;
-        let any_required = branch
-            .protection
-            .iter()
-            .flatten()
+        let classic = branch.protection.iter().flatten();
+        let rulesets = branch.rulesets.iter().flatten();
+        let required: Vec<RequiredCheck> = classic
             .flat_map(|protection| &protection.checks)
-            .chain(
-                branch
-                    .rulesets
-                    .iter()
-                    .flatten()
-                    .flat_map(|ruleset| &ruleset.checks),
-            )
-            .next()
-            .is_some();
-        let checks = if any_required {
-            tried(self.read_poll, || self.all_checks(project, head)).await
-        } else {
+            .chain(rulesets.flat_map(|ruleset| &ruleset.checks))
+            .cloned()
+            .collect();
+        let checks = if required.is_empty() {
             Some(Vec::new())
+        } else {
+            tried(self.read_poll, || {
+                self.produced_checks(project, head, &required)
+            })
+            .await
         };
         let strict = branch
             .protection
@@ -2930,16 +2957,27 @@ impl GitHubRunForge<'_> {
         }
     }
 
-    /// The gating CI is the check runs and statuses on the head; GitHub
-    /// never answers `NotYet`.
+    /// The gating CI is the checks on the head and, as missing ones, what the
+    /// PR's own base branch requires and nobody gave; GitHub never answers
+    /// `NotYet`.
     async fn gating_ci(&self, change: &str, head: &str) -> Result<Gate, Failure> {
-        let (project, _) = reference_parts(change, '#').ok_or_else(|| {
-            failure(
-                FailureKind::Rejected,
-                format!("`{change}` is no GitHub reference"),
-            )
-        })?;
-        let checks = self.all_checks(project, head).await?;
+        let (repository, number) = parts(change)?;
+        let pull = self
+            .get(&route(&repository, &format!("pulls/{number}")))
+            .await?;
+        let base = pull
+            .pointer("/base/ref")
+            .and_then(Value::as_str)
+            .filter(|base| !base.is_empty())
+            .ok_or_else(|| failure(FailureKind::Other, format!("{change} names no base branch")))?;
+        let required = self.required_checks(&repository, base).await?;
+        let mut checks = self.observed(&repository, head, None).await?.checks;
+        self.name_producers(&repository, head, &mut checks, &required.checks)
+            .await?;
+        let notes = self
+            .mark_optional((&repository, number, head), &mut checks, &required)
+            .await;
+        require(&mut checks, &required.checks);
         if checks.is_empty() {
             return Ok(Gate::Absent);
         }
@@ -2949,7 +2987,7 @@ impl GitHubRunForge<'_> {
             url: None,
             seconds,
             project: None,
-            notes: Vec::new(),
+            notes,
         })
     }
 
@@ -3018,7 +3056,8 @@ impl GitHubRunForge<'_> {
         }
         let requires_checks = !self
             .required_checks(&repository, &default_branch)
-            .await
+            .await?
+            .checks
             .is_empty();
         let squash = squash_policy(
             methods.contains(&MergeMethod::Squash),

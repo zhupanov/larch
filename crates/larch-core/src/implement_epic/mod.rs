@@ -158,6 +158,16 @@ pub fn utc_seconds(seconds: i64) -> String {
     )
 }
 
+/// `now`, or the second after `earlier` when `now` is not past it. An
+/// `earlier` that is no time changes nothing.
+#[must_use]
+pub fn utc_past(now: &str, earlier: &str) -> String {
+    match earlier.parse::<jiff::Timestamp>() {
+        Ok(time) if now <= earlier => utc_seconds(time.as_second() + 1),
+        _ => now.to_owned(),
+    }
+}
+
 /// A file's text, `None` when there is none.
 ///
 /// # Errors

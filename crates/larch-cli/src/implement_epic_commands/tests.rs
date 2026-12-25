@@ -56,6 +56,7 @@ mod post_merge_v2;
 mod prices;
 mod protocol;
 mod publications;
+mod question_identity;
 mod real_paths;
 mod real_trees;
 mod record_once;
@@ -96,7 +97,7 @@ use super::{
     scripted::{Formatted, LocalFuture, MergedTarget, Workspace},
 };
 use larch_core::implement_epic::{
-    ci::{Check, CheckState, Conclusion},
+    ci::{Check, CheckState, Conclusion, Optional, Producer},
     forge::{ForgeKind, RunForge},
     reformat::Command,
 };
@@ -173,6 +174,8 @@ pub fn check(name: &str, conclusion: Conclusion) -> Check {
         url: format!("https://ci/{name}"),
         infra: None,
         cause: None,
+        producer: Producer::Unknown,
+        optional: Optional::No,
     }
 }
 
