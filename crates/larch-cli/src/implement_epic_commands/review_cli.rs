@@ -1563,14 +1563,8 @@ fn record_kept(target: &Target, request: &Request) -> Option<String> {
         if !by_caller || !calls.dropped(reviewer, by) {
             return Ok(());
         }
-        let now = utc_now();
-        let (file, text) = inputs::ended_call(
-            inputs,
-            (round, reviewer),
-            (by, request.attempt),
-            (&now, &now),
-            Written::Kept.status(),
-        );
+        let (file, text) =
+            inputs::kept_call(inputs, (round, reviewer), (by, request.attempt), &utc_now());
         round_files::write_durable(&target.dir, &file, text.as_bytes(), None)
             .map_err(|why| format!("{file} {why}"))
     };

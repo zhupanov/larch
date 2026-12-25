@@ -22,17 +22,14 @@ pub struct Call<'a> {
     pub start: &'a str,
     pub end: &'a str,
     pub status: &'a str,
+    /// Whether it found its answer in place and ran no CLI, as its record says
+    /// (#9840). A `kept` one whose CLI ran may start and end in one second too.
+    pub ran_none: bool,
 }
 
 impl Call<'_> {
     fn answered(&self) -> bool {
         matches!(self.status, "ok" | "kept")
-    }
-
-    /// Whether it found its answer in place and ran no CLI: such a call is
-    /// recorded as starting and ending at once (#9840).
-    fn ran_none(&self) -> bool {
-        self.status == "kept" && self.start == self.end
     }
 }
 
@@ -59,6 +56,8 @@ impl<'a> Calls<'a> {
             start: &row.start,
             end: &row.end,
             status: &row.status,
+            // A row is of a call that ran its CLI.
+            ran_none: false,
         }));
         self
     }
@@ -78,7 +77,7 @@ impl<'a> Calls<'a> {
     /// after the calls it read: of one second, it is the newest.
     fn newest(&self, reviewer: &str, by: &str) -> Option<&Call<'a>> {
         self.of(reviewer, by)
-            .max_by_key(|call| (call.start, call.ran_none(), call.attempt))
+            .max_by_key(|call| (call.start, call.ran_none, call.attempt))
     }
 
     /// Whether `by`'s newest call for `reviewer`'s part answered; `None` when
@@ -117,7 +116,7 @@ impl<'a> Calls<'a> {
     #[must_use]
     pub fn answer_started(&self, reviewer: &str, by: &str) -> Option<&'a str> {
         self.of(reviewer, by)
-            .filter(|call| call.answered() && !call.ran_none())
+            .filter(|call| call.answered() && !call.ran_none)
             .map(|call| call.start)
             .max()
     }
@@ -192,7 +191,7 @@ mod tests {
     #[test]
     fn a_kept_call_is_after_a_failure_of_the_same_second() {
         for failed in [1, 2] {
-            let mut calls = vec![(1, AT, LATER, "ok"), (failed, AT, LATER, "failed")];
+            let calls = [(1, AT, LATER, "ok"), (failed, AT, LATER, "failed")];
             let rows = [row("1", "ok"), row(&failed.to_string(), "failed")];
             let of_rows = ended(&calls[..1]);
             let of_files = ended(&calls);
@@ -203,10 +202,11 @@ mod tests {
                 assert!(!before.stands("codex"), "attempt {failed}");
                 assert!(before.dropped("codex", "codex"), "attempt {failed}");
             }
-            let kept = (1, AT, AT, "kept");
-            let of_rows = ended(&[calls[0], kept]);
-            calls.push(kept);
-            let of_files = ended(&calls);
+            let kept = inputs::kept_call("record", (1, "codex"), ("codex", 1), AT);
+            let (mut of_rows, mut of_files) = (of_rows, of_files);
+            for files in [&mut of_rows, &mut of_files] {
+                files.insert(kept.0.clone(), kept.1.clone());
+            }
             for after in [
                 Calls::ended(&of_rows, 1).with_reviews(&rows, 1),
                 Calls::ended(&of_files, 1),
@@ -216,6 +216,34 @@ mod tests {
                 assert!(!after.dropped("codex", "codex"), "attempt {failed}");
             }
         }
+    }
+
+    /// #9840: a kept call whose CLI ran and ended within its second is no
+    /// newer than a later attempt that started in that second and failed.
+    #[test]
+    fn a_kept_call_that_ran_its_cli_is_before_a_failed_retry_of_the_same_second() {
+        let files = ended(&[(1, AT, AT, "kept"), (2, AT, LATER, "failed")]);
+        let mut kept = row("1", "kept");
+        kept.end = AT.to_owned();
+        let rows = [kept, row("2", "failed")];
+        let none = Files::new();
+        for calls in [
+            Calls::ended(&files, 1),
+            Calls::ended(&none, 1).with_reviews(&rows, 1),
+            Calls::ended(&files, 1).with_reviews(&rows, 1),
+        ] {
+            assert!(!calls.stands("codex"));
+            assert!(calls.dropped("codex", "codex"));
+            assert_eq!(calls.answer_started("codex", "codex"), Some(AT));
+        }
+        // The call after them, which runs none, brings the answer back.
+        let mut files = files;
+        files.extend([inputs::kept_call("record", (1, "codex"), ("codex", 2), AT)]);
+        assert!(
+            Calls::ended(&files, 1)
+                .with_reviews(&rows, 1)
+                .stands("codex")
+        );
     }
 
     /// #9840: only a newest call that failed or stopped drops an answer a kept

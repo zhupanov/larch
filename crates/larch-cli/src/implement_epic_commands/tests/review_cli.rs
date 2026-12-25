@@ -2719,7 +2719,7 @@ fi
                 assert_eq!(names.len(), 3, "recorded once: {names:?}");
                 let records: Vec<String> =
                     names.iter().map(|name| read(&setup.dir(), name)).collect();
-                let kept = |text: &&String| text.contains("result: kept\n");
+                let kept = |text: &&String| text.contains("result: kept\ncli: none\n");
                 assert_eq!(records.iter().filter(kept).count(), 1, "{records:?}");
                 let pr = &setup.prs[0];
                 let comments = setup.world.forge.state().changes[pr].comments.clone();

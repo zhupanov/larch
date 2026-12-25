@@ -195,7 +195,8 @@ mod checks_tests {
         recorded_at(&timed)
     }
 
-    /// A call of [`recorded`], and the minutes it started and ended at.
+    /// A call of [`recorded`], and the minutes it started and ended at. A
+    /// `kept` one ran no CLI.
     type Timed<'a> = ((&'a str, &'a str, u8, &'a str), (u8, u8));
 
     /// [`recorded`], each call with the minutes it started and ended at.
@@ -212,13 +213,12 @@ mod checks_tests {
         }
         for ((reviewer, by, attempt, result), (start, end)) in calls {
             let at = |minute: &u8| format!("2026-01-01T00:{minute:02}:00Z");
-            let (name, text) = inputs::ended_call(
-                record,
-                (2, reviewer),
-                (by, *attempt),
-                (&at(start), &at(end)),
-                result,
-            );
+            let (part, call) = ((2, *reviewer), (*by, *attempt));
+            let (name, text) = if *result == "kept" {
+                inputs::kept_call(record, part, call, &at(start))
+            } else {
+                inputs::ended_call(record, part, call, (&at(start), &at(end)), result)
+            };
             step.insert(name, text);
         }
         step
