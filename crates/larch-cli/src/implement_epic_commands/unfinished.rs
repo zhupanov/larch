@@ -232,11 +232,13 @@ pub(super) fn adopt(
             .ok()
             .and_then(|text| text.trim().parse::<jiff::Timestamp>().ok())
             .is_some_and(|mark| mark > written);
+    // The step is where an earlier owner's receipt of the same text says it is.
+    let receipts = fs::read_to_string(dir.join(RECORDED)).unwrap_or_default();
+    if !marked && last_record(&receipts).is_some_and(|last| last.digest == identity.digest) {
+        return Ok(false);
+    }
     let traces = Traces {
         marked,
-        // The step is where a receipt of the same text says it is.
-        recorded: last_record(&fs::read_to_string(dir.join(RECORDED)).unwrap_or_default())
-            .is_some_and(|last| last.digest == identity.digest),
         unlisted: ours("handback.md") && !run.lists().running.contains(step),
         approval: run.waiting()?.iter().any(|row| {
             row.kind == WaitingKind::Approval

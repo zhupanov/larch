@@ -127,7 +127,9 @@ impl Unfinished {
     /// recording's: it is finished then.
     #[must_use]
     pub fn finished_by(&self, receipt: Option<&RecordLine>) -> bool {
-        receipt.is_some_and(|line| line.digest == self.digest && line.when >= self.began)
+        receipt
+            .filter(|line| line.digest == self.digest)
+            .is_some_and(|line| self.began <= line.when)
     }
 
     /// Whether `row` is one this recording leaves.
@@ -231,8 +233,6 @@ pub struct Traces {
     /// The step's mark of a recorded hand-back is later than this one: the
     /// earlier larch wrote it right after it saved the state.
     pub marked: bool,
-    /// A receipt of the same text, an earlier owner's, is the step's last.
-    pub recorded: bool,
     /// The step is off the running list, which the earlier larch saved right
     /// after the state; a step given up is off it too.
     pub unlisted: bool,
@@ -266,9 +266,6 @@ pub fn earlier(row: &Step, handback: &OwnerHandbackV2, traces: Traces) -> Earlie
         start.red_after -= reds;
         start.state = before;
         return Earlier::Saved(Box::new(start));
-    }
-    if traces.recorded && !traces.marked {
-        return Earlier::Nothing;
     }
     let owed = owner.verdict == Verdict::ReviewRequired && review && !traces.approval;
     let counted = reds > 0 && (traces.marked || there && (end.is_some() || traces.unlisted));

@@ -152,7 +152,7 @@ pub fn record(run: &Run, step: &str, dir: &Path) -> Verb {
         lines.extend(replay_remainder(run, step, dir, &bytes)?);
         return Ok(Outcome::ok(lines));
     }
-    let recorded = record_anew(run, step, dir, bytes, &resolved, digest);
+    let recorded = record_anew(run, step, dir, bytes, &resolved, &digest);
     // The owner has handed back, refused or not: no job it left running may
     // outlive it.
     let stopped = stop_step_jobs(
@@ -185,16 +185,16 @@ fn record_anew(
     dir: &Path,
     bytes: Vec<u8>,
     resolved: &Path,
-    digest: String,
+    digest: &str,
 ) -> Verb {
     let file = dir.join("handback.md");
     let text =
         String::from_utf8(bytes).map_err(|_| format!("{}: not UTF-8 text", file.display()))?;
     let identity = Identity {
-        digest: &digest,
+        digest,
         text: &text,
     };
-    let begun = unfinished::resumed(run, step, dir, &digest)?;
+    let begun = unfinished::resumed(run, step, dir, digest)?;
     let given = parse_owner_v2(&text, step)?;
     let going_on = begun.is_some()
         || unfinished::adopt(run, dir, &given, &recording::moves(&given), &identity)?;
@@ -225,7 +225,7 @@ fn record_anew(
         lines: Vec::new(),
     };
     let receipt = |verdict: Verdict| RecordLine {
-        digest: digest.clone(),
+        digest: digest.to_owned(),
         path: resolved.display().to_string(),
         verdict: verdict.as_str().to_owned(),
         when: jiff::Timestamp::now(),
@@ -515,14 +515,15 @@ impl Walk<'_> {
         let (mut table, mut lists) = self.tried(self.moves.len()).map_err(refused)?;
         let mut lines =
             recording::finish(&mut table, &mut lists, &self.handback).map_err(refused)?;
-        let mut linked = Vec::new();
-        if let Some(text) = left {
+        let linked = if let Some(text) = left {
             let recorded = remainder::recorded(tsv, text);
             let (line, steps) =
                 remainder::link(&mut table, name, text, recorded.as_deref()).map_err(refused)?;
             lines.push(line);
-            linked = steps;
-        }
+            steps
+        } else {
+            Vec::new()
+        };
         if self.moves.contains(&Move::Approval) {
             let row = recording::approval(&self.handback, &utc_now());
             // A step owed the approval again is held once more.
