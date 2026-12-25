@@ -306,12 +306,13 @@ mod scripted_session_tests {
         let late = session.watch(3 * 3600);
         assert_eq!(late.code, EXIT_LATE, "{:?}", late.lines);
         assert!(late.lines[0].starts_with("late s4 "), "{:?}", late.lines);
-        // The brief's stop: a `stop:` message to `s4 own` (the harness's
-        // SendMessage, outside this test) and 10 more minutes, and no
-        // successor before its call has returned. The brief must say so.
+        // The brief's stop: 10 more minutes, which would name a hand-back
+        // that is there, a `stop:` message to `s4 own` (the harness's
+        // SendMessage, outside this test), and no successor before its call
+        // has returned. The brief must say so.
         let stop = session_brief()
             .lines()
-            .find(|line| line.starts_with("- Else send the owner"))
+            .find(|line| line.starts_with("- On `deadline <step> <time>`, send the owner"))
             .expect("the late-owner stop")
             .to_owned();
         for said in [
@@ -322,7 +323,7 @@ mod scripted_session_tests {
             assert!(stop.contains(said), "{said}: {stop}");
         }
         assert!(!session.dir("s4").join("handback.md").exists());
-        ok(&[
+        let more = ok(&[
             "deadline",
             "--run",
             &session.run,
@@ -331,6 +332,7 @@ mod scripted_session_tests {
             "--minutes",
             "10",
         ]);
+        assert!(more[0].starts_with("deadline s4 "), "{more:?}");
         // No successor while the first owner's call runs.
         assert_eq!(session.next(), ["wait"]);
         assert!(!session.dir("s4").join("brief-own-2.md").exists());

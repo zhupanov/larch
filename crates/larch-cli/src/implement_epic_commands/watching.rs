@@ -1550,7 +1550,7 @@ fn newest_progress(dir: &Path) -> Option<i64> {
 }
 
 /// The owners the watcher looks at: steps on the running list with a deadline.
-fn owners(run: &Run) -> Vec<Owner> {
+pub(super) fn owners(run: &Run) -> Vec<Owner> {
     parse_list(&run.read("running"))
         .into_iter()
         .filter_map(|step| {
@@ -1575,7 +1575,7 @@ fn owners(run: &Run) -> Vec<Owner> {
         .collect()
 }
 
-fn renew(run: &Run, renewals: &[(String, Deadline)]) -> Result<(), String> {
+pub(super) fn renew(run: &Run, renewals: &[(String, Deadline)]) -> Result<(), String> {
     for (step, deadline) in renewals {
         let path = run.dir.join("steps").join(step).join("deadline");
         super::write_atomic(&path, &deadline.text())?;

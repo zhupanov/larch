@@ -678,6 +678,13 @@ enum Waited {
     TimedOut,
 }
 
+/// The line of the ticket `request` waits with.
+fn own_ticket(request: &Request<'_>) -> String {
+    let run_dir = request.run_dir.display().to_string();
+    let line = ticket_line(request.pid, request.step, request.epic, &run_dir);
+    started(request.pid, &line)
+}
+
 /// A ticket's line, and whether its landing may still wait. A ticket that
 /// can't be read is judged by the pid in its name.
 fn waiting_ticket(dir: &Path, ticket: Ticket) -> (String, bool) {
@@ -759,15 +766,7 @@ async fn wait_in_turn(
 ) -> Result<Waited, String> {
     let project = request.project;
     let dir = request.tickets;
-    let ticket_text = started(
-        request.pid,
-        &ticket_line(
-            request.pid,
-            request.step,
-            request.epic,
-            &request.run_dir.display().to_string(),
-        ),
-    );
+    let ticket_text = own_ticket(request);
     let mut own = ticket_at(asked, request.pid)?;
     let mut placed: Option<Placed> = None;
     let mut noted = asked;

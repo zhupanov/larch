@@ -48,9 +48,11 @@ pub fn replaced(recorded: Option<&str>, now: Option<&str>) -> bool {
     matches!((recorded, now), (Some(recorded), Some(now)) if recorded != now)
 }
 
-/// Whether the process that wrote `line` may still run. A start that matches
-/// or differs settles it; without one on the line, or with one that can't be
-/// compared, `living` judges the pid. A line naming no pid has no holder.
+/// Whether the process that wrote `line` may still run.
+///
+/// A start that matches or differs settles it; without one on the line, or
+/// with one that can't be compared, `living` judges the pid. A line naming no
+/// pid has no holder.
 pub fn held(
     line: &str,
     start_of: &dyn Fn(u32) -> Option<String>,

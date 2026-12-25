@@ -132,7 +132,8 @@ mod tests {
         let start = process_start(other.id());
         // The start settles it, whatever the program; another's is replaced.
         let same = lift_holder(&started(other.id(), start.clone()));
-        let reused = lift_holder(&started(own, start));
+        let parent = std::os::unix::process::parent_id();
+        let reused = lift_holder(&started(parent, start));
         other.kill().expect("kill");
         other.wait().expect("wait");
         assert!(living && !held);
