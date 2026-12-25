@@ -8,12 +8,13 @@ use super::{
     Run,
     binding::Pace,
     bindings,
-    landing::{Given, land_given, record_landing_seen},
+    landing::{Given, land_given, record_landing_checked},
     locks,
+    recording::CheckedResult,
     round_files::write_durable,
     scripted::{
         ScriptClaim, Workspace, from_project, merge_base, reformat_branch, reformat_make,
-        reformat_recheck, reformat_settle_seen,
+        reformat_recheck, reformat_settle_checked,
     },
 };
 use crate::bgjob_commands::ENV_JOB;
@@ -350,11 +351,14 @@ fn older_job(run: &Run, name: &str, output: &str) -> Result<Option<AttemptVerb>,
 
 /// Keep that `attempt`'s result was taken, before the step changes, so the
 /// same record made again after a failure is the same operation.
-fn accept(run: &Run, attempt: Option<Attempt>) -> Result<(), String> {
+fn accept(run: &Run, attempt: Option<&Attempt>) -> Result<(), String> {
     match attempt {
-        Some(mut attempt) if !attempt.accepted => {
-            attempt.accepted = true;
-            save(&run.step_dir(&attempt.step)?, &attempt)
+        Some(attempt) if !attempt.accepted => {
+            let accepted = Attempt {
+                accepted: true,
+                ..attempt.clone()
+            };
+            save(&run.step_dir(&attempt.step)?, &accepted)
         }
         _ => Ok(()),
     }
@@ -423,7 +427,12 @@ pub async fn record_landing(
             )));
         }
     }
-    record_landing_seen(forge, run, &step, output, || accept(run, attempt)).await
+    let checked = CheckedResult {
+        step: &step,
+        output,
+        accept: &|| accept(run, attempt.as_ref()),
+    };
+    record_landing_checked(forge, run, checked).await
 }
 
 /// `reformat-record`: record a reformat's output once it is the result of the
@@ -520,5 +529,10 @@ pub async fn record_reformat(
             )));
         }
     }
-    reformat_settle_seen(forge, run, &step, output, || accept(run, attempt)).await
+    let checked = CheckedResult {
+        step: &step,
+        output,
+        accept: &|| accept(run, attempt.as_ref()),
+    };
+    reformat_settle_checked(forge, run, checked).await
 }

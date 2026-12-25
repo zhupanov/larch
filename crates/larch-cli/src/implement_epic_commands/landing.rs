@@ -9,7 +9,7 @@ use super::{
     land_check::{check_one, ci_line},
     locks::{self, Taken, lock_dir, started, take, try_lock, unlock},
     read_file,
-    recording::{StateLock, table_with},
+    recording::{CheckedResult, StateLock},
     scripted::{GitWorkspace, MergeInFailure, Workspace, await_head, merge_target_in},
     steps::{question_reads, step_local, step_status},
 };
@@ -2934,29 +2934,25 @@ async fn same_change_heads(
 /// Record a landing's output (section 6, The landing's course): write each PR's last head when it
 /// makes the same change, then act on the last line.
 ///
-/// The step changes under one hold of the run's state lock, once it is still as `seen` and
+/// The step changes under one hold of the run's state lock, once it is still as checked and
 /// `accept` kept that the result was taken.
 ///
 /// # Errors
-/// Refuses a landing output without a last line, and a step that changed since `seen` was read.
-pub async fn record_landing_seen(
+/// Refuses a landing output without a last line, and a step that changed since it was checked.
+pub async fn record_landing_checked(
     forge: &dyn RunForge,
     run: &Run,
-    seen: &Step,
-    output: &str,
-    accept: impl FnOnce() -> Result<(), String>,
+    checked: CheckedResult<'_>,
 ) -> Result<Vec<String>, String> {
-    let name = seen.name.as_str();
-    let last = last_line(output);
+    let last = last_line(checked.output);
     let landing = Landing::parse(last).ok_or_else(|| format!("`{last}` is no landing line"))?;
+    let (name, output) = (checked.step.name.as_str(), checked.output);
     // The approval row is written after the heads.
     if matches!(landing, Landing::ReviewRequired { .. }) {
         question_reads(run)?;
     }
-    let heads = same_change_heads(forge, run.protocol()?, seen, output).await?;
-    let lock = StateLock::take(run, name)?;
-    let mut table = table_with(run, &lock, seen)?;
-    accept()?;
+    let heads = same_change_heads(forge, run.protocol()?, checked.step, output).await?;
+    let (lock, mut table) = checked.take(run)?;
     if let Ok(step) = table.get_mut(name) {
         write_heads(step, &heads)?;
         // A lift that bypassed the review rules says so in the note (#9199),
@@ -3020,7 +3016,7 @@ pub async fn record_landing_seen(
                 "red"
             };
             let text = if run.protocol()? == 2 {
-                landing_findings_v2(forge, &seen.head, &landing, output).await?
+                landing_findings_v2(forge, &checked.step.head, &landing, output).await?
             } else {
                 landing_findings_v1(&landing, output)
             };
@@ -3036,7 +3032,7 @@ pub async fn record_landing_seen(
     Ok(lines)
 }
 
-/// [`record_landing_seen`] on the step as it is.
+/// [`record_landing_checked`] on the step as it is.
 #[cfg(test)]
 pub async fn record_landing(
     forge: &dyn RunForge,
@@ -3046,7 +3042,12 @@ pub async fn record_landing(
 ) -> Result<Vec<String>, String> {
     let table = run.table()?;
     let step = table.get(name).ok_or("no such step")?;
-    record_landing_seen(forge, run, step, output, || Ok(())).await
+    let checked = CheckedResult {
+        step,
+        output,
+        accept: &|| Ok(()),
+    };
+    record_landing_checked(forge, run, checked).await
 }
 
 /// What a landing blocked by `CI never started <PR>` asks for (#9771): a review

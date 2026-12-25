@@ -117,24 +117,38 @@ impl StateLock {
     }
 }
 
-/// `run`'s table as it is under its state lock, its step `seen` still of the
-/// kind, state, issue, PRs and heads it had when `seen` was read.
-///
-/// # Errors
-/// A step that changed meanwhile, or a table that can't be read.
-pub(super) fn table_with(run: &Run, _lock: &StateLock, seen: &Step) -> Result<StateTable, String> {
-    let table = run.table()?;
-    let row = |step: &Step| {
-        let (issue, mr, head) = (step.issue.clone(), step.mr.clone(), step.head.clone());
-        (step.kind, step.state, issue, mr, head)
-    };
-    if table.get(&seen.name).map(row) == Some(row(seen)) {
-        return Ok(table);
+/// A result checked against the step as it was read, `step`, and ready to
+/// change it.
+pub struct CheckedResult<'a> {
+    pub step: &'a Step,
+    pub output: &'a str,
+    /// Keeps that the result was taken.
+    pub accept: &'a (dyn Fn() -> Result<(), String> + Sync),
+}
+
+impl CheckedResult<'_> {
+    /// Take `run`'s state lock and give the table under it, once the step is
+    /// still of the kind, state, issue, PRs and heads it was checked with.
+    ///
+    /// # Errors
+    /// A step that changed meanwhile, or a file that can't be read or written.
+    pub(super) fn take(&self, run: &Run) -> Result<(StateLock, StateTable), String> {
+        let name = &self.step.name;
+        let lock = StateLock::take(run, name)?;
+        let table = run.table()?;
+        let same = |now: &Step| {
+            let seen = self.step;
+            (now.kind, now.state) == (seen.kind, seen.state)
+                && (&now.issue, &now.mr, &now.head) == (&seen.issue, &seen.mr, &seen.head)
+        };
+        if !table.get(name).is_some_and(same) {
+            return Err(format!(
+                "step {name} changed while its result was checked: record it again"
+            ));
+        }
+        (self.accept)()?;
+        Ok((lock, table))
     }
-    Err(format!(
-        "step {} changed while its result was checked: record it again",
-        seen.name
-    ))
 }
 
 /// Why the walk stopped.

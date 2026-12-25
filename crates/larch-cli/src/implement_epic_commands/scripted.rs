@@ -5,7 +5,7 @@ use super::{
     Outcome, ReformatRecordArgs, Run, StepOnlyArgs, Verb,
     binding::{Pace, with_forge},
     landing::ci_wait_for,
-    recording::{StateLock, table_with},
+    recording::CheckedResult,
     round_files::write_durable,
     steps::{add_question, step_local, step_op, step_status},
 };
@@ -31,7 +31,7 @@ use larch_core::{
         ops::{ChildStatus, Op},
         read_optional,
         reformat::{self, Command, Verdict},
-        table::{Step, StepKind, StepState, project_of, reference_parts},
+        table::{StepKind, StepState, project_of, reference_parts},
     },
 };
 use std::{
@@ -1080,20 +1080,18 @@ fn keep_recheck(run: &Run, name: &str, line: &str) -> Result<(), String> {
 
 /// Record a reformat verdict (section 3, Reformat steps): a match with green CI is agreed
 /// with zero rounds and findings; anything else falls back to the full path. The step changes
-/// under one hold of the run's state lock, once it is still as `seen` and `accept` kept that the
+/// under one hold of the run's state lock, once it is still as checked and `accept` kept that the
 /// result was taken.
 ///
 /// # Errors
-/// Refuses output with no verdict line, and a step that changed since `seen` was read.
-pub async fn reformat_settle_seen(
+/// Refuses output with no verdict line, and a step that changed since it was checked.
+pub async fn reformat_settle_checked(
     forge: &dyn RunForge,
     run: &Run,
-    seen: &Step,
-    output: &str,
-    accept: impl FnOnce() -> Result<(), String>,
+    checked: CheckedResult<'_>,
 ) -> Result<Vec<String>, String> {
-    let name = seen.name.as_str();
-    let last = last_line(output);
+    let CheckedResult { step, output, .. } = checked;
+    let (last, name) = (last_line(output), step.name.as_str());
     if last.starts_with("held ") {
         // A held job recorded nothing: a question or a running job holds it.
         return Ok(vec![format!("held {name}")]);
@@ -1106,9 +1104,7 @@ pub async fn reformat_settle_seen(
         .lines()
         .find_map(|line| line.strip_prefix("mr "))
         .map(|rest| rest.split(' ').collect::<Vec<_>>());
-    let lock = StateLock::take(run, name)?;
-    let mut table = table_with(run, &lock, seen)?;
-    accept()?;
+    let (lock, mut table) = checked.take(run)?;
     let step = table.get_mut(name)?;
     if let Some([pr, _, head]) = mr.as_deref() {
         step.mr = vec![(*pr).to_owned()];
@@ -1158,7 +1154,7 @@ pub async fn reformat_settle_seen(
     }
 }
 
-/// [`reformat_settle_seen`] on the step as it is.
+/// [`reformat_settle_checked`] on the step as it is.
 #[cfg(test)]
 pub async fn reformat_settle(
     forge: &dyn RunForge,
@@ -1168,7 +1164,12 @@ pub async fn reformat_settle(
 ) -> Result<Vec<String>, String> {
     let table = run.table()?;
     let step = table.get(name).ok_or("no such step")?;
-    reformat_settle_seen(forge, run, step, output, || Ok(())).await
+    let checked = CheckedResult {
+        step,
+        output,
+        accept: &|| Ok(()),
+    };
+    reformat_settle_checked(forge, run, checked).await
 }
 
 pub fn reformat_do(args: &StepOnlyArgs) -> Verb {
