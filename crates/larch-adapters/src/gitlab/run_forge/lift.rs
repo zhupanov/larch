@@ -2,19 +2,22 @@
 //! one approval field, list auto-merging MRs, cancel and set auto-merge, and
 //! save an MR's title. A refused write's status decides its kind: 401 and
 //! 403 are denied, 405 and 406 rejected, anything else unclear. Also the
-//! lift's wall clock and the signals it watches.
+//! lift's wall clock.
 
 use super::{GitLabRunForge, branch_names, failure, issue_parts, other};
 use larch_core::implement_epic::{
     forge::{
-        ApprovalLift, ApprovalSetting, AutoMerge, ChangeState, Failure, FailureKind, RunFuture,
+        ApprovalLift, ApprovalSetting, ApprovalWrite, AutoMerge, ChangeState, Failure, FailureKind,
+        RunFuture,
     },
-    lift::binding::{LiftClock, Pause},
+    lift::{
+        INTERRUPTED,
+        binding::{LiftClock, Pause},
+    },
     parse_utc,
 };
 use reqwest::Method;
 use serde_json::{Value, json};
-use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The wall clock, for a lift and a restore.
 #[derive(Clone, Copy, Debug, Default)]
@@ -29,62 +32,6 @@ impl LiftClock for LiftWallClock {
 
     fn pause(&self, seconds: u64) -> Pause<'_> {
         Box::pin(tokio::time::sleep(std::time::Duration::from_secs(seconds)))
-    }
-}
-
-/// HUP, INT and TERM, caught from a lift's start, so the lift stops and
-/// restores when one arrives. Tokio keeps a handler for the rest of the
-/// process once one is installed, as `loop-start`'s does.
-pub(super) struct Stops {
-    #[cfg(unix)]
-    signals: std::sync::Mutex<Vec<tokio::signal::unix::Signal>>,
-    seen: AtomicBool,
-}
-
-impl Stops {
-    /// Catch the three signals, inside the runtime; `None` when one can't be
-    /// caught.
-    pub(super) fn catch() -> Option<Self> {
-        #[cfg(unix)]
-        {
-            use tokio::signal::unix::{SignalKind, signal};
-            let signals = [
-                SignalKind::hangup(),
-                SignalKind::interrupt(),
-                SignalKind::terminate(),
-            ]
-            .into_iter()
-            .map(signal)
-            .collect::<Result<Vec<_>, _>>()
-            .ok()?;
-            Some(Self {
-                signals: std::sync::Mutex::new(signals),
-                seen: AtomicBool::new(false),
-            })
-        }
-        #[cfg(not(unix))]
-        {
-            Some(Self {
-                seen: AtomicBool::new(false),
-            })
-        }
-    }
-
-    /// Whether one of them has arrived since the lift started.
-    pub(super) fn seen(&self) -> bool {
-        #[cfg(unix)]
-        if !self.seen.load(Ordering::SeqCst) {
-            let mut context = std::task::Context::from_waker(std::task::Waker::noop());
-            let arrived = self.signals.lock().is_ok_and(|mut signals| {
-                signals
-                    .iter_mut()
-                    .any(|signal| signal.poll_recv(&mut context).is_ready())
-            });
-            if arrived {
-                self.seen.store(true, Ordering::SeqCst);
-            }
-        }
-        self.seen.load(Ordering::SeqCst)
     }
 }
 
@@ -141,7 +88,8 @@ fn flag(row: &Value, key: &str) -> bool {
 }
 
 /// An MR row as the lift reads it; `None` when its state or a field it
-/// needs is missing. GitLab's `locked`, a merge under way that may still
+/// needs is missing, or an open MR's auto-merge flag is no boolean: read as
+/// not set, it would end a restore that no one has seen. GitLab's `locked`, a merge under way that may still
 /// fail back to `opened`, is no state either: it reads as unresolved.
 #[must_use]
 pub fn auto_merge_row(row: &Value) -> Option<AutoMerge> {
@@ -151,12 +99,19 @@ pub fn auto_merge_row(row: &Value) -> Option<AutoMerge> {
         "closed" => ChangeState::Closed,
         _ => return None,
     };
+    let set = match row
+        .get("merge_when_pipeline_succeeds")
+        .and_then(Value::as_bool)
+    {
+        None if state == ChangeState::Open => return None,
+        set => set == Some(true),
+    };
     Some(AutoMerge {
         iid: row.get("iid")?.as_u64()?,
         state,
         target: row.get("target_branch")?.as_str()?.to_owned(),
         head: row.get("sha")?.as_str()?.to_owned(),
-        set: flag(row, "merge_when_pipeline_succeeds"),
+        set,
         merge_user: row
             .get("merge_user")
             .and_then(|user| user.get("username"))
@@ -310,11 +265,16 @@ impl GitLabRunForge<'_> {
             .ok_or_else(|| Failure::new(FailureKind::NotFound, format!("rule {name}")))
     }
 
+    /// Write one setting's field, unless its `stopped` says so once the write is
+    /// ready to be sent.
     async fn lift_write_setting(
         &self,
         change: &str,
-        name: &str,
-        value: &str,
+        ApprovalWrite {
+            name,
+            value,
+            stopped,
+        }: ApprovalWrite<'_>,
     ) -> Result<(), Failure> {
         let (path, iid) = issue_parts(change)?;
         let (path, iid) = (path.as_str().to_owned(), iid.to_string());
@@ -323,38 +283,39 @@ impl GitLabRunForge<'_> {
                 .parse::<u64>()
                 .map_err(|_| other(format!("{value} is no approval count")))
         };
-        if let Some(rule) = name.strip_prefix("MR rule ") {
+        let id;
+        let (method, at, body) = if let Some(rule) = name.strip_prefix("MR rule ") {
             let rules = ["projects", &path, "merge_requests", &iid, "approval_rules"];
-            let id = self.rule_id(&rules, rule).await?;
+            id = self.rule_id(&rules, rule).await?;
             let at = [&rules[..], &[id.as_str()]].concat();
-            self.lift_write(Method::PUT, &at, json!({ "approvals_required": count()? }))
-                .await
+            (Method::PUT, at, json!({ "approvals_required": count()? }))
         } else if let Some(rule) = name.strip_prefix("rule ") {
             let rules = ["projects", &path, "approval_rules"];
-            let id = self.rule_id(&rules, rule).await?;
+            id = self.rule_id(&rules, rule).await?;
             let at = [&rules[..], &[id.as_str()]].concat();
-            self.lift_write(Method::PUT, &at, json!({ "approvals_required": count()? }))
-                .await
+            (Method::PUT, at, json!({ "approvals_required": count()? }))
         } else if let Some(branch) = name.strip_prefix("code owners on ") {
-            let at = ["projects", &path, "protected_branches", branch];
+            let at = vec!["projects", &path, "protected_branches", branch];
             let on = value == "true";
-            self.lift_write(
+            (
                 Method::PATCH,
-                &at,
+                at,
                 json!({ "code_owner_approval_required": on }),
             )
-            .await
         } else if name == "approvals before merge" {
-            let at = ["projects", &path, "approvals"];
-            self.lift_write(
+            let at = vec!["projects", &path, "approvals"];
+            (
                 Method::POST,
-                &at,
+                at,
                 json!({ "approvals_before_merge": count()? }),
             )
-            .await
         } else {
-            Err(other(format!("{name} is no GitLab approval setting")))
+            return Err(other(format!("{name} is no GitLab approval setting")));
+        };
+        if stopped() {
+            return Err(other(INTERRUPTED));
         }
+        self.lift_write(method, &at, body).await
     }
 
     async fn lift_auto_merging(&self, change: &str) -> Result<Vec<AutoMerge>, Failure> {
@@ -412,7 +373,8 @@ impl GitLabRunForge<'_> {
         iid: u64,
     ) -> Result<AutoMerge, Failure> {
         let row = self.lift_read_mr(change, iid).await?;
-        auto_merge_row(&row).ok_or_else(|| other(format!("!{iid} shows no state")))
+        auto_merge_row(&row)
+            .ok_or_else(|| other(format!("!{iid} shows no readable state or auto-merge")))
     }
 
     async fn lift_mr_write(
@@ -457,10 +419,9 @@ impl ApprovalLift for GitLabRunForge<'_> {
     fn write_approval<'a>(
         &'a self,
         change: &'a str,
-        name: &'a str,
-        value: &'a str,
+        write: ApprovalWrite<'a>,
     ) -> RunFuture<'a, ()> {
-        Box::pin(self.lift_write_setting(change, name, value))
+        Box::pin(self.lift_write_setting(change, write))
     }
 
     fn auto_merging<'a>(&'a self, change: &'a str) -> RunFuture<'a, Vec<AutoMerge>> {
@@ -612,6 +573,18 @@ mod tests {
                     {"iid": 18, "merged_at": "2027-01-15T09:00:00Z"}]),
             ),
             ("GET", "/merge_requests/13") => answer(200, &mr(13, true)),
+            // Open, its auto-merge flag missing on `!17`, no boolean on `!18`.
+            ("GET", "/merge_requests/17") => {
+                let mut row = mr(17, true);
+                let fields = row.as_object_mut().expect("row");
+                fields.remove("merge_when_pipeline_succeeds");
+                answer(200, &row)
+            }
+            ("GET", "/merge_requests/18") => {
+                let mut row = mr(18, true);
+                row["merge_when_pipeline_succeeds"] = json!("true");
+                answer(200, &row)
+            }
             ("POST", "/merge_requests/14/cancel_merge_when_pipeline_succeeds") => {
                 answer(403, &json!({"message": "403 Forbidden"}))
             }
@@ -699,7 +672,13 @@ mod tests {
                 ("code owners on main", "false"),
                 ("approvals before merge", "0"),
             ] {
-                forge.write_approval(CHANGE, name, value).await.expect(name);
+                let write = ApprovalWrite {
+                    name,
+                    value,
+                    stopped: &|| false,
+                };
+                let written = forge.write_approval(CHANGE, write).await;
+                written.expect(name);
             }
         })
         .await;
@@ -724,6 +703,41 @@ mod tests {
                 ("POST", "/approvals", json!({"approvals_before_merge": 0})),
             ],
         );
+    }
+
+    #[tokio::test]
+    async fn a_stop_during_the_rule_s_lookup_sends_no_write() {
+        let requests = on_lift_stub(async |forge| {
+            for name in ["rule r", "MR rule m", "code owners on main"] {
+                // Asked only once the lookup has answered.
+                let asked = std::sync::atomic::AtomicU32::new(0);
+                let stopped = || {
+                    asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    true
+                };
+                let write = ApprovalWrite {
+                    name,
+                    value: "0",
+                    stopped: &stopped,
+                };
+                let refused = forge.write_approval(CHANGE, write).await;
+                assert_eq!(refused, Err(other(INTERRUPTED)), "{name}");
+                assert_eq!(asked.into_inner(), 1, "{name}");
+            }
+        })
+        .await;
+        let lookups: Vec<&str> = requests
+            .iter()
+            .map(|request| request.path.split('?').next().unwrap_or_default())
+            .collect();
+        assert_eq!(
+            lookups,
+            [
+                "/api/v4/projects/g%2Fp/approval_rules",
+                "/api/v4/projects/g%2Fp/merge_requests/12/approval_rules",
+            ]
+        );
+        assert_writes(&requests, Vec::new());
     }
 
     #[tokio::test]
@@ -777,6 +791,22 @@ mod tests {
             "{}",
             merged.path
         );
+    }
+
+    #[tokio::test]
+    async fn an_open_mr_s_unreadable_auto_merge_flag_fails_the_read() {
+        on_lift_stub(async |forge| {
+            for iid in [17, 18] {
+                let read = forge.read_auto_merge(CHANGE, iid).await;
+                let why = format!("!{iid} shows no readable state or auto-merge");
+                assert_eq!(read, Err(other(why)));
+            }
+        })
+        .await;
+        // A merged MR has no auto-merge left to read.
+        let merged = json!({"iid": 13, "state": "merged", "target_branch": "main",
+            "sha": HEAD});
+        assert!(!auto_merge_row(&merged).expect("merged").set);
     }
 
     #[test]

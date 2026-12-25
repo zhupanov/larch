@@ -9,6 +9,7 @@ use super::{
     BodyError, GitHubEpicForge, IssueMutationOwner, LiveMutationRequest, OctocrabGitHubService,
     collect_capped_response,
 };
+use crate::approval_lift::{Stops, lift_holder};
 use crate::github_actions::encode_path_segment;
 use larch_core::{
     CreatedIssue, DONE_PREFIX, GitHubActionsError, GitHubActionsErrorKind, GitHubCloseReason,
@@ -34,13 +35,13 @@ use larch_core::{
             BranchCommit, ChangeRequest, ChangeSize, ChangeState, Closer, Comment, Commit,
             CommitRead, DefaultCi, EpicView, Failure, FailureKind, ForgeKind, Gate, Issue,
             IssueClosure, IssueText, LastEditor, LiftReport, LiftRequest, MergeResult,
-            Mergeability, OpenChanges, Parent, Pipeline, RebaseResult, RebaseWait, RepoSettings,
-            Requirement, Resolution, Review, ReviewKind, SourceClone, SquashPolicy, StartResult,
-            UpdateResult, base64_content, cached_account, is_github_login,
+            Mergeability, OpenChanges, Parent, Pipeline, RebaseResult, RebaseWait, Recovery,
+            RepoSettings, Requirement, Resolution, Review, ReviewKind, SourceClone, SquashPolicy,
+            StartResult, UpdateResult, base64_content, cached_account, is_github_login,
         },
         identity::{TreeJudge, no_judge},
         landing::{Change, parse_patch},
-        lift::{self, LiftPlace},
+        lift::{self, LiftPlace, LiftSettings},
         ops::ChildStatus,
         settings::MergeMethod,
         table::project_of,
@@ -3292,7 +3293,20 @@ impl GitHubRunForge<'_> {
             host: GITHUB_HOST.to_owned(),
             project_id,
         };
-        lift::admin_merge(self, &place, &request).await
+        let Some(stops) = Stops::catch() else {
+            return Ok(LiftReport::none("the stop signals can't be caught"));
+        };
+        lift::admin_merge(self, &place, &request, &lift_holder, &|| stops.seen()).await
+    }
+
+    /// GitHub's lift changes no setting, so none is ever left to restore.
+    #[allow(clippy::unused_self)] // `impl_run_forge!` calls it on `self`
+    fn recover_approvals(
+        &self,
+        _change: &str,
+        _settings: &LiftSettings,
+    ) -> Ready<Result<Recovery, Failure>> {
+        ready(Ok(Recovery::Clear(Vec::new())))
     }
 
     /// Whether a review is still owed: the PR's review decision.

@@ -47,6 +47,9 @@ pub enum LiveLift {
 /// What a read of the project `<host>_<project id>` must take into account:
 /// `None` when no lift is under way and none is left.
 ///
+/// A state directory or a
+/// lock that can't be read counts as left: it proves nothing restored.
+///
 /// A state file counts as the live lift's when the project's lock is held
 /// by a live process, names that file, and the file was written by that
 /// process. Any other state file not marked restored is left, including one
@@ -62,9 +65,15 @@ pub fn live_lift(
         host: host.to_owned(),
         project_id,
     };
-    let holder = disk::live_holder(&place.lock(dir), alive);
+    let lock = place.lock(dir);
+    let Ok(holder) = disk::live_holder(&lock, alive) else {
+        return Some(LiveLift::Left(lock));
+    };
+    let Ok(outstanding) = disk::unrestored(dir, Some((host, project_id))) else {
+        return Some(LiveLift::Left(dir.to_owned()));
+    };
     let mut lifted = None;
-    for path in disk::unrestored(dir, Some((host, project_id))) {
+    for path in outstanding {
         let state = disk::read_state(&path).ok();
         match (&holder, state) {
             (Some((pid, file)), Some(state)) if *file == path && state.pid == *pid => {

@@ -4616,7 +4616,7 @@ mod github_run_forge_tests {
         };
         let still: &StillAuthorized<'_> = &|| Box::pin(std::future::ready(Ok(())));
         let merge = LiftMerge {
-            methods: vec![MergeMethod::Squash],
+            method: MergeMethod::Squash,
             squash: None,
         };
         let report = forge

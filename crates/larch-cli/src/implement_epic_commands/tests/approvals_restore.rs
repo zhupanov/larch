@@ -43,24 +43,29 @@ pub(in crate::implement_epic_commands::tests) mod approvals_restore_tests {
             .expect("child")
             .parent = Some(n.epic.to_owned());
         world.forge.add_change(PR, "feature", &head());
-        world.forge.state().lift_projects.insert(
-            "g/p".to_owned(),
-            FakeLiftProject {
-                host: "forge.test".to_owned(),
-                id: 42,
-                settings: vec![ApprovalSetting {
-                    name: "rule Security".to_owned(),
-                    value: value.to_owned(),
-                    lifted: "0".to_owned(),
-                    rest: "users=alice".to_owned(),
-                    branches: vec!["main".to_owned()],
-                    mr_rule: false,
-                    satisfied: false,
-                }],
-                ..FakeLiftProject::default()
-            },
-        );
+        let project = lift_project(value);
+        let mut state = world.forge.state();
+        state.lift_projects.insert("g/p".to_owned(), project);
+        drop(state);
         world
+    }
+
+    /// `g/p` with its `rule Security` at `value`.
+    fn lift_project(value: &str) -> FakeLiftProject {
+        FakeLiftProject {
+            host: "forge.test".to_owned(),
+            id: 42,
+            settings: vec![ApprovalSetting {
+                name: "rule Security".to_owned(),
+                value: value.to_owned(),
+                lifted: "0".to_owned(),
+                rest: "users=alice".to_owned(),
+                branches: vec!["main".to_owned()],
+                mr_rule: false,
+                satisfied: false,
+            }],
+            ..FakeLiftProject::default()
+        }
     }
 
     /// The lift state directory, as the world's `HOME` puts it.
@@ -73,6 +78,12 @@ pub(in crate::implement_epic_commands::tests) mod approvals_restore_tests {
     /// A state file a lift killed in its window left: `rule Security`
     /// lifted from 2 to 0, no outcome yet, its process gone.
     pub(in crate::implement_epic_commands::tests) fn killed_lift(world: &World) -> PathBuf {
+        let mut state = world.forge.state();
+        let projects = &mut state.lift_projects;
+        projects
+            .entry("g/p".to_owned())
+            .or_insert_with(|| lift_project("0"));
+        drop(state);
         let dir = state_dir(world);
         std::fs::create_dir_all(&dir).expect("state dir");
         let mut state = LiftState::new("forge.test".to_owned(), 42, 12, head(), 999_999_999);
@@ -161,10 +172,7 @@ pub(in crate::implement_epic_commands::tests) mod approvals_restore_tests {
             "{printed:?}"
         );
         assert_eq!(value(&world), "2");
-        assert_eq!(
-            disk::unrestored(&state_dir(&world), None),
-            Vec::<PathBuf>::new()
-        );
+        assert_eq!(disk::unrestored(&state_dir(&world), None), Ok(Vec::new()));
         // Restored once: the next start prints nothing.
         assert_eq!(approvals(&start(&world, "second", 2)), Vec::<String>::new());
     }
@@ -272,7 +280,7 @@ pub(in crate::implement_epic_commands::tests) mod approvals_restore_tests {
         assert!(printed[0].starts_with("checkpoint "), "{printed:?}");
         assert!(approvals(&printed).is_empty(), "{printed:?}");
         assert_eq!(value(&world), "0");
-        assert_eq!(disk::unrestored(&state_dir(&world), None), [file]);
+        assert_eq!(disk::unrestored(&state_dir(&world), None), Ok(vec![file]));
     }
 
     /// A protocol-2 run whose step `s1` is agreed at PR 12, its note `note`.
