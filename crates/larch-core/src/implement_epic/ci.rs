@@ -1280,7 +1280,7 @@ pub fn superseded_line(url: &str) -> String {
 /// any other reason), and every bridge mapped as a job: one failed and not
 /// allowed to fail has no `infra` and is never retried. `retries` counts
 /// each label's retries, the forge's listed ones ([`listed_retries`])
-/// included. `new_jobs` holds the new job id of each label's latest retry in
+/// included. `new_jobs` holds the new job id of each job's latest retry in
 /// this call; `pipeline_failed` is the pipeline's own status, and
 /// `after_retry` says a retry ran, in this call or one the forge lists.
 #[must_use]

@@ -623,6 +623,30 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
     }
 
     #[test]
+    fn a_gating_ci_that_stays_unreadable_lifts_nothing() {
+        for kind in KINDS {
+            let lifting = Lifting::new(kind, StepKind::Issue, By::Answer);
+            let failing = "gating_ci".to_owned();
+            lifting.world.forge.state().failing.insert(failing);
+            set_test_locks(Some(lifting.world.scratch().join("locks")));
+            let landed = block_on(land(
+                lifting.world.dyn_forge(),
+                &lifting.world.pace,
+                &lifting.world.run,
+                &super::super::FakeWorkspace::default(),
+                "s1",
+            ));
+            set_test_locks(None);
+            let why = landed.expect_err("unreadable");
+            assert!(why.contains("gating_ci returned 502"), "{kind:?}: {why}");
+            let calls = lifting.calls();
+            assert!(!lifting.lifted(), "{kind:?}: {calls:?}");
+            let merged = calls.iter().any(|call| call.starts_with("merge "));
+            assert!(!merged, "{kind:?}: {calls:?}");
+        }
+    }
+
+    #[test]
     fn the_operator_s_answer_or_grant_lifts_with_its_kind_and_no_words() {
         for kind in KINDS {
             let lifting = Lifting::new(kind, StepKind::Issue, By::Answer);
