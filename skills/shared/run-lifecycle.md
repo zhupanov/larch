@@ -71,6 +71,11 @@ failure, and has no pending remote state.
 - Operator cancellation: `run-log lifecycle-cancel`
 - Non-error early return: `run-log lifecycle-early-return`
 
+A skill whose own command names the terminal command, as `/implement-epic`'s
+`loop-end` does, runs that one. A failed terminal command still prints the
+invocation's `OUTCOME`: report the failure beside why the skill ended, never in
+its place.
+
 Pass the exact `--repo-root` value used for lifecycle start to the selected
 terminal command. Also pass `--skill "<name>" --run-id "$RUN_ID"`. The generic
 `${CLAUDE_PROJECT_DIR:-$PWD}` fallback remains valid only when the terminal call

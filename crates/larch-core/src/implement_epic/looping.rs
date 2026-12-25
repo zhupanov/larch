@@ -263,39 +263,149 @@ pub fn recorded_entry(reference: &str, question: &str, answer: &str) -> String {
     entry
 }
 
-/// `loop-end`'s `tripped` line after a tripwire stop (#9155).
-///
-/// Tab-separated: the run's kept trip, `tripped <limit> <which> <figure>` or
-/// `tripped - unpriced: <reason>`; with none kept, read from the run's last
-/// tripwire lines `last`, pricing nothing.
+/// `loop-end`'s explanation of the tripwire's stop (#9155, #9795).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TripExplained {
+    /// Tab-separated: the run's kept trip,
+    /// `tripped <limit> <which> <figure>` or `tripped - unpriced: <reason>`,
+    /// else `tripped - unread: <why>`; then an `explained` line that says what
+    /// it means.
+    pub lines: Vec<String>,
+    /// Whether a higher limit may help: a monetary trip with a known limit.
+    pub raise: bool,
+}
+
+/// Explain the stop from the run's kept trip alone: a later pricing is never
+/// taken for its cause, so with none kept the `last` lines are only named.
+/// `kept` is the record's text, `Ok(None)` when there is none.
 #[must_use]
-pub fn tripped_line(kept: &str, last: &str) -> String {
-    let kept = kept.lines().next().unwrap_or("").trim();
-    if let Some(rest) = kept.strip_prefix("tripped ") {
-        let (limit, rest) = rest.split_once(' ').unwrap_or((rest, ""));
-        let rest = if rest.contains(':') {
-            rest.to_owned()
-        } else {
-            rest.replace(' ', "\t")
+pub fn explain_trip(kept: Result<Option<&str>, &str>, last: &str) -> TripExplained {
+    let unread = |why: &str| TripExplained {
+        lines: vec![
+            format!("tripped\t-\tunread: {}", super::table::one_line(why)),
+            "explained\tthe stop can't be explained, so no new limit is offered".to_owned(),
+        ],
+        raise: false,
+    };
+    let record = match kept {
+        Err(why) => return unread(why),
+        Ok(None) => {
+            let last = last.lines().rfind(|line| line.starts_with("tripwire "));
+            return unread(&last.map_or_else(
+                || "the session kept no trip and no pricing".to_owned(),
+                |last| {
+                    format!("the session kept no trip; its last pricing, which may be later, says `{last}`")
+                },
+            ));
+        }
+        Ok(Some(record)) => record,
+    };
+    let first = record.lines().next().unwrap_or("").trim();
+    if let Some(why) = first.strip_prefix("tripped - unpriced: ") {
+        return TripExplained {
+            lines: vec![
+                format!("tripped\t-\tunpriced: {why}"),
+                format!(
+                    "explained\tthe session could not be priced: {why}. Supply what that names, then resume; a higher limit does not help"
+                ),
+            ],
+            raise: false,
         };
-        return format!("tripped\t{limit}\t{rest}");
     }
-    let verdict = last
-        .lines()
-        .rev()
-        .find(|line| line.starts_with("tripwire "))
-        .map(|line| line.split(' ').collect::<Vec<_>>());
-    match verdict.as_deref() {
-        Some(["tripwire", limit, "tripped", which, figure]) => {
-            format!("tripped\t{limit}\t{which}\t{figure}")
-        }
-        Some(["tripwire", limit, "ok"]) => {
-            format!("tripped\t{limit}\tunread: its figures are under the limit, as last priced")
-        }
-        Some(words) => format!("tripped\t-\tunread: {}", words[1..].join(" ")),
-        None => "tripped\t-\tunread: the session's tripwire lines were never kept".to_owned(),
+    let Some([limit, which, figure]) = super::cost::kept_trip(first) else {
+        return unread(&format!("the kept trip says `{first}`"));
+    };
+    let rest: Vec<String> = record.lines().skip(1).map(str::to_owned).collect();
+    let missing: Vec<String> = rest
+        .iter()
+        .filter(|line| super::cost::parse_missing_line(line).is_some())
+        .cloned()
+        .collect();
+    let at_least = if missing.is_empty() { "" } else { "at least " };
+    let across = format!(
+        "cost {at_least}${figure} in total across the run's sessions, over the ${limit} limit of each child issue and work item; a new session keeps these charges"
+    );
+    let kind = rest
+        .iter()
+        .find_map(|line| line.strip_prefix(super::cost::KEPT_KIND));
+    let what = match (kind, which) {
+        (Some("skills"), _) => format!(
+            "the average cost of this session's skill steps was {at_least}${figure}, over the ${limit} limit"
+        ),
+        (Some("average"), _) => format!(
+            "the average cost of a {which} step was {at_least}${figure}, over the ${limit} limit, as an earlier larch judged it"
+        ),
+        (None, "skills" | "finished" | "started") => format!(
+            "the cause is ambiguous: the average cost of {which} steps, or child step {which} itself, was {at_least}${figure}, over the ${limit} limit, and this record of an earlier larch does not say which"
+        ),
+        (_, work) if super::work::is_item(work) => format!("work item {work} {across}"),
+        (_, child) => format!("child step {child} {across}"),
+    };
+    let evidence = if !missing.is_empty() {
+        format!(
+            "that pricing could not count: {}",
+            super::cost::shown_missing(&missing)
+        )
+    } else if rest.iter().any(|line| line == super::cost::KEPT_WHOLE) {
+        "that pricing lacked nothing".to_owned()
+    } else {
+        "the record does not say whether that pricing lacked anything".to_owned()
+    };
+    TripExplained {
+        lines: vec![
+            format!("tripped\t{limit}\t{which}\t{figure}"),
+            format!("explained\t{what}; {evidence}"),
+        ],
+        raise: true,
     }
 }
+
+/// How an invocation of the loop ended, as the shared run lifecycle records
+/// it (#9795).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Terminal {
+    Done,
+    /// The run's limit is used up, or the run waits for a person.
+    EarlyReturn,
+    Cancelled,
+    Failed,
+}
+
+impl Terminal {
+    /// How `loop-end`'s `lines` end the invocation, `None` when another
+    /// session follows. `waits` says whether a `blocked` end waits for a
+    /// person and no failure caused it. An `ask` ends the invocation only
+    /// when none of its questions gets an answer.
+    #[must_use]
+    pub fn of(lines: &[String], waits: bool) -> Option<Self> {
+        let first = lines.first().map_or("", String::as_str);
+        let mut words = first.split(['\t', ' ']);
+        Some(match (words.next(), words.next()) {
+            (Some("start"), _) => return None,
+            (Some("done"), _) => Self::Done,
+            (Some("limit"), _) => Self::EarlyReturn,
+            (Some("stop"), Some("cancelled")) => Self::Cancelled,
+            (Some("ask"), _) | (Some("stop"), Some("blocked")) if waits => Self::EarlyReturn,
+            _ => Self::Failed,
+        })
+    }
+
+    /// The line that names the `run-log` command the driver runs once.
+    #[must_use]
+    pub fn line(self) -> String {
+        let command = match self {
+            Self::Done => "lifecycle-finalize",
+            Self::EarlyReturn => "lifecycle-early-return",
+            Self::Cancelled => "lifecycle-cancel",
+            Self::Failed => "lifecycle-failure",
+        };
+        format!("terminal\t{command}")
+    }
+}
+
+/// How a session agent opens the `why` of a `blocked` hand-back that an
+/// unrecovered failure caused (#9795).
+pub const FAILED: &str = "failed: ";
 
 /// `loop-end`'s `tripped` line when no run of session `n` is found.
 #[must_use]
@@ -303,22 +413,35 @@ pub fn no_run_line(n: u32) -> String {
     format!("tripped\t-\tunread: no run of session {n}")
 }
 
-/// `loop-end`'s `raise` line: the command that sets a new limit for `run`.
-///
-/// The script under the plugin `root` and the run are single-quoted, and
-/// `<dollars>` is left for the operator. With no root known the shell
-/// expands `CLAUDE_PLUGIN_ROOT`.
-#[must_use]
-pub fn raise_line(root: Option<&str>, run: &str) -> String {
-    let quote = |text: &str| format!("'{}'", text.replace('\'', "'\"'\"'"));
-    let script = root.map_or_else(
+fn quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\"'\"'"))
+}
+
+/// `larch.sh` under the plugin `root`, single-quoted; with no root known the
+/// shell expands `CLAUDE_PLUGIN_ROOT`.
+fn script(root: Option<&str>) -> String {
+    root.map_or_else(
         || "\"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh\"".to_owned(),
         |root| quote(&format!("{root}/scripts/larch.sh")),
-    );
+    )
+}
+
+/// `loop-end`'s `raise` line: the command that sets a new limit for `run`,
+/// `<dollars>` left for the operator.
+#[must_use]
+pub fn raise_line(root: Option<&str>, run: &str) -> String {
     format!(
-        "raise\t{script} implement-epic tripwire --run {} --set <dollars>",
+        "raise\t{} implement-epic tripwire --run {} --set <dollars>",
+        script(root),
         quote(run)
     )
+}
+
+/// `loop-end`'s `restore` line: the command that puts back the approvals an
+/// interrupted lift left off.
+#[must_use]
+pub fn restore_line(root: Option<&str>) -> String {
+    format!("restore\t{} implement-epic approvals restore", script(root))
 }
 
 #[cfg(test)]
@@ -441,24 +564,150 @@ mod tests {
     }
 
     #[test]
-    fn the_tripped_line_reads_the_kept_trip_else_the_last_lines() {
+    fn a_trip_is_explained_from_its_kept_record_alone() {
+        let kept = |record: &str| explain_trip(Ok(Some(record)), "tripwire 9.00 tripped s9 10.00");
+        for (record, tripped, said) in [
+            (
+                "tripped 20.00 s4 25.00\nkind step\nmissing s4 s4 own: 1 request\n",
+                "tripped\t20.00\ts4\t25.00",
+                "child step s4 cost at least $25.00 in total across the run's sessions, over the $20.00 limit of each child issue and work item; a new session keeps these charges; that pricing could not count: s4 own: 1 request",
+            ),
+            (
+                "tripped 20.00 @q6 25.00\nwhole\n",
+                "tripped\t20.00\t@q6\t25.00",
+                "work item @q6 cost $25.00 in total across the run's sessions, over the $20.00 limit of each child issue and work item; a new session keeps these charges; that pricing lacked nothing",
+            ),
+            (
+                "tripped 20.00 skills 25.00\nkind skills\nwhole\n",
+                "tripped\t20.00\tskills\t25.00",
+                "the average cost of this session's skill steps was $25.00, over the $20.00 limit; that pricing lacked nothing",
+            ),
+            (
+                "tripped 20.00 finished 25.00\n",
+                "tripped\t20.00\tfinished\t25.00",
+                "the cause is ambiguous: the average cost of finished steps, or child step finished itself, was $25.00, over the $20.00 limit, and this record of an earlier larch does not say which; the record does not say whether that pricing lacked anything",
+            ),
+            (
+                "tripped 20.00 finished 25.00\nkind average\nwhole\n",
+                "tripped\t20.00\tfinished\t25.00",
+                "the average cost of a finished step was $25.00, over the $20.00 limit, as an earlier larch judged it; that pricing lacked nothing",
+            ),
+        ] {
+            let explained = explain_trip(Ok(Some(record)), "");
+            assert_eq!(explained.lines, [tripped, &format!("explained\t{said}")]);
+            assert!(explained.raise);
+            assert_eq!(kept(record), explained, "a later pricing changes nothing");
+        }
+        let unpriced = kept("tripped - unpriced: no price for x y\n");
+        assert_eq!(unpriced.lines[0], "tripped\t-\tunpriced: no price for x y");
+        assert!(unpriced.lines[1].ends_with("a higher limit does not help"));
+        assert!(!unpriced.raise);
+        for (record, why) in [
+            (Ok(Some("\n")), "the kept trip says ``"),
+            (
+                Ok(Some("tripped - unread")),
+                "the kept trip says `tripped - unread`",
+            ),
+            (
+                Ok(Some("tripped 20.00 s4 ?")),
+                "the kept trip says `tripped 20.00 s4 ?`",
+            ),
+            // A figure that is not over its limit is no trip.
+            (
+                Ok(Some("tripped 20.00 s4 20.00\nkind step\nwhole\n")),
+                "the kept trip says `tripped 20.00 s4 20.00`",
+            ),
+            (
+                Ok(Some("tripped 20.00 s1 10.00")),
+                "the kept trip says `tripped 20.00 s1 10.00`",
+            ),
+            (Err("tripped: denied"), "tripped: denied"),
+            (
+                Ok(None),
+                "the session kept no trip; its last pricing, which may be later, says `tripwire 9.00 tripped s9 10.00`",
+            ),
+        ] {
+            let explained = explain_trip(record, "tripwire 9.00 tripped s9 10.00\n");
+            assert_eq!(explained.lines[0], format!("tripped\t-\tunread: {why}"));
+            assert!(!explained.raise);
+        }
+    }
+
+    /// A child step may be named as an average is: the record keeps which of
+    /// the two tripped, at the first judging and when judged again.
+    #[test]
+    fn a_child_named_as_an_average_is_told_from_it() {
+        use super::super::cost::{kept_trip_record, rejudge};
+        for name in ["skills", "finished", "started"] {
+            let lines = |steps: &str, skills: &str| -> Vec<String> {
+                let lines = [
+                    "finished 0 -",
+                    "started 1 25.00",
+                    &format!("skills 3 {skills}"),
+                    steps,
+                    "tripwire 1.00 ok",
+                ];
+                lines.map(str::to_owned).to_vec()
+            };
+            let told = |steps: &str, skills: &str| {
+                let trip = rejudge(&lines(steps, skills), 2_000).expect("figures");
+                let record = kept_trip_record(&trip.lines).expect("a trip");
+                let explained = explain_trip(Ok(Some(&record)), "");
+                assert!(explained.raise);
+                explained.lines[1].clone()
+            };
+            let child = told(&format!("steps 1 {name} 25.00"), "30.00");
+            assert!(
+                child.starts_with(&format!("explained\tchild step {name} cost $25.00 ")),
+                "{child}"
+            );
+            let average = told(&format!("steps 1 {name} 20.00"), "30.00");
+            assert!(
+                average.starts_with(
+                    "explained\tthe average cost of this session's skill steps was $30.00"
+                ),
+                "{average}"
+            );
+            let earlier = format!("tripped 20.00 {name} 25.00\n");
+            let earlier = explain_trip(Ok(Some(&earlier)), "").lines;
+            assert!(
+                earlier[1].starts_with("explained\tthe cause is ambiguous: "),
+                "{earlier:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn each_end_has_its_one_terminal_command() {
+        for (first, waits, command) in [
+            ("start\t/c", true, None),
+            ("start\tbroken\tx", false, None),
+            ("done", false, Some("lifecycle-finalize")),
+            ("limit\t2\tx", false, Some("lifecycle-early-return")),
+            ("ask\tblocked\tx", true, Some("lifecycle-early-return")),
+            ("ask\tblocked\tx", false, Some("lifecycle-failure")),
+            ("stop\tblocked\tx", true, Some("lifecycle-early-return")),
+            ("stop blocked x", false, Some("lifecycle-failure")),
+            ("stop\tcancelled\tx", false, Some("lifecycle-cancel")),
+            ("stop\ttripwire\tx", true, Some("lifecycle-failure")),
+            ("stop\tdenied\tx", true, Some("lifecycle-failure")),
+            ("stop\tlimit\tx", true, Some("lifecycle-failure")),
+            ("stop broken", true, Some("lifecycle-failure")),
+        ] {
+            assert_eq!(
+                Terminal::of(&[first.to_owned()], waits).map(Terminal::line),
+                command.map(|command| format!("terminal\t{command}")),
+                "{first}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_commands_of_a_stop_are_quoted() {
         assert_eq!(
-            tripped_line("tripped 20.00 finished 25.00\n", ""),
-            "tripped\t20.00\tfinished\t25.00"
+            restore_line(Some("/p")),
+            "restore\t'/p/scripts/larch.sh' implement-epic approvals restore"
         );
-        assert_eq!(
-            tripped_line("tripped - unpriced: no price for x y\n", ""),
-            "tripped\t-\tunpriced: no price for x y"
-        );
-        assert_eq!(
-            tripped_line("", "spend 1.00\ntripwire 20.00 tripped started 30.00\n"),
-            "tripped\t20.00\tstarted\t30.00"
-        );
-        assert_eq!(
-            tripped_line("\n", "spend 1.00\ntripwire 20.00 ok\n"),
-            "tripped\t20.00\tunread: its figures are under the limit, as last priced"
-        );
-        assert!(tripped_line("", "").starts_with("tripped\t-\tunread: "));
         assert_eq!(no_run_line(3), "tripped\t-\tunread: no run of session 3");
         assert_eq!(
             raise_line(Some("/p"), "/s/run it's"),

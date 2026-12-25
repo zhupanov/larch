@@ -89,7 +89,8 @@ fn under_way(dir: &Path) -> Result<String, String> {
     }
     let rows = ledger::ledger(dir)?;
     let asked = !parse_asked(&read(dir, ASKED))?.is_empty();
-    if loop_ended(&rows, asked) {
+    let stopped = ledger::stopped(dir, &rows)?.is_some();
+    if loop_ended(&rows, asked, stopped) {
         return Err("no loop is under way: the loop's ledger records its end".to_owned());
     }
     Ok(id)

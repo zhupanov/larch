@@ -24,10 +24,14 @@ mod scripted_driver_tests {
         granting::{end_all_from, give, give_from},
         looping::{record_answer, record_answer_from},
         origins::{read_inbox, record_report, record_word},
+        refused_terminal,
         steps::{settle_two, waiting_add},
         watching::{driver_transcript, fixers_ended, session_dir_of, watch_once},
     };
     use clap::Parser;
+    use larch_adapters::run_lifecycle::{
+        FinishRequest, LifecycleHomes, StartRequest, finish, start,
+    };
     use larch_core::implement_epic::{
         brief::prompt_line,
         forge::ForgeKind,
@@ -35,7 +39,9 @@ mod scripted_driver_tests {
         settings::Settings,
         table::{StateTable, Step, StepKind, StepState, render_list},
     };
+    use larch_core::{LifecycleOutcome, RunLogStorageResolution, resolve_run_log_storage};
     use std::{
+        collections::HashMap,
         fs,
         path::{Path, PathBuf},
     };
@@ -570,11 +576,15 @@ mod scripted_driver_tests {
     /// with `resume … --limit <left>`; `done` with the summary and the table.
     #[test]
     fn each_end_is_relayed_with_its_lines() {
-        let stop_rule = bullet("- `stop <blocked|tripwire|denied|limit> <why>`");
-        assert!(
-            stop_rule.contains("`tripped") && stop_rule.contains("`raise <command>`"),
-            "{stop_rule}"
-        );
+        let stop_rule = bullet("- `stop <blocked|tripwire|denied|limit|cancelled> <why>`");
+        assert!(stop_rule.contains("the `resume` line"), "{stop_rule}");
+        for line in [
+            "- `approvals <line>`",
+            "- `tripped <limit>",
+            "- `raise <command>`",
+        ] {
+            bullet(line);
+        }
         let limit = bullet("- `limit <n> <why>`");
         assert!(
             limit.contains("the per-step cost table after it, as printed"),
@@ -597,9 +607,10 @@ mod scripted_driver_tests {
             let relayed = relay(&looped.end());
             assert_eq!(relayed[0], "stop\ttripwire\ta reason");
             assert_eq!(relayed[1], "tripped\t20.00\tfinished\t25.00");
-            assert!(relayed[2].starts_with("raise\t"), "{relayed:?}");
-            assert!(relayed[2].ends_with("--set <dollars>"), "{relayed:?}");
-            assert!(relayed[3].starts_with("resume\t"), "{relayed:?}");
+            assert!(relayed[2].starts_with("explained\t"), "{relayed:?}");
+            assert!(relayed[3].starts_with("raise\t"), "{relayed:?}");
+            assert!(relayed[3].ends_with("--set <dollars>"), "{relayed:?}");
+            assert!(relayed[4].starts_with("resume\t"), "{relayed:?}");
 
             // A limited run's stop before its limit, then its end at it.
             let looped = Loop::new(kind);
@@ -659,6 +670,260 @@ mod scripted_driver_tests {
                 "{relayed:?}"
             );
         }
+    }
+
+    // ---- the invocation's lifecycle (#9795) ------------------------------
+
+    /// The driver's one invocation: the shared lifecycle it started, run
+    /// logs stored remotely or not, and each terminal command it ran.
+    struct Invocation {
+        root: tempfile::TempDir,
+        environment: HashMap<String, String>,
+        ran: Vec<String>,
+    }
+
+    impl Invocation {
+        fn new(stored: bool) -> Self {
+            let root = tempfile::tempdir().expect("root"); // lint-tempfile-dir: ok a disposable lifecycle home per test
+            let environment = if stored {
+                let base = ("LARCH_STORAGE_BASE_URI", "gs://bucket");
+                HashMap::from([(base.0.to_owned(), base.1.to_owned())])
+            } else {
+                HashMap::new()
+            };
+            let invocation = Self {
+                root,
+                environment,
+                ran: Vec::new(),
+            };
+            let (repo, homes, resolution) = invocation.place();
+            start(&StartRequest {
+                repo_root: &repo,
+                resolution: &resolution,
+                local_resolution: &resolution,
+                homes: &homes,
+                environment: &invocation.environment,
+                skill: "implement-epic",
+                run_id: Some("one"),
+                log_root: None,
+                parent_skill: "",
+                parent_run_id: "",
+                parent_context: None,
+                issue: "",
+                adopt_existing: false,
+            })
+            .expect("lifecycle-start");
+            invocation
+        }
+
+        fn place(&self) -> (PathBuf, LifecycleHomes, RunLogStorageResolution) {
+            let root = fs::canonicalize(self.root.path()).expect("root");
+            let repo = root.join("repo");
+            fs::create_dir_all(&repo).expect("repo");
+            let origin = "https://github.com/acme/client.git";
+            let resolution =
+                resolve_run_log_storage(&repo, &self.environment, origin).expect("storage");
+            let homes = LifecycleHomes {
+                state: root.join("state"),
+                cache: root.join("cache"),
+            };
+            (repo, homes, resolution)
+        }
+
+        /// Run the terminal command `command`; no store answers, so a stored
+        /// run log's publication fails. The outcome it recorded, or why not.
+        fn run(&mut self, command: &str) -> Result<LifecycleOutcome, String> {
+            self.ran.push(command.to_owned());
+            let outcome = match command {
+                "lifecycle-finalize" => LifecycleOutcome::Success,
+                "lifecycle-failure" => LifecycleOutcome::Failure,
+                "lifecycle-cancel" => LifecycleOutcome::Cancelled,
+                "lifecycle-early-return" => LifecycleOutcome::EarlyReturn,
+                other => panic!("no terminal command: {other}"),
+            };
+            let (repo, homes, resolution) = self.place();
+            let request = FinishRequest {
+                repo_root: &repo,
+                active_resolution: &resolution,
+                local_resolution: &resolution,
+                homes: &homes,
+                environment: &self.environment,
+                skill: "implement-epic",
+                run_id: "one",
+                outcome,
+                pre_scrub_violations: 0,
+            };
+            block_on(finish(&request, None))
+                .map(|result| result.outcome)
+                .map_err(|error| error.to_string())
+        }
+
+        /// Follow a `loop-start` or `loop-end` as Steps 1, 3 and 4 say.
+        /// While the loop goes on, or a question is `answered`, nothing is
+        /// run. Else the command that its last line names is, once: the final
+        /// line, why the loop ended, then the command's own failure.
+        fn follow(
+            &mut self,
+            verb: &str,
+            result: Result<Vec<String>, String>,
+            answered: bool,
+        ) -> Option<String> {
+            let beside = refused_terminal(&result);
+            let (printed, why) = match act(verb, result) {
+                Act::Go(printed) => {
+                    let why = printed[0].clone();
+                    (printed, why)
+                }
+                Act::Stop(why) => (Vec::from_iter(beside), why),
+                Act::Relay(why) => panic!("{verb} went on: {why}"),
+            };
+            let word = why.split('\t').next().unwrap_or("");
+            if matches!(word, "protocol" | "start") || (word == "ask" && answered) {
+                return None;
+            }
+            let command = printed.last().and_then(|l| l.strip_prefix("terminal\t"));
+            let failure = self.run(command.expect("a terminal line")).err();
+            Some(failure.map_or_else(|| why.clone(), |failure| format!("{why}; {failure}")))
+        }
+
+        /// The invocation ended for `why` with `command` alone, whether its
+        /// run log could be published or not.
+        fn ended(&self, line: Option<String>, why: &str, command: &str) {
+            let line = line.expect("the invocation ended");
+            assert!(line.starts_with(why), "{line}");
+            assert_eq!(self.ran, [command], "{line}");
+            let failed = line.ends_with("; enabled object store is missing");
+            assert_eq!(failed, !self.environment.is_empty(), "{line}");
+        }
+    }
+
+    const STORED: [bool; 2] = [false, true];
+
+    /// Start a session of `looped` as the driver does, and its run.
+    fn begin(invocation: &mut Invocation, looped: &Loop, n: u32, limit: Option<&str>) -> PathBuf {
+        let printed = looped.start_limited(&looped.scratch(), Some("2"), &[], None, limit);
+        assert_eq!(
+            invocation.follow("loop-start", printed.clone(), false),
+            None
+        );
+        session(looped, n, &printed.expect("loop-start"))
+    }
+
+    fn hand_back(looped: &Loop, n: u32, run: &Path, verdict: &str) {
+        looped.hand_back(n, verdict, run, &continuation(run), "none");
+    }
+
+    fn ask(run: &Path) {
+        table(run, Step::new("s1", StepKind::Issue, None));
+        lines(waiting_add(&WaitingAddArgs {
+            run: run.to_path_buf(),
+            kind: "question".to_owned(),
+            reference: "-".to_owned(),
+            holds: "s1".to_owned(),
+            why: "Go on?".to_owned(),
+            lift: None,
+        }));
+    }
+
+    /// #9795 acceptance 3: a session change and an answered question run no
+    /// terminal command; the end of the invocation runs its one, whose
+    /// failure stands beside why the loop ended.
+    #[test]
+    fn an_invocation_runs_its_one_terminal_command_at_its_end() {
+        let finish = driver_text();
+        let finish = finish.split("## Step 4: Finish").nth(1).expect("Step 4");
+        for rule in [
+            "names the one `run-log` terminal command",
+            "a refusal's too",
+            "Run it once",
+            "its failure as a second fact beside that reason",
+        ] {
+            assert!(finish.contains(rule), "{rule}");
+        }
+        for (kind, stored) in KINDS.into_iter().flat_map(|k| STORED.map(|s| (k, s))) {
+            let looped = Loop::new(kind);
+            let mut invocation = Invocation::new(stored);
+            let run = begin(&mut invocation, &looped, 1, None);
+            hand_back(&looped, 1, &run, "next");
+            assert_eq!(
+                invocation.follow("loop-end", looped.end_as(false), false),
+                None
+            );
+            let run = begin(&mut invocation, &looped, 2, None);
+            ask(&run);
+            hand_back(&looped, 2, &run, "blocked");
+            let ended = looped.end_as(false);
+            record_answer(&looped.dir(), "q1", "go ahead", None, &Pace::fake(0)).expect("answer");
+            assert_eq!(invocation.follow("loop-end", ended, true), None);
+            let run = begin(&mut invocation, &looped, 3, None);
+            assert!(invocation.ran.is_empty(), "{:?}", invocation.ran);
+            let summary = finished(&run).display().to_string();
+            looped.hand_back(3, "done", &run, "none", &summary);
+            let line = invocation.follow("loop-end", looped.end_as(false), false);
+            invocation.ended(line, "done", "lifecycle-finalize");
+        }
+    }
+
+    /// Each other way an invocation ends runs its own command, once: an
+    /// unanswered question, a limit, a cancellation, a stop, and a refused
+    /// `loop-start` and `loop-end`.
+    #[test]
+    fn each_way_an_invocation_ends_runs_its_own_command() {
+        for (kind, stored) in KINDS.into_iter().flat_map(|k| STORED.map(|s| (k, s))) {
+            for (verdict, cancel, why, command) in [
+                ("blocked", false, "ask\tblocked", "lifecycle-early-return"),
+                ("limit", false, "limit\t1", "lifecycle-early-return"),
+                ("next", true, "stop\tcancelled", "lifecycle-cancel"),
+                ("tripwire", false, "stop\ttripwire", "lifecycle-failure"),
+                ("denied", false, "stop\tdenied", "lifecycle-failure"),
+            ] {
+                let looped = Loop::new(kind);
+                let mut invocation = Invocation::new(stored);
+                let limit = (verdict == "limit").then_some("1");
+                let run = begin(&mut invocation, &looped, 1, limit);
+                if verdict == "blocked" {
+                    ask(&run);
+                }
+                if limit.is_some() {
+                    let counted = render_list(&["s1".to_owned()]);
+                    fs::write(run.join(COUNTED_FILE), counted).expect("counted");
+                }
+                hand_back(&looped, 1, &run, verdict);
+                let line = invocation.follow("loop-end", looped.end_as(cancel), false);
+                invocation.ended(line, why, command);
+            }
+
+            let looped = Loop::new(kind);
+            let mut invocation = Invocation::new(stored);
+            let refused =
+                looped.start_limited(&looped.scratch(), Some("2"), &[], None, Some("two"));
+            let line = invocation.follow("loop-start", refused, false);
+            invocation.ended(line, "--limit is two", "lifecycle-failure");
+
+            let mut invocation = Invocation::new(stored);
+            begin(&mut invocation, &looped, 1, None);
+            fs::write(looped.dir().join("sessions.tsv"), "junk\n").expect("damaged");
+            let line = invocation.follow("loop-end", looped.end_as(false), false);
+            let why = looped.dir().display().to_string();
+            invocation.ended(line, &why, "lifecycle-failure");
+        }
+    }
+
+    /// A run kept on an earlier larch is driven by that larch's text, whose
+    /// Step 4 ends every invocation as a success: the lifecycle and Step 4
+    /// stay this text's.
+    #[test]
+    fn a_kept_installations_text_does_not_end_the_invocation() {
+        let handoff = bullet("Its lines are tab-separated");
+        let (_, handoff) = handoff
+            .split_once("One line `installation<TAB><root><TAB><file>` instead")
+            .expect("the handoff");
+        assert!(handoff.contains("follow it in place of this text, from its Step 1"));
+        assert!(handoff.contains("Two parts stay this text's, whatever `<file>` says: the lifecycle this invocation has already started, so start no second one, and Step 4, which ends it."));
+        let finish = bullet("The last line of the command that ended the loop");
+        assert!(finish.contains(
+            "A run kept on an earlier larch prints none: take `lifecycle-finalize` for `done`"
+        ));
     }
 
     // ---- the two delivery paths (#9734) ----------------------------------
