@@ -342,7 +342,7 @@ fn stopped_call_counts_reported_turns_and_kills_its_tree() {
     // The late child holds none of the CLI's pipes: one that did would be ended
     // at the call's time limit even when KILL had missed it.
     let body = format!(
-        "trap 'sleep 30 </dev/null >/dev/null 2>&1 & echo $! > {late}' TERM\nsleep 30 &\necho $! > {child}\necho $$ > {parent}\necho '{TURN}'\n: > {reported}\nwhile :; do sleep 1; done",
+        "trap 'sleep 600 </dev/null >/dev/null 2>&1 & echo $! > {late}' TERM\nsleep 30 &\necho $! > {child}\necho $$ > {parent}\necho '{TURN}'\n: > {reported}\nwhile :; do sleep 1; done",
         late = dir.join("late.pid").display(),
         child = dir.join("child.pid").display(),
         parent = dir.join("parent.pid").display(),
@@ -354,6 +354,7 @@ fn stopped_call_counts_reported_turns_and_kills_its_tree() {
     let cancellation = Cancellation::new();
     let stopper = cancellation.clone();
     let late = dir.join("late.pid");
+    let started = Instant::now();
     // Stop once the fake has reported its turn. The grace between TERM and
     // KILL passes once the trap has recorded its late child, and not before.
     let result = call_by(&dir, Cli::Codex, None, None, &limits, |request| {
@@ -374,6 +375,9 @@ fn stopped_call_counts_reported_turns_and_kills_its_tree() {
     for pid in ["parent.pid", "child.pid", "late.pid"] {
         assert!(wait_gone(&dir.join(pid)), "{pid} lives");
     }
+    // Well before the late child's sleep ends on its own.
+    let elapsed = started.elapsed();
+    assert!(elapsed < Duration::from_secs(300), "took {elapsed:?}");
 }
 
 #[test]
