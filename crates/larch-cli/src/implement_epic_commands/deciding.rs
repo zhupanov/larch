@@ -11,7 +11,7 @@ use super::{
     bindings,
     checkpoint::migrated,
     read_file,
-    round_files::{RoundLock, comments_of, counting, evidence_files, run_account},
+    round_files::{RoundLock, comments_of, evidence_files, post_once, run_account},
     steps::step_of,
     write_atomic,
 };
@@ -19,7 +19,7 @@ use larch_core::implement_epic::{
     caps,
     checks::Files,
     inputs::{drop_strays, records},
-    reviewed, rounds,
+    reviewed,
     settings::round_lock_seconds_setting,
     table::{Step, reference_parts},
     timeline, utc_now, waiting,
@@ -196,24 +196,13 @@ pub fn decide(args: &DecideArgs) -> Verb {
     );
     let posted = with_forge(&run.epic(), async |forge, _| {
         let mut posted = Vec::new();
-        if counting(forge, &step, &pr, &name)
-            .await?
-            .is_some_and(|text| is_public_comment_of(&text, &content))
-        {
-            posted.push(format!("there {pr} {name}"));
-        } else {
-            let body = rounds::compose_protocol_two_comment(
-                &step,
-                &name,
-                &rounds::describe(&name),
-                &content,
-            )?;
-            forge
-                .post_comment(&pr, &body)
-                .await
-                .map_err(|error| error.to_string())?;
-            posted.push(format!("posted {pr} {name}"));
-        }
+        let place = (pr.as_str(), name.as_str());
+        let prs = std::slice::from_ref(&pr);
+        let there = post_once(forge, &step, prs, place, &content, None).await?;
+        posted.push(format!(
+            "{} {pr} {name}",
+            if there { "there" } else { "posted" }
+        ));
         let account = run_account(forge).await?;
         let there = comments_of(forge, std::slice::from_ref(&pr))
             .await?
