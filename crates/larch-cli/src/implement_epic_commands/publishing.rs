@@ -77,9 +77,9 @@ async fn lower(
         }
     }
     // Every one from the branch: an unrelated PR may share it with the step's.
-    let open = forge.open_changes(project, target).await;
+    let open = forge.changes_from(project, target).await;
     let open = open.map_err(|error| format!("cannot read {project}'s PRs: {error}"))?;
-    for pr in open.from {
+    for pr in open {
         let other = forge.read_change(&pr).await;
         let other = other.map_err(|error| format!("cannot read {pr}: {error}"))?;
         if under(&other) && shown(forge, run, step, dir, files, &other).await? {

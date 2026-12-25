@@ -2366,6 +2366,116 @@ fi
         }
     }
 
+    /// #9786: an answer a call without `--post` wrote in a carried session the
+    /// PR never got is set aside by the posting retry, with its writer record
+    /// or without: a new session answers, on the PR before its answer.
+    #[test]
+    fn a_local_answer_of_an_unverified_session_is_answered_again() {
+        for kind in KINDS {
+            for (recorded, lost) in [(true, false), (false, false), (true, true)] {
+                let setup = setup(kind);
+                let clone = setup.clone();
+                let pr = setup.prs[0].clone();
+                setup.step_file("session-codex.md", &format!("{THREAD}\n"));
+                write_carried(&setup.dir(), &["session-codex.md".to_owned()]).expect("carried");
+                let mut args = setup.args(&clone, "review", "1");
+                let outcome = setup.outcome(&args);
+                assert_eq!(last(&outcome), "wrote findings-1-codex.md");
+                assert!(
+                    setup
+                        .last_codex_call()
+                        .starts_with(&format!("exec resume {THREAD} "))
+                );
+                let writer = ".findings-1-codex.md.writer";
+                assert_eq!(read(&setup.dir(), writer), format!("codex {THREAD}\n"));
+                if !recorded {
+                    fs::remove_file(setup.dir().join(writer)).expect("no record");
+                }
+                if lost {
+                    setup.step_file(".session-codex.lost", &format!("{THREAD}\n"));
+                }
+
+                setup.thread(OTHER);
+                args.post = Some(pr.clone());
+                args.attempt = Some("2".to_owned());
+                let outcome = setup.outcome(&args);
+                let aside = format!(".findings-1-codex.md.set-aside-{THREAD}");
+                assert_eq!(
+                    outcome.lines[0],
+                    format!(
+                        "set aside findings-1-codex.md as {aside}: session {THREAD} wrote it, the PR's is none yet"
+                    )
+                );
+                assert_eq!(last(&outcome), "wrote findings-1-codex.md");
+                assert!(!setup.last_codex_call().starts_with("exec resume"));
+                assert!(setup.dir().join(&aside).exists());
+                assert_eq!(read(&setup.dir(), writer), format!("codex {OTHER}\n"));
+                let bodies = setup.round_bodies(&pr);
+                assert_eq!(bodies.len(), 2, "{bodies:?}");
+                assert!(
+                    bodies[0].contains("session-codex-1.md") && bodies[0].contains(OTHER),
+                    "{bodies:?}"
+                );
+                assert!(bodies[1].contains("findings-1-codex.md"), "{bodies:?}");
+            }
+        }
+    }
+
+    /// #9786: a recorded failure stays, whatever the session is: a carried one
+    /// is not posted and this run's own is, and no call puts a ballot in its
+    /// place.
+    #[test]
+    fn a_marker_vote_is_never_set_aside_for_a_ballot() {
+        const MARKER: &str = "none: codex failed twice\n";
+        const VOTE: &str = "vote-1-1-codex.md";
+        for kind in KINDS {
+            for carried in [
+                vec![VOTE, "session-codex.md"],
+                vec![VOTE],
+                vec!["session-codex.md"],
+            ] {
+                let setup = setup(kind);
+                let clone = setup.clone();
+                let pr = setup.prs[0].clone();
+                setup.contested();
+                setup.step_file("discuss-1-1.md", THREAD_1);
+                setup.step_file(
+                    "vote-1-1-owner.md",
+                    "## 1. keep: line 1 reads no input\nseverity: blocking\n",
+                );
+                setup.step_file(VOTE, MARKER);
+                setup.step_file("session-codex.md", &format!("{THREAD}\n"));
+                let names: Vec<String> = carried.iter().map(|&name| name.to_owned()).collect();
+                write_carried(&setup.dir(), &names).expect("carried");
+                setup.answer(&format!(
+                    "{}\n## 1. drop: late\nseverity: not blocking\nkeep: 0   drop: 1   amend: 0",
+                    setup.heads_line()
+                ));
+                for attempt in ["1", "2"] {
+                    let outcome = setup.outcome(&ReviewCliArgs {
+                        thread: Some(setup.dir().join("discuss-1-1.md")),
+                        post: Some(pr.clone()),
+                        attempt: Some(attempt.to_owned()),
+                        ..setup.args(&clone, "discuss", "1-1")
+                    });
+                    assert_eq!(
+                        last(&outcome),
+                        format!("kept {VOTE}"),
+                        "{:?}",
+                        outcome.lines
+                    );
+                    assert_eq!(read(&setup.dir(), VOTE), MARKER);
+                    let unverified = carried.contains(&VOTE);
+                    assert_eq!(setup.on_pr(&pr, VOTE), usize::from(!unverified));
+                    let refused = format!("unposted {VOTE} {VOTE} was not posted: it is a carried");
+                    let said = outcome.lines.iter().any(|line| line.starts_with(&refused));
+                    assert_eq!(said, unverified, "{:?}", outcome.lines);
+                }
+                assert!(!setup.started(), "no CLI called");
+            }
+        }
+    }
+
     /// #9786: the record that counts on the PR is compared with the call before
     /// it is written here, where it would show its PRs to be the step's.
     #[test]

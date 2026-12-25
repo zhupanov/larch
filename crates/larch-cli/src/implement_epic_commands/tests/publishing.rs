@@ -226,7 +226,8 @@ mod publishing_tests {
     }
 
     /// An unrelated PR of the lower PR's branch, first in the forge's list,
-    /// does not hide the lower PR.
+    /// does not hide the lower PR, and no list of what targets the branch is
+    /// read: in a large project it could not be.
     #[test]
     fn every_pr_of_the_target_branch_is_looked_at() {
         for kind in KINDS {
@@ -235,6 +236,9 @@ mod publishing_tests {
             let n = names(kind);
             let unrelated = format!("{}{}5", n.lib, n.change);
             world.forge.add_change(&unrelated, "2-lower", HEAD);
+            let mut state = world.forge.state();
+            state.failing.insert("open_changes".to_owned());
+            drop(state);
             lines(reserve(&world, &prs[1..2]));
             let why = post(&world, &prs[1], "findings-1-codex.md").expect_err("upper");
             assert!(why.contains(&format!("is stacked on {}", prs[0])), "{why}");

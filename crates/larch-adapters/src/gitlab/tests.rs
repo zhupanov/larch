@@ -3927,6 +3927,40 @@ mod gitlab_tests {
         harness.finish();
     }
 
+    /// #9786: every MR from a branch is read, and none that targets it is asked
+    /// for: the harness answers no other request.
+    #[test]
+    fn the_mrs_from_a_branch_are_read_without_those_onto_it() {
+        use larch_core::implement_epic::forge::RunForge;
+        let from = format!("{P}/merge_requests?state=opened&source_branch=old&per_page=100");
+        let second = format!("{from}&page=2");
+        let request = |iid: u64| {
+            merge_request_json("abc", "mergeable", None)
+                .replace("\"iid\":7", &format!("\"iid\":{iid}"))
+        };
+        let harness = Harness::new(
+            vec![
+                Exchange::new("GET", &from, 200, &format!("[{}]", request(5)))
+                    .header("link", &format!(r#"<@BASE@{second}>; rel="next""#)),
+                Exchange::new("GET", &second, 200, &format!("[{}]", request(6))),
+                Exchange::new("GET", &from, 403, "{}"),
+            ],
+            &["glpat-one"],
+        );
+        let forge = GitLabRunForge::new(
+            &harness.client,
+            larch_core::gitlab::GitLabLifecycleConfig::default(),
+            &NeverCancelled,
+        );
+        let read = || harness.run(RunForge::changes_from(&forge, "group/sub/project", "old"));
+        assert_eq!(
+            read().expect("read"),
+            ["group/sub/project!5", "group/sub/project!6"]
+        );
+        read().expect_err("a list that can't be read");
+        harness.finish();
+    }
+
     #[test]
     fn the_gate_s_commit_reads_use_the_documented_rest_paths_and_refuse_partial_answers() {
         use larch_core::implement_epic::forge::{Commit, FailureKind, RunForge};

@@ -1255,6 +1255,14 @@ impl Target {
                     self.seconds
                 ))
             })?;
+            // A recorded failure is no session's work: none is set aside for a
+            // ballot, and a carried one is refused its post below.
+            let marker = request.role == Role::Discuss
+                && read_evidence(&self.path())
+                    .is_ok_and(|text| text.is_some_and(|text| rounds::is_marker_vote(&text)));
+            if marker {
+                return self.checked(to, lines);
+            }
             if is_carried(&self.dir, &self.file).unwrap_or(false) {
                 let writer = self.writer().map(|writer| writer.session);
                 let new_name = panel_sessions::set_aside_name(&self.file, writer.as_deref());
@@ -1300,10 +1308,7 @@ impl Target {
                 pr_session.as_deref(),
                 substitute.as_deref(),
             ) {
-                None | Some(Disposition::Post) => to.read(&self.file).map_err(|why| {
-                    lines.push(format!("unposted {} {why}", self.file));
-                    Posted::Done
-                }),
+                None | Some(Disposition::Post) => self.checked(to, lines),
                 Some(Disposition::SetAside { new_name, line }) => {
                     Err(self.set_aside(&new_name, line))
                 }
@@ -1316,9 +1321,20 @@ impl Target {
         Err(Posted::Done)
     }
 
+    /// The answer's text, checked for its post; else the line that says why
+    /// it is not posted, and it stays.
+    fn checked(&self, to: &Destination, lines: &mut Vec<String>) -> Result<String, Posted> {
+        to.read(&self.file).map_err(|why| {
+            lines.push(format!("unposted {} {why}", self.file));
+            Posted::Done
+        })
+    }
+
     /// Whether the answer is posted or set aside: `None` where it has no
     /// session to be posted as, posted as before. An own call's answer with
-    /// no record is the session's the file held before any adopt.
+    /// no record is the session's the file held before any adopt. While the
+    /// session that replaces that one is not there yet, the answer is no PR
+    /// session's work.
     fn disposition(
         &self,
         request: &Request,
@@ -1353,6 +1369,7 @@ impl Target {
             ));
         }
         pr_session
+            .or_else(|| session.replaces.as_ref().map(|_| "none yet"))
             .map(|pr| panel_sessions::own_disposition(&self.file, reviewer, &writer, pr, |_| None))
     }
 
