@@ -262,7 +262,10 @@ mod split_tests {
             assert_eq!(of(other), Claim::Other, "{other}");
             let both = of(&format!("{other}\n{}", id.marker()));
             assert!(matches!(both, Claim::Unclear(_)), "{other}: {both:?}");
+            let old = of(&format!("<!-- implement-epic:split:s4:part-2 -->\n{other}"));
+            assert!(matches!(old, Claim::Unclear(_)), "{other}: {old:?}");
         }
+        assert_eq!(of(&format!("{} \t", id.marker())), Claim::Ours);
         // A marker line that reads as none leaves only the first line.
         let broken = of("<!-- implement-epic:split:s4:part-2 of acme/widgets#4 -->");
         assert!(matches!(broken, Claim::Unclear(_)), "{broken:?}");

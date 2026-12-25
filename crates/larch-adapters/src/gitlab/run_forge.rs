@@ -21,11 +21,12 @@ use larch_core::{
     gitlab::{
         GitLabAccessLevel, GitLabBridge, GitLabCiStatus, GitLabCommit, GitLabCompare,
         GitLabDetailedMergeStatus, GitLabDiff, GitLabDownstreamPipeline, GitLabError,
-        GitLabErrorKind, GitLabFailureClass, GitLabFailureReason, GitLabJob, GitLabLifecycle,
-        GitLabLifecycleConfig, GitLabMergeMethod, GitLabMergeRequest, GitLabNamespacePath,
-        GitLabPipeline, GitLabProjectPath, GitLabReference, GitLabSquashOption, GitLabState,
-        GitLabStateEvent, GitLabStateEventInput, GitLabWorkItem, GitLabWorkItemState,
-        GitLabWorkItemUpdate, branch_pipeline, classify_failure_reason, default_branch_candidates,
+        GitLabErrorKind, GitLabFailureClass, GitLabFailureReason, GitLabIssue, GitLabJob,
+        GitLabLifecycle, GitLabLifecycleConfig, GitLabMergeMethod, GitLabMergeRequest,
+        GitLabNamespacePath, GitLabPipeline, GitLabProjectPath, GitLabReference,
+        GitLabSquashOption, GitLabState, GitLabStateEvent, GitLabStateEventInput, GitLabWorkItem,
+        GitLabWorkItemState, GitLabWorkItemUpdate, branch_pipeline, classify_failure_reason,
+        default_branch_candidates,
     },
     implement_epic::{
         approvals::{
@@ -2471,7 +2472,8 @@ impl GitLabRunForge<'_> {
             .map(|issue| format!("{project_path}#{}", issue.iid)))
     }
 
-    async fn open_issues(&self, project_path: &str) -> Result<Vec<Issue>, Failure> {
+    /// One walk of the project's open issues, refused when it was cut.
+    async fn walked_open_issues(&self, project_path: &str) -> Result<Vec<GitLabIssue>, Failure> {
         let page = self
             .client
             .all_open_issues(&project(project_path)?, self.cancellation)
@@ -2483,10 +2485,28 @@ impl GitLabRunForge<'_> {
                 page.issues.len()
             )));
         }
+        Ok(page.issues)
+    }
+
+    async fn open_issues(&self, project_path: &str) -> Result<Vec<Issue>, Failure> {
+        let issues = self.walked_open_issues(project_path).await?;
+        // One that leaves the list during the walk moves a later row onto a
+        // page already read, unseen. The second read shows that it left.
+        let again: BTreeSet<_> = self
+            .walked_open_issues(project_path)
+            .await?
+            .iter()
+            .map(|issue| issue.iid)
+            .collect();
+        if let Some(gone) = issues.iter().find(|issue| !again.contains(&issue.iid)) {
+            return Err(other(format!(
+                "{project_path}#{} left the open issues of {project_path} while they were read: run it again",
+                gone.iid
+            )));
+        }
         // An issue filed during the walk moves the rows, so one can come twice.
         let mut seen = BTreeSet::new();
-        Ok(page
-            .issues
+        Ok(issues
             .into_iter()
             .filter(|issue| seen.insert(issue.iid))
             .map(|issue| Issue {
@@ -2510,6 +2530,11 @@ impl GitLabRunForge<'_> {
             .work_item(&namespace(&project)?, iid, self.cancellation)
             .await
             .map_err(|error| failure(&error))?;
+        if !item.has_hierarchy_widget {
+            return Err(other(format!(
+                "GitLab gave no hierarchy of {issue}, so its parent is unknown"
+            )));
+        }
         Ok(match item.parent {
             None => Parent::None,
             Some(parent) if parent == self.epic_id(epic).await? => Parent::This,

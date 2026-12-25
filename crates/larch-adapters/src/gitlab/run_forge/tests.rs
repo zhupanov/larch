@@ -563,12 +563,14 @@ pub(super) mod gitlab_run_forge_tests {
     async fn open_issues_are_read_whole_and_a_parent_by_its_work_item() {
         use larch_test_support::IssueServiceStub;
         use serde_json::json;
-        let stub = IssueServiceStub::start_with_handler(|request| {
+        let moved = std::sync::atomic::AtomicUsize::new(0);
+        let stub = IssueServiceStub::start_with_handler(move |request| {
             let builder = larch_test_support::HttpResponseBuilder::new(200)
                 .header("content-type", "application/json")
                 .expect("content type");
             let (builder, body) = if request.method == "GET" {
                 // Project `g/long` has a next page after each; `g/p` has two.
+                // `g/moved` has two, and its #1 closes between them.
                 let page = request
                     .path
                     .split(['?', '&'])
@@ -576,7 +578,17 @@ pub(super) mod gitlab_run_forge_tests {
                     .map_or(1, |page| page.parse::<u64>().expect("page"));
                 let long = request.path.contains("long");
                 let first = if long { page * 100 } else { page };
-                let rows: Vec<Value> = (first..first + if long { 100 } else { 2 })
+                let iids: Vec<u64> = if request.path.contains("moved") {
+                    match moved.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+                        0 => vec![1, 2],
+                        2 => vec![2, 3],
+                        _ => vec![4],
+                    }
+                } else {
+                    (first..first + if long { 100 } else { 2 }).collect()
+                };
+                let rows: Vec<Value> = iids
+                    .into_iter()
                     .map(|iid| {
                         json!({"id": iid, "iid": iid, "project_id": 4, "title": "The verb",
                             "state": "opened", "description": "B", "web_url": "u"})
@@ -600,13 +612,18 @@ pub(super) mod gitlab_run_forge_tests {
                     "6" => json!({"id": "gid://gitlab/WorkItem/91"}),
                     _ => Value::Null,
                 };
+                let widgets = if iid == "8" {
+                    json!([])
+                } else {
+                    json!([{"type": "HIERARCHY", "parent": parent}])
+                };
                 (
                     builder,
                     json!({"data": {"namespace": {"workItem": {
                         "id": format!("gid://gitlab/WorkItem/{id}"), "iid": iid, "title": "T",
                         "state": "OPEN", "updatedAt": "2026-01-03T00:00:00Z",
                         "workItemType": {"name": "Issue"},
-                        "widgets": [{"type": "HIERARCHY", "parent": parent}]
+                        "widgets": widgets
                     }}}}),
                 )
             };
@@ -630,6 +647,12 @@ pub(super) mod gitlab_run_forge_tests {
             "{}",
             cut.detail
         );
+        let skipped = forge.open_issues("g/moved").await.expect_err("skipped");
+        assert!(
+            skipped.detail.starts_with("g/moved#1 left the open issues"),
+            "{}",
+            skipped.detail
+        );
         for (issue, parent) in [
             ("g/p#5", Parent::This),
             ("g/p#6", Parent::Other),
@@ -637,6 +660,8 @@ pub(super) mod gitlab_run_forge_tests {
         ] {
             assert_eq!(forge.parent_of(issue, "g&1").await.expect("read"), parent);
         }
+        // No hierarchy widget is no answer, not "no parent".
+        assert!(forge.parent_of("g/p#8", "g&1").await.is_err());
     }
 
     /// A note holds the text GitHub's adapter would send (#9784): the stub

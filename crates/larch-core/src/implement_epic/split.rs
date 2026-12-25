@@ -259,6 +259,9 @@ impl PartId<'_> {
             (true, false) => {
                 Claim::Unclear("its marker names this part and its first line does not")
             }
+            (false, true) if old && first_line => {
+                Claim::Unclear("its marker lines name more than one part")
+            }
             (false, false) if old && first_line => Claim::Old,
             (false, false) if old && names.is_none() => {
                 Claim::Unclear("its marker names no epic and its first line names no part")
@@ -274,7 +277,8 @@ impl PartId<'_> {
 /// Whose part an issue's body says it is.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Claim {
-    /// This split's: its marker and its first line name this part.
+    /// This split's, unless it is another epic's child: its marker and its
+    /// first line name this part.
     Ours,
     /// Its first line names this part, and its marker, written before the
     /// marker named the epic, this step and part: [`old_part`] settles it.
@@ -315,8 +319,9 @@ struct PartMarker<'a> {
 
 impl<'a> PartMarker<'a> {
     fn parse(line: &'a str) -> Option<Self> {
+        // [`marked`] trims a body's end, so a marker with spaces after it counts.
         let text = line
-            .trim_end_matches('\r')
+            .trim_end()
             .strip_prefix("<!-- implement-epic:split:")?
             .strip_suffix(" -->")?;
         let (step, rest) = text.split_once(":part-")?;

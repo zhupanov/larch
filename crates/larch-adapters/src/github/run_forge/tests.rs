@@ -5290,6 +5290,8 @@ mod github_run_forge_tests {
         let (service, _log) = scripted(vec![
             ("GET", pages[0], 200, json!(first)),
             ("GET", pages[1], 200, json!([row(100), row(101)])),
+            ("GET", pages[0], 200, json!(first)),
+            ("GET", pages[1], 200, json!([row(101)])),
         ]);
         let issues = GitHubRunForge::new(&service, &cancellation)
             .open_issues("o/r")
@@ -5298,6 +5300,26 @@ mod github_run_forge_tests {
         assert_eq!(issues.len(), 100);
         assert_eq!(issues[99].reference, "o/r#101");
         assert_eq!(issues[0].body, "B");
+
+        // PR 2 closed between the pages, so row 101 was on neither.
+        let mut moved = first.clone();
+        moved.remove(1);
+        moved.push(row(101));
+        let (service, _log) = scripted(vec![
+            ("GET", pages[0], 200, json!(first)),
+            ("GET", pages[1], 200, json!([row(102)])),
+            ("GET", pages[0], 200, json!(moved)),
+            ("GET", pages[1], 200, json!([row(102)])),
+        ]);
+        let skipped = GitHubRunForge::new(&service, &cancellation)
+            .open_issues("o/r")
+            .await
+            .expect_err("a row was skipped");
+        assert!(
+            skipped.detail.starts_with("o/r#2 left the open issues"),
+            "{}",
+            skipped.detail
+        );
 
         let (service, _log) = scripted(
             pages

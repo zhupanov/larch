@@ -1445,7 +1445,7 @@ A chore's writes fail closed too (#9779). A branch is deleted only when no open 
 
 ## Parts of a split step
 
-Under protocol 2 `split-start` works an issue it finds only as a part of its own split (#9793). The body's marker must name the run's epic, the split issue, the step and the part, and its first line the same part and issue. An open issue filed by an account that can't write to the project is passed over, whatever its body says, and an access or an issue list that can't be read whole files nothing. An older marker names no epic and counts only when the forge's parent links tie it to this one. What stays uncertain stops the split before any write, for a person to settle.
+Under protocol 2 `split-start` works an issue it finds only as a part of its own split (#9793). The body's marker must name the run's epic, the split issue, the step and the part, and its first line the same part and issue. An open issue filed by an account that can't write to the project is passed over, whatever its body says, and one that `split.tsv` names stops the split. So does an issue with this epic's marker that is another epic's child. An access or an issue list that can't be read whole files nothing. An older marker names no epic and counts only when the forge's parent links tie it to this one. What stays uncertain stops the split before any write, for a person to settle.
 
 ## Implement-epic round files
 

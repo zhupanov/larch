@@ -2716,17 +2716,20 @@ impl GitHubRunForge<'_> {
     }
 
     async fn open_issues(&self, project: &str) -> Result<Vec<Issue>, Failure> {
-        let rows = self
-            .pages_whole(
-                &format!("/repos/{project}/issues?state=open"),
-                None,
-                OPEN_ISSUE_PAGES,
-            )
-            .await?;
+        let list = format!("/repos/{project}/issues?state=open");
+        let rows = self.pages_whole(&list, None, OPEN_ISSUE_PAGES).await?;
+        // One that leaves the list during the walk moves a later row onto a
+        // page already read, unseen. The second read shows that it left.
+        let again: BTreeSet<String> = self
+            .pages_whole(&list, None, OPEN_ISSUE_PAGES)
+            .await?
+            .iter()
+            .map(|row| issue_view(row).reference)
+            .collect();
         // An issue filed during the walk moves the rows, so one can come twice.
         let mut seen = BTreeSet::new();
         let mut issues = Vec::new();
-        for row in rows.iter().filter(|row| row.get("pull_request").is_none()) {
+        for row in &rows {
             let issue = issue_view(row);
             if parts(&issue.reference).is_err() {
                 return Err(failure(
@@ -2734,7 +2737,16 @@ impl GitHubRunForge<'_> {
                     format!("an open issue of {project} has no readable reference"),
                 ));
             }
-            if seen.insert(issue.reference.clone()) {
+            if !again.contains(&issue.reference) {
+                return Err(failure(
+                    FailureKind::Other,
+                    format!(
+                        "{} left the open issues of {project} while they were read: run it again",
+                        issue.reference
+                    ),
+                ));
+            }
+            if row.get("pull_request").is_none() && seen.insert(issue.reference.clone()) {
                 issues.push(issue);
             }
         }

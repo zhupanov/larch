@@ -249,10 +249,12 @@ async fn saved(
     issue: &str,
 ) -> Result<(), Halt> {
     let read = read(forge, issue).await?;
-    let why = if split::in_project(&read, project) {
-        doubt(forge, id, &read, id.judge(&read.body)).await?
-    } else {
+    let why = if !split::in_project(&read, project) {
         Some("it is of another project")
+    } else if outsider(forge, project, &read).await? {
+        Some("an account that can't write to the project filed it")
+    } else {
+        doubt(forge, id, &read, id.judge(&read.body)).await?
     };
     if let Some(why) = why {
         return Err(Halt::Unsettled(format!(
@@ -304,10 +306,16 @@ async fn recovered(
                 })
                 .collect();
             Err(Halt::Unsettled(format!(
-                "part {}: {} may be it; {}, and close the others",
+                "part {}: {} may be it; {}; give another epic's part, as its only marker line, one that names that epic and the issue it split, `{}`; close only a stray duplicate",
                 id.part,
                 named.join(", "),
-                remedy(id)
+                remedy(id),
+                PartId {
+                    epic: "<its epic>",
+                    source: "<its split issue>",
+                    ..*id
+                }
+                .marker()
             )))
         }
     }
@@ -321,7 +329,9 @@ async fn doubt(
     claim: Claim,
 ) -> Result<Option<&'static str>, String> {
     Ok(match claim {
-        Claim::Ours => None,
+        // A part whose child link failed has no parent, and stays the part.
+        Claim::Ours => (parent(forge, &issue.reference, id.epic).await? == Parent::Other)
+            .then_some("its marker names this epic, and it is another epic's child"),
         Claim::Unclear(why) => Some(why),
         Claim::Other => Some("its marker or its first line names another part, or none"),
         Claim::Old => {
@@ -361,7 +371,7 @@ async fn outsider(forge: &dyn RunForge, project: &str, issue: &Issue) -> Result<
 /// What a person does to an issue for `split-start` to take it as the part.
 fn remedy(id: &PartId<'_>) -> String {
     format!(
-        "to make an issue this part, give its body the first line of part-{}.md and `{}` as its only marker line",
+        "to make an issue this part, give its body the first line of part-{}.md and `{}` as its only marker line, and leave it no parent but this epic",
         id.part,
         id.marker()
     )

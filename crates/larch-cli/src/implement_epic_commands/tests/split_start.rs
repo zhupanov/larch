@@ -234,6 +234,10 @@ mod split_start_tests {
                 vec![("part-2.md", format!("{}{}\n", body(2), old_marker(2)))],
                 "part-2.md holds a split's marker line",
             ),
+            (
+                vec![("part-2.md", format!("{}{} \n", body(2), old_marker(2)))],
+                "part-2.md holds a split's marker line",
+            ),
             (split("## 1. One\nneeds: -\n- a\n"), "split.md has 1 part"),
             (
                 split("## 1. One\nneeds: -\n- a\n## 3. Three\nneeds: 1\n- c\n"),
@@ -294,14 +298,24 @@ mod split_start_tests {
             })),
         );
         assert!(split_start(&world).is_err());
-        assert_eq!(created(&world).len(), 1);
+        let calls = created(&world);
+        assert_eq!(calls.len(), 1);
+        let filed = calls[0].split(' ').nth(1).expect("reference").to_owned();
         std::fs::remove_dir(&rows).expect("unblock");
-        let other = format!("{}\n", marked_part(OTHER, &issue(kind, 4), 2));
-        world.forge.add_issue(&issue(kind, 3), "The verb", &other);
+        let text = format!("{}\n", marked_part(OTHER, &issue(kind, 4), 2));
+        let other = issue(kind, 10);
+        // The fake lists issues in their references' order.
+        assert!(other < filed, "{other} comes after {filed}");
+        world.forge.add_issue(&other, "The verb", &text);
+        let before = format!("{:?}", world.forge.state().issues[&other]);
         let printed = lines(split_start(&world));
         assert_eq!(printed[0], format!("posted already {}", issue(kind, 4)));
         let parts = part_issues(&world);
-        assert_eq!(printed[1], format!("part 2 {} s4-p2 found", parts[0]));
+        assert_eq!(parts[0], filed);
+        let table = world.run.table().expect("table");
+        assert_eq!(table.get("s4-p2").expect("p2").issue.as_ref(), Some(&filed));
+        assert_eq!(format!("{:?}", world.forge.state().issues[&other]), before);
+        assert_eq!(printed[1], format!("part 2 {filed} s4-p2 found"));
         assert_eq!(printed[2], format!("part 3 {} s4-p3 filed", parts[1]));
         assert_eq!(created(&world).len(), 2);
         assert_eq!(split_comments(&world, kind), 1);
@@ -514,8 +528,40 @@ mod split_start_tests {
             }
         }
 
-        // The old marker of another issue's part is no candidate.
+        // A marker of this epic on another epic's child settles nothing.
+        for row in [false, true] {
+            let world = world(kind, 2);
+            world
+                .forge
+                .add_issue(&old, "The verb", &marked_part(epic, &four, 2));
+            set_parent(&world, &old, Some(OTHER));
+            if row {
+                write(
+                    &world,
+                    "split.tsv",
+                    &format!("part\tissue\tstep\n2\t{old}\ts4-p2\n"),
+                );
+            }
+            unsettled(&world, kind, &[&old, "it is another epic's child"]);
+        }
+
+        // Marked as the line says, another epic's part stays open, its own.
         let world = world(kind, 2);
+        world.forge.add_issue(&old, "The verb", &text);
+        set_parent(&world, &old, Some(OTHER));
+        unsettled(
+            &world,
+            kind,
+            &[&marker("<its epic>", "<its split issue>", 2)],
+        );
+        world
+            .forge
+            .add_issue(&old, "The verb", &marked_part(OTHER, &four, 2));
+        lines(split_start(&world));
+        assert!(!part_issues(&world).contains(&old));
+
+        // The old marker of another issue's part is no candidate.
+        let world = self::world(kind, 2);
         world
             .forge
             .add_issue(&old, "The verb", &text.replace("#4,", "#40,"));
@@ -562,6 +608,14 @@ mod split_start_tests {
                 format!("{ours}\n{}", marker(OTHER, &four, 2)),
                 "more than one part",
             ),
+            (
+                format!(
+                    "{}{}\n<!-- implement-epic:split:s5:part-2 -->",
+                    self::body(2),
+                    old_marker(2)
+                ),
+                "more than one part",
+            ),
             (old_marker(2), "its first line names no part"),
         ] {
             let world = self::world(kind, 2);
@@ -570,6 +624,10 @@ mod split_start_tests {
         }
 
         // An account that can't write filed it: it is no part.
+        let stranger = Account {
+            id: "77".to_owned(),
+            login: "stranger".to_owned(),
+        };
         let world = self::world(kind, 2);
         world.forge.add_issue(&one, "The verb", &ours);
         world
@@ -578,13 +636,26 @@ mod split_start_tests {
             .issues
             .get_mut(&one)
             .expect("one")
-            .author = Some(Account {
-            id: "77".to_owned(),
-            login: "stranger".to_owned(),
-        });
+            .author = Some(stranger.clone());
         let printed = lines(split_start(&world));
         assert!(printed[1].ends_with(" filed"), "{printed:?}");
         assert!(!printed[1].contains(&format!("{one} ")), "{printed:?}");
+        // Nor is it one by a row.
+        let world = self::world(kind, 2);
+        world.forge.add_issue(&one, "The verb", &ours);
+        world
+            .forge
+            .state()
+            .issues
+            .get_mut(&one)
+            .expect("one")
+            .author = Some(stranger);
+        write(
+            &world,
+            "split.tsv",
+            &format!("part\tissue\tstep\n2\t{one}\ts4-p2\n"),
+        );
+        unsettled(&world, kind, &[&one, "can't write to the project"]);
 
         // A list the forge can't give whole.
         let world = self::world(kind, 2);
