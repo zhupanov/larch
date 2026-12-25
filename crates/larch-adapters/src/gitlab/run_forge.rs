@@ -3041,7 +3041,7 @@ impl GitLabRunForge<'_> {
             clock: &LiftWallClock,
             signalled: &|| false,
         };
-        binding::recover(&run, change).await.map_err(other)
+        Ok(binding::recover(&run, change).await)
     }
 
     /// Whether an approval is still owed: the merge request's

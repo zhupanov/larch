@@ -1275,7 +1275,10 @@ afterwards (#9774). It looks for a signal just before each privileged change.
 
 A protocol-2 landing first recovers its project (#9774). Holding the project's
 landing lock, and before it trusts or changes anything there, it restores each
-state file of that host and numeric project id not marked restored. A state
+state file of that host and numeric project id not marked restored, and of no
+other project. It writes only after the recorded MR's path is shown to belong
+to that host and id still, since a renamed project's old path can be given to
+another one. A state
 directory, lock or state file it can't read, or a live process that holds the
 approvals lock, ends the landing with nothing changed; only a state directory
 that was never made counts as clean. An approvals lock is abandoned when its

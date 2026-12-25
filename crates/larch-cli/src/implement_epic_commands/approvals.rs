@@ -124,6 +124,7 @@ fn restore_detail(word: RestoreWord, lines: &[ReportLine]) -> String {
 async fn restore_one(run: &LiftRun<'_>, host: &str, file: &Path) -> Restored {
     let left = |why: String| Restored {
         word: RestoreWord::Left,
+        change: String::new(),
         lines: vec![ReportLine::LiftedNone(why)],
     };
     match disk::read_state(file) {

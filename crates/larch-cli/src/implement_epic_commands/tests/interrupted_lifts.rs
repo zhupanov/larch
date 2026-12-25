@@ -8,6 +8,7 @@ mod interrupted_lifts_tests {
         FakeWorkspace, block_on, check,
         landing_queue::landing_queue_tests::{Sleeper, gone_pid},
         lifts_landing::lifts_landing_tests::{By, Lifting, agreed_step, at_call},
+        reviewed_at,
     };
     use crate::implement_epic_commands::{
         Run,
@@ -17,7 +18,7 @@ mod interrupted_lifts_tests {
     use larch_core::implement_epic::{
         ci::{CheckState, Conclusion},
         forge::{ApprovalSetting, AutoMerge, ChangeState, ForgeKind, MergeResult},
-        landing::lock_name,
+        landing::{SentMerge, lock_name},
         lift::disk,
         settings::MergeMethod,
         table::StepKind,
@@ -324,7 +325,7 @@ mod interrupted_lifts_tests {
     #[test]
     fn a_project_not_known_to_be_clean_is_not_landed_in() {
         type Damage = fn(&Lifting);
-        let damages: [(&str, Damage); 3] = [
+        let damages: [(&str, Damage); 5] = [
             ("the state directory", |lifting| {
                 let dir = state_dir(lifting);
                 fs::rename(&dir, dir.with_extension("kept")).expect("move");
@@ -336,6 +337,18 @@ mod interrupted_lifts_tests {
             }),
             ("a live holder", |lifting| {
                 lifting.world.forge.state().lift_env.alive = |_| true;
+            }),
+            ("a link to nothing as the lock", |lifting| {
+                let lock = state_dir(lifting).join("forge.test_42.lock");
+                fs::remove_file(&lock).expect("lock");
+                std::os::unix::fs::symlink(lock.with_extension("gone"), &lock).expect("link");
+            }),
+            ("another project at the old path", |lifting| {
+                another_project(lifting, "0");
+                let left = disk::unrestored(&state_dir(lifting), None).expect("left");
+                let mut state = disk::read_state(&left[0]).expect("state");
+                OTHER_PR.clone_into(&mut state.change);
+                disk::write_state(&left[0], &state).expect("write");
             }),
         ];
         for (what, damage) in damages {
@@ -349,6 +362,10 @@ mod interrupted_lifts_tests {
             );
             for write in ["merge ", "write approval rule r 1", "rebase "] {
                 assert_eq!(call(&lifting, write), None, "{what}");
+            }
+            if what != "the state directory" {
+                let left = disk::unrestored(&state_dir(&lifting), None).expect("left");
+                assert_eq!(left.len(), 1, "{what}");
             }
             assert!(!lock(&lifting).exists(), "{what}");
         }
@@ -367,6 +384,124 @@ mod interrupted_lifts_tests {
         assert!(set_again(&lifting, 16));
         assert_eq!(call(&lifting, "merge "), None);
         assert!(!lock(&lifting).exists());
+    }
+
+    #[test]
+    fn a_stop_during_the_recovery_waits_for_no_queue() {
+        let gone = gone_pid();
+        let lifting = killed(gone, gone);
+        let world = &lifting.world;
+        // An earlier landing of `s2` put its PR in the merge queue.
+        let sent = SentMerge {
+            pr: format!("{LIB}!8"),
+            head: sha('b'),
+            agreed: sha('b'),
+            queue: true,
+            at: world.pace.now(),
+        };
+        world.forge.state().queued.insert(sent.pr.clone());
+        let file = world
+            .run
+            .step_dir("s2")
+            .expect("dir")
+            .join("merge-sent.tsv");
+        fs::write(&file, sent.line()).expect("sent");
+        let term = term(&lifting);
+        at_call(&world.forge, "write_approval", 0, Box::new(term));
+        let start = world.pace.now();
+        let landed = land_step(&lifting, "s2");
+        set_test_stop(None);
+        assert_eq!(landed, Err("stopped by TERM".to_owned()));
+        assert_eq!(world.pace.now(), start, "it waited");
+        assert_eq!(value(&world.forge, "rule r"), "1");
+        // What the recovery did is in the log, and the merge is still to check.
+        let log = fs::read_to_string(file.with_file_name("log.md")).expect("log");
+        assert!(log.contains("approvals: restored|rule r"), "{log}");
+        assert!(file.exists());
+    }
+
+    const OTHER_PR: &str = "g/app!6";
+
+    /// A second project, `g/app` of id 43, its rule `r` at `value`.
+    fn another_project(lifting: &Lifting, value: &str) {
+        let forge = &lifting.world.forge;
+        forge.add_project("g/app");
+        forge.add_change(OTHER_PR, "earlier", &sha('c'));
+        let mut other = project(forge, |project| project.clone());
+        other.id = 43;
+        value.clone_into(&mut other.settings[0].value);
+        let mut state = forge.state();
+        state.lift_projects.insert("g/app".to_owned(), other);
+    }
+
+    #[test]
+    fn a_migrated_step_recovers_only_the_project_it_lands_in() {
+        let lifting = authorized(ForgeKind::GitLab);
+        let world = &lifting.world;
+        owes_nothing(&lifting);
+        another_project(&lifting, "0");
+        {
+            let mut state = world.forge.state();
+            let merged = state.changes.get_mut(OTHER_PR).expect("merged");
+            merged.state = ChangeState::Merged;
+            merged.merge_commit = Some(sha('d'));
+            drop(state);
+        }
+        // A lift of the merged PR's project was left there.
+        let left = old_state(&lifting, 43);
+        let text = fs::read_to_string(&left).expect("state");
+        let before = text.replace(&format!("{LIB}!9"), OTHER_PR);
+        fs::write(&left, &before).expect("state");
+        let mut table = world.run.table().expect("table");
+        let row = table.get_mut("s1").expect("s1");
+        row.mr = vec![OTHER_PR.to_owned(), lifting.pr.clone()];
+        row.head = vec![sha('c'), sha('a')];
+        world.run.save_table(&table).expect("table");
+        reviewed_at(
+            &world.run.step_dir("s1").expect("dir"),
+            &format!("{},{}", sha('c'), sha('a')),
+        );
+        let lines = land_step(&lifting, "s1").expect("land");
+        assert_eq!(last(&lines), "merged s1", "{lines:?}");
+        assert_eq!(fs::read_to_string(&left).expect("state"), before);
+        assert_eq!(call(&lifting, "write approval"), None);
+        let other = world.forge.state().lift_projects["g/app"].settings[0]
+            .value
+            .clone();
+        assert_eq!(other, "0");
+    }
+
+    #[test]
+    fn a_recovery_that_fails_at_a_later_file_reports_what_it_restored_first() {
+        let lifting = authorized(ForgeKind::GitLab);
+        owes_nothing(&lifting);
+        let forge = &lifting.world.forge;
+        forge.add_change(&format!("{LIB}!9"), "old", &sha('9'));
+        auto_merging(&lifting, 16, false);
+        auto_merging(&lifting, 17, false);
+        project(forge, |project| {
+            "0".clone_into(&mut project.settings[0].value);
+        });
+        let first = old_state(&lifting, 42);
+        let later = first.with_file_name("forge.test_42.20261218T000000Z.999999999.json");
+        fs::write(&later, "{").expect("damage");
+        let lines = land_step(&lifting, "s1").expect("land");
+        assert!(
+            last(&lines).starts_with("blocked approvals not known to be restored: "),
+            "{lines:?}"
+        );
+        let restored = "approvals\trestored\trule r";
+        assert!(
+            lines.iter().any(|line| line.starts_with(restored)),
+            "{lines:?}"
+        );
+        let log = fs::read_to_string(log(&lifting)).expect("log");
+        assert!(log.contains("approvals: restored|rule r"), "{log}");
+        assert_eq!(
+            disk::unrestored(&state_dir(&lifting), None),
+            Ok(vec![later])
+        );
+        assert_eq!(call(&lifting, "merge "), None);
     }
 
     /// A state file as version 60 wrote it, of project `id`'s lift of `!9`:

@@ -31,7 +31,7 @@ use larch_core::implement_epic::{
         Pipeline, RebaseResult, RebaseWait, Recovery, RepoSettings, Requirement, Resolution,
         RunForge, RunFuture, SourceClone, SquashPolicy, StartResult, UpdateResult,
     },
-    forge::{ApprovalLift, ApprovalSetting, AutoMerge, Review, ReviewKind},
+    forge::{ApprovalLift, ApprovalSetting, ApprovalWrite, AutoMerge, Review, ReviewKind},
     identity::{ObjectSource, TreeJudge},
     landing::Change,
     lift::{
@@ -2220,9 +2220,7 @@ impl RunForge for FakeRunForge {
                 clock: &FakeLiftClock(Arc::clone(&env.clock)),
                 signalled: &|| false,
             };
-            binding::recover(&run, change)
-                .await
-                .map_err(|why| Failure::new(FailureKind::Other, why))
+            Ok(binding::recover(&run, change).await)
         })
     }
 
@@ -2707,13 +2705,24 @@ impl ApprovalLift for FakeRunForge {
         }))
     }
 
+    /// As GitLab's: the rule's lookup (`rule_id`), the stop, then the write.
     fn write_approval<'a>(
         &'a self,
         change: &'a str,
-        name: &'a str,
-        value: &'a str,
+        write: ApprovalWrite<'a>,
     ) -> RunFuture<'a, ()> {
-        self.lift_answer(self.check("write_approval").and_then(|()| {
+        let ApprovalWrite {
+            name,
+            value,
+            stopped,
+        } = write;
+        let ready = self.check("rule_id").and_then(|()| {
+            if stopped() {
+                return Err(Failure::new(FailureKind::Other, lift::INTERRUPTED));
+            }
+            self.check("write_approval")
+        });
+        self.lift_answer(ready.and_then(|()| {
             let mut state = self.state();
             let merged = state
                 .changes

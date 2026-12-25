@@ -5,21 +5,36 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::{LiftState, is_project_state, lock_holder, replace};
+use super::{LiftState, is_project_state, lock_holder, lock_pid, replace};
 
-/// The pid and state file of the lock at `path`'s live holder, if any. The
-/// lock's line is [`super::lock_line`] with the state file as its detail.
+/// The pid and state file of the lock at `path`'s live holder, if any.
+///
+/// The lock's line is [`super::lock_line`] with the state file as its detail. A
+/// line cut short is judged by its pid, as [`super::ApprovalsLock::take`]
+/// does; its state file is then empty.
 ///
 /// # Errors
-/// A lock that is there but can't be read.
+/// A lock that is there but can't be read, a link to nothing included.
 pub fn live_holder(
     path: &Path,
     alive: &dyn Fn(u32) -> bool,
 ) -> Result<Option<(u32, PathBuf)>, String> {
-    let line = crate::implement_epic::read_optional_file(path)?;
-    Ok(lock_holder(&line)
-        .filter(|(pid, _)| alive(*pid))
-        .map(|(pid, state)| (pid, PathBuf::from(state))))
+    let missing = |error: &std::io::Error| error.kind() == std::io::ErrorKind::NotFound;
+    let unread = |error: std::io::Error| format!("{}: {error}", path.display());
+    // Asked of the name itself: a link to nothing is there, and unreadable.
+    let symlink = match fs::symlink_metadata(path) {
+        Err(error) if missing(&error) => return Ok(None),
+        answer => answer.map_err(unread)?.is_symlink(),
+    };
+    let line = match fs::read_to_string(path) {
+        // Released since.
+        Err(error) if missing(&error) && !symlink => return Ok(None),
+        answer => answer.map_err(unread)?,
+    };
+    let state = lock_holder(&line).map_or("", |(_, state)| state);
+    Ok(lock_pid(&line)
+        .filter(|pid| alive(*pid))
+        .map(|pid| (pid, PathBuf::from(state))))
 }
 
 /// Write a state file whole.
@@ -118,6 +133,25 @@ mod tests {
         assert_eq!(live_holder(&lock, &|_| false), Ok(None));
         drop(held);
         assert_eq!(live_holder(&lock, &|_| true), Ok(None));
+    }
+
+    #[test]
+    fn a_damaged_lock_is_held_abandoned_or_unreadable() {
+        let dir = tempfile::tempdir().expect("dir"); // lint-tempfile-dir: ok a disposable lift state directory
+        let lock = dir.path().join("h_1.lock");
+        // Cut short: its pid still says who holds it.
+        fs::write(&lock, "5").expect("write");
+        assert_eq!(live_holder(&lock, &|_| true), Ok(Some((5, PathBuf::new()))));
+        assert_eq!(live_holder(&lock, &|_| false), Ok(None));
+        // No pid: abandoned, and taken over.
+        for line in ["", "x /s/a\n"] {
+            fs::write(&lock, line).expect("write");
+            assert_eq!(live_holder(&lock, &|_| true), Ok(None), "{line:?}");
+            let taken = ApprovalsLock::take(&lock, &lock_line(6, "/s/b"), &|_| true);
+            assert!(taken.expect("take").is_some(), "{line:?}");
+        }
+        std::os::unix::fs::symlink(dir.path().join("absent"), &lock).expect("link");
+        live_holder(&lock, &|_| true).expect_err("a link to nothing");
     }
 
     #[test]

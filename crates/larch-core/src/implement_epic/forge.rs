@@ -738,6 +738,18 @@ pub struct AutoMerge {
     pub force_remove_source_branch: bool,
 }
 
+/// One write of an approval setting's field.
+#[derive(Clone, Copy)]
+pub struct ApprovalWrite<'a> {
+    /// The setting's name ([`ApprovalSetting::name`]).
+    pub name: &'a str,
+    pub value: &'a str,
+    /// Whether a stop signal has come. It is asked just before the write is
+    /// sent, after any read the write needs: once it says so, nothing is sent
+    /// and the write fails.
+    pub stopped: &'a (dyn Fn() -> bool + Sync),
+}
+
 /// The GitLab-only primitives behind an approval lift (#9198).
 ///
 /// A refused call's [`FailureKind`] is [`FailureKind::Denied`] for a 401 or 403 and
@@ -750,12 +762,8 @@ pub trait ApprovalLift: Send + Sync {
     /// rules, each read whole.
     fn approval_settings<'a>(&'a self, change: &'a str) -> RunFuture<'a, Vec<ApprovalSetting>>;
     /// Write one setting's field, sending that one field.
-    fn write_approval<'a>(
-        &'a self,
-        change: &'a str,
-        name: &'a str,
-        value: &'a str,
-    ) -> RunFuture<'a, ()>;
+    fn write_approval<'a>(&'a self, change: &'a str, write: ApprovalWrite<'a>)
+    -> RunFuture<'a, ()>;
     /// The project's open MRs set to auto-merge, the change itself left out.
     fn auto_merging<'a>(&'a self, change: &'a str) -> RunFuture<'a, Vec<AutoMerge>>;
     /// One MR of the change's project, by iid.
@@ -854,6 +862,9 @@ pub enum Recovery {
     Clear(Vec<String>),
     /// The restore of the lift of `change` didn't finish.
     Left { change: String, report: LiftReport },
+    /// The project isn't known to be clean: why, and the report lines of the
+    /// restores that finished before that.
+    Unknown { lines: Vec<String>, why: String },
 }
 
 /// What a lift did (#9198, #9199).

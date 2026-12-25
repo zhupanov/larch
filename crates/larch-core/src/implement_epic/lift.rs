@@ -175,6 +175,11 @@ pub fn lock_holder(line: &str) -> Option<(u32, &str)> {
     Some((pid.parse().ok()?, detail))
 }
 
+/// The pid a lock's line starts with, a line cut short after it included.
+fn lock_pid(line: &str) -> Option<u32> {
+    line.split_whitespace().next()?.parse().ok()
+}
+
 fn temporary(path: &Path) -> PathBuf {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let mut name = path.as_os_str().to_owned();
@@ -291,11 +296,7 @@ fn take_at(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return create(path, line),
         Err(error) => return Err(format!("{}: {error}", path.display())),
     };
-    let pid = holder
-        .split_whitespace()
-        .next()
-        .and_then(|pid| pid.parse::<u32>().ok());
-    if pid.is_some_and(alive) {
+    if lock_pid(&holder).is_some_and(alive) {
         return Ok(false);
     }
     let take = with_suffix(path, ".take");
@@ -519,7 +520,7 @@ fn cap(settings: &LiftSettings) -> String {
 }
 
 /// Why a lift stopped when a stop signal came.
-const INTERRUPTED: &str = "interrupted by a signal";
+pub const INTERRUPTED: &str = "interrupted by a signal";
 
 /// Why a lift stopped when the head no longer holds the target's tip: the
 /// landing brings the base in and starts over.

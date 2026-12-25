@@ -7,9 +7,13 @@
 use super::{GitLabRunForge, branch_names, failure, issue_parts, other};
 use larch_core::implement_epic::{
     forge::{
-        ApprovalLift, ApprovalSetting, AutoMerge, ChangeState, Failure, FailureKind, RunFuture,
+        ApprovalLift, ApprovalSetting, ApprovalWrite, AutoMerge, ChangeState, Failure, FailureKind,
+        RunFuture,
     },
-    lift::binding::{LiftClock, Pause},
+    lift::{
+        INTERRUPTED,
+        binding::{LiftClock, Pause},
+    },
     parse_utc,
 };
 use reqwest::Method;
@@ -253,11 +257,16 @@ impl GitLabRunForge<'_> {
             .ok_or_else(|| Failure::new(FailureKind::NotFound, format!("rule {name}")))
     }
 
+    /// Write one setting's field, unless its `stopped` says so once the write is
+    /// ready to be sent.
     async fn lift_write_setting(
         &self,
         change: &str,
-        name: &str,
-        value: &str,
+        ApprovalWrite {
+            name,
+            value,
+            stopped,
+        }: ApprovalWrite<'_>,
     ) -> Result<(), Failure> {
         let (path, iid) = issue_parts(change)?;
         let (path, iid) = (path.as_str().to_owned(), iid.to_string());
@@ -266,38 +275,39 @@ impl GitLabRunForge<'_> {
                 .parse::<u64>()
                 .map_err(|_| other(format!("{value} is no approval count")))
         };
-        if let Some(rule) = name.strip_prefix("MR rule ") {
+        let id;
+        let (method, at, body) = if let Some(rule) = name.strip_prefix("MR rule ") {
             let rules = ["projects", &path, "merge_requests", &iid, "approval_rules"];
-            let id = self.rule_id(&rules, rule).await?;
+            id = self.rule_id(&rules, rule).await?;
             let at = [&rules[..], &[id.as_str()]].concat();
-            self.lift_write(Method::PUT, &at, json!({ "approvals_required": count()? }))
-                .await
+            (Method::PUT, at, json!({ "approvals_required": count()? }))
         } else if let Some(rule) = name.strip_prefix("rule ") {
             let rules = ["projects", &path, "approval_rules"];
-            let id = self.rule_id(&rules, rule).await?;
+            id = self.rule_id(&rules, rule).await?;
             let at = [&rules[..], &[id.as_str()]].concat();
-            self.lift_write(Method::PUT, &at, json!({ "approvals_required": count()? }))
-                .await
+            (Method::PUT, at, json!({ "approvals_required": count()? }))
         } else if let Some(branch) = name.strip_prefix("code owners on ") {
-            let at = ["projects", &path, "protected_branches", branch];
+            let at = vec!["projects", &path, "protected_branches", branch];
             let on = value == "true";
-            self.lift_write(
+            (
                 Method::PATCH,
-                &at,
+                at,
                 json!({ "code_owner_approval_required": on }),
             )
-            .await
         } else if name == "approvals before merge" {
-            let at = ["projects", &path, "approvals"];
-            self.lift_write(
+            let at = vec!["projects", &path, "approvals"];
+            (
                 Method::POST,
-                &at,
+                at,
                 json!({ "approvals_before_merge": count()? }),
             )
-            .await
         } else {
-            Err(other(format!("{name} is no GitLab approval setting")))
+            return Err(other(format!("{name} is no GitLab approval setting")));
+        };
+        if stopped() {
+            return Err(other(INTERRUPTED));
         }
+        self.lift_write(method, &at, body).await
     }
 
     async fn lift_auto_merging(&self, change: &str) -> Result<Vec<AutoMerge>, Failure> {
@@ -400,10 +410,9 @@ impl ApprovalLift for GitLabRunForge<'_> {
     fn write_approval<'a>(
         &'a self,
         change: &'a str,
-        name: &'a str,
-        value: &'a str,
+        write: ApprovalWrite<'a>,
     ) -> RunFuture<'a, ()> {
-        Box::pin(self.lift_write_setting(change, name, value))
+        Box::pin(self.lift_write_setting(change, write))
     }
 
     fn auto_merging<'a>(&'a self, change: &'a str) -> RunFuture<'a, Vec<AutoMerge>> {
@@ -642,7 +651,13 @@ mod tests {
                 ("code owners on main", "false"),
                 ("approvals before merge", "0"),
             ] {
-                forge.write_approval(CHANGE, name, value).await.expect(name);
+                let write = ApprovalWrite {
+                    name,
+                    value,
+                    stopped: &|| false,
+                };
+                let written = forge.write_approval(CHANGE, write).await;
+                written.expect(name);
             }
         })
         .await;
@@ -667,6 +682,41 @@ mod tests {
                 ("POST", "/approvals", json!({"approvals_before_merge": 0})),
             ],
         );
+    }
+
+    #[tokio::test]
+    async fn a_stop_during_the_rule_s_lookup_sends_no_write() {
+        let requests = on_lift_stub(async |forge| {
+            for name in ["rule r", "MR rule m", "code owners on main"] {
+                // Asked only once the lookup has answered.
+                let asked = std::sync::atomic::AtomicU32::new(0);
+                let stopped = || {
+                    asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    true
+                };
+                let write = ApprovalWrite {
+                    name,
+                    value: "0",
+                    stopped: &stopped,
+                };
+                let refused = forge.write_approval(CHANGE, write).await;
+                assert_eq!(refused, Err(other(INTERRUPTED)), "{name}");
+                assert_eq!(asked.into_inner(), 1, "{name}");
+            }
+        })
+        .await;
+        let lookups: Vec<&str> = requests
+            .iter()
+            .map(|request| request.path.split('?').next().unwrap_or_default())
+            .collect();
+        assert_eq!(
+            lookups,
+            [
+                "/api/v4/projects/g%2Fp/approval_rules",
+                "/api/v4/projects/g%2Fp/merge_requests/12/approval_rules",
+            ]
+        );
+        assert_writes(&requests, Vec::new());
     }
 
     #[tokio::test]
