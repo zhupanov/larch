@@ -24,7 +24,9 @@ use super::{
     binding::with_forge,
     bindings,
     clone::{Git, failed, git_ref},
-    file_names, locks, looping, named_step, read_file, real_dir,
+    file_names, locks, looping, named_step,
+    publishing::{Destination, establish},
+    read_file, real_dir,
     reviewers::read_pins,
     round_files::{
         self, RoundLock, adopt_text, counting, post_and_adopt, post_once, post_text,
@@ -423,8 +425,14 @@ pub async fn review_cli(
     }
     let mut request = check_args(args, forge, setup.pins)?;
     named_step(&run.table()?, &request.step)?;
+    let dir = run.step_dir(&request.step)?;
+    owner_voted(&dir, &request)?;
+    let of = (request.step.as_str(), request.round);
+    round_inputs::held(forge, run, of, &request.prs, request.post.is_some()).await?;
+    let first = request.first();
     let target = Target {
-        dir: run.step_dir(&request.step)?,
+        to: Some(establish(forge, run, &request.step, first, Some(request.round)).await?),
+        dir,
         file: panel_answer::file_name(
             request.role,
             &request.round_text,
@@ -432,9 +440,6 @@ pub async fn review_cli(
         ),
         seconds,
     };
-    owner_voted(&target.dir, &request)?;
-    let of = (request.step.as_str(), request.round);
-    round_inputs::held(forge, run, of, &request.prs, request.post.is_some()).await?;
     let apart = Apart::new(run, &request, setup.limits)?;
     let mut lines = Vec::new();
     // Held until the call ends, so no other call's answer, usage or total
@@ -536,8 +541,9 @@ async fn keep_there(
                     lines.extend(record_kept(target, request));
                     // That, and what an earlier call could not post of the
                     // round.
-                    let at = (request.step.as_str(), target.dir.as_path());
-                    lines.extend(round_inputs::post_missing(forge, at, request.round).await);
+                    if let Some(to) = &target.to {
+                        lines.extend(round_inputs::post_missing(forge, to, request.round).await);
+                    }
                     Err(Unheld::Kept(target.file.clone()))
                 }
                 // Set aside: the call answers in the PR's session.
@@ -932,6 +938,8 @@ pub fn vendor_handle(cli: Cli, file: &str, id: &str) -> Result<VendorSessionHand
 
 /// The reviewer's file of the call in the step directory.
 struct Target {
+    /// Where the call's files go; `None` for a work outside steps.
+    to: Option<Destination>,
     dir: PathBuf,
     file: String,
     /// The round lock's wait.
@@ -1071,7 +1079,7 @@ impl Target {
         session: &Session,
         lines: &mut Vec<String>,
     ) -> Posted {
-        let Some(pr) = &request.post else {
+        let (Some(pr), Some(to)) = (&request.post, &self.to) else {
             return Posted::Done;
         };
         let pr_session = if self.dir.join(&session.file).is_file() {
@@ -1101,15 +1109,7 @@ impl Target {
                 return Posted::Done;
             }
             Ok(Some(_)) => {
-                let posted = post_and_adopt(
-                    forge,
-                    &request.step,
-                    &self.dir,
-                    pr,
-                    &self.file,
-                    self.seconds,
-                )
-                .await;
+                let posted = post_and_adopt(forge, to, &self.file, self.seconds).await;
                 self.extend_adopted(lines, posted);
                 return Posted::Done;
             }
@@ -1122,16 +1122,7 @@ impl Target {
             Ok(local) => local,
             Err(posted) => return posted,
         };
-        let posted = post_text_and_adopt(
-            forge,
-            &request.step,
-            &self.dir,
-            pr,
-            &self.file,
-            &local,
-            self.seconds,
-        )
-        .await;
+        let posted = post_text_and_adopt(forge, to, &self.file, &local, self.seconds).await;
         self.extend_adopted(lines, posted);
         Posted::Done
     }
@@ -1148,6 +1139,9 @@ impl Target {
         file: &str,
         lines: &mut Vec<String>,
     ) -> Result<String, Unconfirmed> {
+        let Some(to) = &self.to else {
+            return Err(Unconfirmed::Not(SESSION_UNPOSTED));
+        };
         let local = match read_file(&self.dir.join(file)) {
             Ok(local) => local,
             Err(why) => {
@@ -1155,7 +1149,7 @@ impl Target {
                 return Err(Unconfirmed::Not(SESSION_UNPOSTED));
             }
         };
-        let (posted, chosen) = post_text(forge, &request.step, pr, file, &local).await;
+        let (posted, chosen) = post_text(forge, to, file, &local).await;
         let went = posted.starts_with("posted ");
         lines.push(posted);
         if let Ok(Some(text)) = &chosen {
@@ -1432,8 +1426,8 @@ async fn answer<F: Future<Output = ()>>(
     // A stop that arrived since the CLI ended is taken here, after the row;
     // one that arrives during a post is taken once the post is done.
     let mut stopped = matches!(end, End::Stopped) || stop.arrived().await;
-    if let (Some(file), Some(pr)) = (&ended.total, &request.post) {
-        lines.push(post_codex_total(forge, &request.step, &target.dir, pr, file).await);
+    if let (Some(file), Some(_), Some(to)) = (&ended.total, &request.post, &target.to) {
+        lines.push(post_codex_total(forge, to, file).await);
         stopped = stopped || stop.arrived().await;
     }
     if let Some(inputs) = &staged.inputs
@@ -1448,10 +1442,9 @@ async fn answer<F: Future<Output = ()>>(
         );
         if let Err(why) = round_files::write_durable(&target.dir, &file, text.as_bytes(), None) {
             lines.push(format!("unrecorded {file} {why}"));
-        } else if !stopped {
+        } else if let (false, Some(to)) = (stopped, &target.to) {
             let addition = (file.as_str(), text.as_str());
-            let unposted =
-                round_inputs::post_addition(forge, &request.step, request.first(), addition);
+            let unposted = round_inputs::post_addition(forge, to, addition);
             lines.extend(unposted.await);
             stopped = stop.arrived().await;
         }
@@ -1609,15 +1602,9 @@ fn mark_lost(request: &Request, target: &Target, session: &Session) -> String {
 /// cuts the post short: a stop is taken only once it is done. `posted
 /// <file>`, `posted <file> there already`, or `unposted <file> <why>`,
 /// which the owner posts by hand with `round-post`.
-async fn post_codex_total(
-    forge: &dyn RunForge,
-    step: &str,
-    dir: &Path,
-    pr: &str,
-    file: &str,
-) -> String {
-    let posted = match read_file(&dir.join(file)) {
-        Ok(content) => post_once(forge, step, &[], (pr, file), &content, None).await,
+async fn post_codex_total(forge: &dyn RunForge, to: &Destination, file: &str) -> String {
+    let posted = match to.read(file) {
+        Ok(content) => post_once(forge, to, &[], file, &content, None).await,
         Err(why) => Err(why),
     };
     match posted {

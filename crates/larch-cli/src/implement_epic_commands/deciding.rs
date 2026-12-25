@@ -10,6 +10,7 @@ use super::{
     binding::{is_gitlab, with_forge},
     bindings,
     checkpoint::migrated,
+    publishing::establish,
     read_file,
     round_files::{RoundLock, comments_of, evidence_files, post_once, run_account},
     steps::step_of,
@@ -146,6 +147,10 @@ pub fn decide(args: &DecideArgs) -> Verb {
     let why = args.why.trim();
     let migrated = migrated(&run, &step);
     let last_fix = |files: &Files| caps::last_fix(files, args.round, args.finding, migrated);
+    // Before the decision is written and logged.
+    with_forge(&run.epic(), async |forge, _| {
+        establish(forge, &run, &step, &pr, Some(args.round)).await
+    })?;
     let fix = proof(&run.epic(), row, &dir, args, &pr, migrated)?;
     let mut lines = Vec::new();
     let after;
@@ -196,9 +201,9 @@ pub fn decide(args: &DecideArgs) -> Verb {
     );
     let posted = with_forge(&run.epic(), async |forge, _| {
         let mut posted = Vec::new();
-        let place = (pr.as_str(), name.as_str());
+        let to = establish(forge, &run, &step, &pr, Some(args.round)).await?;
         let prs = std::slice::from_ref(&pr);
-        let there = post_once(forge, &step, prs, place, &content, None).await?;
+        let there = post_once(forge, &to, prs, &name, &content, None).await?;
         posted.push(format!(
             "{} {pr} {name}",
             if there { "there" } else { "posted" }

@@ -10,14 +10,14 @@
 use super::{
     Outcome, RoundAdoptArgs, RoundArgs, RoundFetchArgs, RoundPostArgs, Run, Verb, all_file_names,
     binding::{is_gitlab, with_forge},
-    bindings, checkpoint, file_names, locks, read_file,
-    steps::settle_files,
-    write_atomic,
+    bindings, checkpoint, file_names, locks,
+    publishing::{Destination, establish, hold_prs},
+    read_file, write_atomic,
 };
 use larch_adapters::atomic_write_in_with;
 use larch_core::implement_epic::{
-    caps::REVIEW_CAP, checks::Files, forge::RunForge, inputs, read_evidence, read_optional,
-    reviewed, rounds, settings::round_lock_seconds_setting, settle, table::reference_parts,
+    caps::REVIEW_CAP, checks::Files, forge::RunForge, inputs, publishing::Kind, read_evidence,
+    read_optional, reviewed, rounds, settings::round_lock_seconds_setting, table::reference_parts,
     utc_now,
 };
 use larch_core::redact_issue_text_outbound;
@@ -87,7 +87,7 @@ impl Context {
 }
 
 /// Refuse a PR that is no reference in the epic's forge's form.
-fn check_pr(run: &Run, pr: &str) -> Result<(), String> {
+pub(super) fn check_pr(run: &Run, pr: &str) -> Result<(), String> {
     let separator = if is_gitlab(&run.epic()) { '!' } else { '#' };
     if reference_parts(pr, separator).is_none() {
         return Err(format!("`{pr}` is no PR reference"));
@@ -340,7 +340,8 @@ pub(super) fn carries_counted(dir: &Path) -> bool {
 /// one that differed is kept beside it as `.unverified-<name>`. The files are
 /// written under the round lock, taken once the forge is read, so no
 /// continuation lists copies meanwhile.
-async fn fetch(forge: &dyn RunForge, context: &Context) -> Result<Vec<String>, String> {
+async fn fetch(forge: &dyn RunForge, run: &Run, context: &Context) -> Result<Vec<String>, String> {
+    hold_prs(forge, run, &context.step, &context.prs).await?;
     let selection = if context.prs.is_empty() {
         None
     } else {
@@ -405,7 +406,7 @@ pub(super) async fn fetch_step(
     prs: &[String],
 ) -> Result<Vec<String>, String> {
     let context = Context::new(run, step, prs)?;
-    fetch(forge, &context).await
+    fetch(forge, run, &context).await
 }
 
 /// Reserve the next round by creating `round-<n>` exclusively, under the
@@ -606,7 +607,7 @@ pub fn round(args: &RoundArgs) -> Verb {
     let seconds = lock_seconds()?;
     let context = Context::new(&opened, step, &args.prs)?;
     let mut lines = with_forge(&opened.epic(), async |forge, _| {
-        fetch(forge, &context).await
+        fetch(forge, &opened, &context).await
     })?;
     let number = reserve_locked(&context, seconds)?;
     lines.push(format!("round {number}"));
@@ -638,30 +639,12 @@ pub fn round_post(args: &RoundPostArgs) -> Verb {
         .ok_or_else(|| "round-post needs --pr under protocol 2".to_owned())?;
     check_pr(&run, pr)?;
     let context = Context::new(&run, &args.step, &[pr.to_owned()])?;
-    if !rounds::is_round_file_name(&args.file) {
-        return Err(format!("`{}` is not a round file name", args.file));
-    }
-    let text = if let Some(round) = rounds::triage_round(&args.file) {
-        // The text checked is the one posted, and a file `settle` does not
-        // read is no triage here either.
-        let mut files = settle_files(&context.dir)?;
-        settle::check_triage(round, &files, context.migrated)
-            .map_err(|faults| format!("{} was not posted: {}", args.file, faults.join("; ")))?;
-        files
-            .remove(&args.file)
-            .ok_or_else(|| format!("{} was not posted: no {}", args.file, args.file))?
-    } else if args.file.starts_with("triage-") {
-        return Err(format!(
-            "{} was not posted: a triage is named `triage-<n>.md`, <n> a round's number with no leading zero",
-            args.file
-        ));
-    } else {
-        read_file(&context.dir.join(&args.file))?
-    };
     with_forge(&run.epic(), async |forge, _| {
         let what = args.what.as_deref();
-        let place = (pr, args.file.as_str());
-        let there = post_once(forge, &args.step, &context.prs, place, &text, what).await?;
+        let round = Kind::of(&args.file).and_then(Kind::round);
+        let to = establish(forge, &run, &args.step, pr, round).await?;
+        let text = to.read(&args.file)?;
+        let there = post_once(forge, &to, &context.prs, &args.file, &text, what).await?;
         let word = if there { "there" } else { "posted" };
         Ok(Outcome::ok(vec![format!("{word} {pr} {}", args.file)]))
     })
@@ -677,12 +660,14 @@ pub fn round_post(args: &RoundPostArgs) -> Verb {
 /// A triage that would not count, a forge read or post that fails.
 pub(super) async fn post_once(
     forge: &dyn RunForge,
-    step: &str,
+    to: &Destination,
     prs: &[String],
-    (pr, file): (&str, &str),
+    file: &str,
     content: &str,
     what: Option<&str>,
 ) -> Result<bool, String> {
+    to.check(file, content)?;
+    let (step, pr) = (to.step.as_str(), to.pr.as_str());
     let what = what.map_or_else(|| rounds::describe(file), str::to_owned);
     let body = rounds::compose_protocol_two_comment(step, file, &what, content)?;
     let kept = redact_issue_text_outbound(&body).map_err(|error| error.to_string())?;
@@ -723,7 +708,9 @@ async fn public_comments(
 pub fn round_fetch(args: &RoundFetchArgs) -> Verb {
     let run = Run::open(&args.run)?;
     let context = Context::new(&run, &args.step, &args.prs)?;
-    let lines = with_forge(&run.epic(), async |forge, _| fetch(forge, &context).await)?;
+    let lines = with_forge(&run.epic(), async |forge, _| {
+        fetch(forge, &run, &context).await
+    })?;
     Ok(Outcome::ok(lines))
 }
 
@@ -732,7 +719,9 @@ pub fn round_fetch(args: &RoundFetchArgs) -> Verb {
 pub fn round_review(args: &RoundFetchArgs) -> Verb {
     let seconds = lock_seconds()?;
     let (run, context) = protocol_two(&args.run, &args.step, &args.prs, "round-review")?;
-    let mut lines = with_forge(&run.epic(), async |forge, _| fetch(forge, &context).await)?;
+    let mut lines = with_forge(&run.epic(), async |forge, _| {
+        fetch(forge, &run, &context).await
+    })?;
     let lock = RoundLock::take(
         &context.dir,
         &format!("round-review of {}", args.step),
@@ -757,7 +746,9 @@ pub fn round_review(args: &RoundFetchArgs) -> Verb {
 /// `round-count`: fetch, then count the review rounds that ran.
 pub fn round_count(args: &RoundFetchArgs) -> Verb {
     let (run, context) = protocol_two(&args.run, &args.step, &args.prs, "round-count")?;
-    let mut lines = with_forge(&run.epic(), async |forge, _| fetch(forge, &context).await)?;
+    let mut lines = with_forge(&run.epic(), async |forge, _| {
+        fetch(forge, &run, &context).await
+    })?;
     let ran = review_rounds(&context)?;
     lines.push(format!(
         "reviews {} of {REVIEW_CAP}: {}",
@@ -797,14 +788,12 @@ pub(super) async fn counting_files(
 /// `unadopted`.
 pub(super) async fn post_and_adopt(
     forge: &dyn RunForge,
-    step: &str,
-    dir: &Path,
-    pr: &str,
+    to: &Destination,
     file: &str,
     seconds: f64,
 ) -> Vec<String> {
-    match read_file(&dir.join(file)) {
-        Ok(local) => post_text_and_adopt(forge, step, dir, pr, file, &local, seconds).await,
+    match read_file(&to.dir.join(file)) {
+        Ok(local) => post_text_and_adopt(forge, to, file, &local, seconds).await,
         Err(why) => vec![format!("unposted {file} {why}")],
     }
 }
@@ -814,43 +803,45 @@ pub(super) async fn post_and_adopt(
 /// PR's answer is read back over it.
 pub(super) async fn post_text_and_adopt(
     forge: &dyn RunForge,
-    step: &str,
-    dir: &Path,
-    pr: &str,
+    to: &Destination,
     file: &str,
     local: &str,
     seconds: f64,
 ) -> Vec<String> {
-    let (posted, chosen) = post_text(forge, step, pr, file, local).await;
-    vec![posted, adopt_text(dir, pr, file, local, chosen, seconds)]
+    let (posted, chosen) = post_text(forge, to, file, local).await;
+    vec![
+        posted,
+        adopt_text(&to.dir, &to.pr, file, local, chosen, seconds),
+    ]
 }
 
 /// The post of [`post_text_and_adopt`]: its line, then the text of the
 /// comment of `file` that counts on `pr` after it, for [`adopt_text`].
 pub(super) async fn post_text(
     forge: &dyn RunForge,
-    step: &str,
-    pr: &str,
+    to: &Destination,
     file: &str,
     local: &str,
 ) -> (String, Result<Option<String>, String>) {
-    let there = counting(forge, step, pr, file).await.ok().flatten();
+    let (step, pr) = (to.step.as_str(), to.pr.as_str());
+    let there = to.counting(forge, file).await.ok().flatten();
     if let Some(text) = there {
         return (format!("posted {file} there already"), Ok(Some(text)));
     }
-    let posted =
-        match rounds::compose_protocol_two_comment(step, file, &rounds::describe(file), local) {
-            Ok(body) => forge
-                .post_comment(pr, &body)
-                .await
-                .map_err(|error| error.to_string()),
-            Err(why) => Err(why),
-        };
+    let posted = match to.check(file, local).and_then(|()| {
+        rounds::compose_protocol_two_comment(step, file, &rounds::describe(file), local)
+    }) {
+        Ok(body) => forge
+            .post_comment(pr, &body)
+            .await
+            .map_err(|error| error.to_string()),
+        Err(why) => Err(why),
+    };
     let line = match posted {
         Ok(_) => format!("posted {file}"),
         Err(why) => format!("unposted {file} {why}"),
     };
-    (line, counting(forge, step, pr, file).await)
+    (line, to.counting(forge, file).await)
 }
 
 /// The read-back of [`post_text_and_adopt`]: adopt `chosen`, the text
@@ -901,8 +892,11 @@ pub fn round_adopt(args: &RoundAdoptArgs) -> Verb {
             "`{file}` is no reviewer's file: findings-<n>-<reviewer>.md, vote-*.md or session-*.md"
         ));
     }
-    let local = read_file(&context.dir.join(file))?;
+    let round = Kind::of(file).and_then(Kind::round);
+    let local =
+        read_evidence(&context.dir.join(file))?.ok_or_else(|| format!("the step has no {file}"))?;
     let (skipped, chosen) = with_forge(&run.epic(), async |forge, _| {
+        establish(forge, &run, &args.step, &args.pr, round).await?;
         let account = run_account(forge).await?;
         let comments = comments_of(forge, std::slice::from_ref(&args.pr)).await?;
         let mut selection = rounds::select(&args.step, &comments, &account);

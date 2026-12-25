@@ -39,6 +39,7 @@ mod migrating;
 mod operator_answers;
 mod origins;
 mod panel_briefs;
+mod publishing;
 mod record_session;
 mod recording;
 mod recovering;

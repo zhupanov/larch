@@ -9,6 +9,7 @@ mod round_files_tests {
         Outcome, RoundAdoptArgs, RoundArgs, RoundFetchArgs, RoundPostArgs, Run, SettleArgs,
         binding::set_test_forge,
         bindings::set_test_var,
+        publishing::establish,
         round_files::{
             post_and_adopt, read_carried, round, round_adopt, round_count, round_fetch, round_post,
             round_review, trusted_files, write_carried,
@@ -350,15 +351,9 @@ mod round_files_tests {
                 fs::write(&path, &text).expect("local");
                 post(&world, &pr, file);
                 assert_eq!(lines(adopt(&world, &pr, file)), [format!("same {file}")]);
-                let dir = dir(&world);
-                let again = block_on(post_and_adopt(
-                    world.dyn_forge(),
-                    "s1",
-                    &dir,
-                    &pr,
-                    file,
-                    1.0,
-                ));
+                let to = establish(world.dyn_forge(), &world.run, "s1", &pr, None);
+                let to = block_on(to).expect("the step's first PR");
+                let again = block_on(post_and_adopt(world.dyn_forge(), &to, file, 1.0));
                 assert_eq!(
                     again,
                     [

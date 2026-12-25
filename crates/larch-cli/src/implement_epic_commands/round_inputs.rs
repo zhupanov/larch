@@ -2,7 +2,13 @@
 //! `inputs-<n>.md`, the reviewer's part and each ended call, posted on the
 //! step's first PR. The rules are [`larch_core::implement_epic::inputs`]'s.
 
-use super::{Run, cleaning::clones_dir, file_names, read_optional_file, round_files};
+use super::{
+    Run,
+    cleaning::clones_dir,
+    file_names,
+    publishing::{Destination, establish},
+    read_optional_file, round_files,
+};
 use larch_core::implement_epic::{
     checks::Files,
     forge::{ChangeRequest, ChangeState, RunForge},
@@ -140,7 +146,7 @@ async fn made_here(
 }
 
 /// The PRs the state table and the step's own records say are the step's.
-fn known(run: &Run, step: &str, files: &Files) -> Result<Vec<String>, String> {
+pub(super) fn known(run: &Run, step: &str, files: &Files) -> Result<Vec<String>, String> {
     let table = run.table()?;
     let row = table.get(step).ok_or_else(|| format!("no step `{step}`"))?;
     let recorded = inputs::records(step, files).flat_map(|record| record.references());
@@ -151,7 +157,7 @@ fn known(run: &Run, step: &str, files: &Files) -> Result<Vec<String>, String> {
 /// earlier round's record, a commit made in a clone of the step nor a branch
 /// named for the step's issue, which the PR's description then confirms. A
 /// description alone shows nothing: any PR can say it.
-async fn associated(
+pub(super) async fn associated(
     forge: &dyn RunForge,
     run: &Run,
     step: &str,
@@ -194,17 +200,16 @@ pub(super) fn recorded(files: &Files, prs: &[String]) -> bool {
 /// copy is never posted, and gives way to what counts, which is returned.
 async fn settle(
     forge: &dyn RunForge,
-    (step, dir, pr): (&str, &Path, &str),
+    to: &Destination,
     files: &Files,
     (file, text): (&str, &str),
 ) -> Result<String, String> {
     let local = files.get(file).map(String::as_str);
-    let (posted, counts) =
-        round_files::post_text(forge, step, pr, file, local.unwrap_or(text)).await;
-    let counts =
-        counts?.ok_or_else(|| format!("{posted}: {file} is not on {pr}, so no call starts"))?;
+    let (posted, counts) = round_files::post_text(forge, to, file, local.unwrap_or(text)).await;
+    let counts = counts?
+        .ok_or_else(|| format!("{posted}: {file} is not on {}, so no call starts", to.pr))?;
     if local != Some(counts.as_str()) {
-        round_files::write_verified(dir, file, &counts)?;
+        round_files::write_verified(&to.dir, file, &counts)?;
     }
     Ok(counts)
 }
@@ -213,14 +218,13 @@ async fn settle(
 /// PR's, as a line.
 pub(super) async fn post_addition(
     forge: &dyn RunForge,
-    step: &str,
-    pr: &str,
+    to: &Destination,
     (file, text): (&str, &str),
 ) -> Option<String> {
-    let (posted, counts) = round_files::post_text(forge, step, pr, file, text).await;
+    let (posted, counts) = round_files::post_text(forge, to, file, text).await;
     match counts {
         Ok(Some(there)) if there == text => None,
-        Ok(Some(_)) => Some(format!("unposted {file} {pr} holds another")),
+        Ok(Some(_)) => Some(format!("unposted {file} {} holds another", to.pr)),
         _ if posted.starts_with("unposted ") => Some(posted),
         Err(why) => Some(format!("unposted {file} it was not read back: {why}")),
         Ok(None) => Some(format!("unposted {file} it was not read back")),
@@ -266,9 +270,10 @@ pub(super) async fn held(
 /// not the PR's. The lines of what is still not on it.
 pub(super) async fn post_missing(
     forge: &dyn RunForge,
-    (step, dir): (&str, &Path),
+    to: &Destination,
     round: u32,
 ) -> Vec<String> {
+    let (step, dir) = (to.step.as_str(), to.dir.as_path());
     let record = Inputs::file(round);
     let missing = async {
         let mut files = trusted(dir)?;
@@ -279,17 +284,13 @@ pub(super) async fn post_missing(
                 && inputs::fault(step, name, text, &all).is_none()
         });
         let Some(text) = files.remove(&record) else {
-            return Ok((String::new(), Vec::new()));
+            return Ok(Vec::new());
         };
-        let prs = Inputs::parse(&text).map(|inputs| inputs.references());
-        let pr = prs
-            .and_then(|prs| prs.into_iter().next())
-            .unwrap_or_default();
         let account = round_files::run_account(forge).await?;
-        let comments = round_files::comments_of(forge, std::slice::from_ref(&pr)).await?;
+        let comments = round_files::comments_of(forge, std::slice::from_ref(&to.pr)).await?;
         let there = rounds::select(step, &comments, &account).files;
         if there.get(&record).is_some_and(|posted| *posted != text) {
-            return Ok((pr, Vec::new()));
+            return Ok(Vec::new());
         }
         files.retain(|name, _| !there.contains_key(name));
         let mut missing = Vec::new();
@@ -297,15 +298,15 @@ pub(super) async fn post_missing(
             missing.push((record.clone(), text));
         }
         missing.extend(files);
-        Ok::<_, String>((pr, missing))
+        Ok::<_, String>(missing)
     };
-    let (pr, missing) = match missing.await {
+    let missing = match missing.await {
         Ok(missing) => missing,
         Err(why) => return vec![format!("unposted {record} {why}")],
     };
     let mut lines = Vec::new();
     for (file, text) in &missing {
-        lines.extend(post_addition(forge, step, &pr, (file, text)).await);
+        lines.extend(post_addition(forge, to, (file, text)).await);
     }
     lines
 }
@@ -376,22 +377,22 @@ pub(super) async fn bind(
             ));
         }
     }
-    let at = (own.step.as_str(), dir.as_path(), call.pr);
-    let text = settle(forge, at, &files, (&name, &own.text())).await?;
+    let to = establish(forge, run, &own.step, call.pr, Some(own.round)).await?;
+    let text = settle(forge, &to, &files, (&name, &own.text())).await?;
     let bound = Inputs::parse(&text)
         .filter(|bound| (&bound.step, bound.round) == (&own.step, own.round))
         .ok_or_else(|| format!("{name} is no record of round {}", own.round))?;
     if let Some(why) = bound.differs(own) {
         return Err(format!("round {} was asked of {why}", own.round));
     }
-    let unposted = post_missing(forge, (&own.step, &dir), own.round).await;
+    let unposted = post_missing(forge, &to, own.round).await;
     if !unposted.is_empty() {
         return Err(unposted.join("; "));
     }
     if let Some((reviewer, findings)) = &call.part {
         bound.planned(reviewer, findings)?;
         let (file, part) = inputs::assignment(&text, own.round, reviewer, findings);
-        let counts = settle(forge, at, &files, (&file, &part)).await?;
+        let counts = settle(forge, &to, &files, (&file, &part)).await?;
         if counts != part {
             return Err(format!(
                 "{file} gives {reviewer} another part of round {}",
