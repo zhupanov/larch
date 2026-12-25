@@ -1273,6 +1273,16 @@ lift may change a setting until its restore has ended, and while an earlier
 lift is being recovered, the landing keeps its project's lock and ends only
 afterwards (#9774). It looks for a signal just before each privileged change.
 
+A landing's or a reformat's output file is evidence, not authority (#9780).
+`land-record` and `reformat-record` change a step only for the whole result of
+its current attempt, whose digest the command itself kept in the step's
+directory, and only for PRs and heads that are the attempt's and the step's; a
+completed landing or a reformat's PR must read the same on the forge, a
+reformat's from a branch of the step's own project. A file with no `attempt`
+line needs the step's own finished job that printed it, a success too. A
+refusal names the attempts and digests, and quotes a line of the file only
+once its digest or its job shows where it comes from.
+
 A protocol-2 landing first recovers its project (#9774). Holding the project's
 landing lock, and before it trusts or changes anything there, it restores each
 state file of that host and numeric project id not marked restored, and of no

@@ -3,10 +3,10 @@
 //! so does the author of a done comment to the step's project.
 #[cfg(test)]
 mod scripted_access_tests {
-    use super::super::{FakeWorkspace, World, block_on, lines, names};
+    use super::super::{FakeWorkspace, World, block_on, lines, names, rechecked};
     use crate::implement_epic_commands::{
         WaitingSettleArgs,
-        scripted::{reformat_make, reformat_recheck, run_chore},
+        scripted::{reformat_make, run_chore},
         steps::waiting_settle,
     };
     use larch_core::implement_epic::{
@@ -308,14 +308,7 @@ mod scripted_access_tests {
             let mut table = world.run.table().expect("table");
             table.get_mut("s1").expect("s1").mr = vec![pr];
             world.run.save_table(&table).expect("table");
-            let checked = block_on(reformat_recheck(
-                world.dyn_forge(),
-                &world.pace,
-                &world.run,
-                &workspace,
-                "s1",
-            ))
-            .expect("check");
+            let checked = rechecked(&world, &workspace, "s1").expect("check");
             let why = held(&world, &checked);
             assert!(why.contains(n.lib), "{why}");
         }

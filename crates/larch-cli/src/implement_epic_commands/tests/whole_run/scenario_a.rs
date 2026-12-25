@@ -9,13 +9,14 @@ use super::{
     super::names,
     harness::{Harness, input, reference},
     play::{Counts, Owner, Session},
-    served::{bare_of, default_green, git, green, serve},
+    served::{bare_of, default_green, git, green_on, serve},
 };
 use larch_core::implement_epic::{
     blocks,
     forge::{Branch, ChangeState, ChildStatus, ForgeKind},
     table::{STATE_COLUMNS, Step},
 };
+use larch_test_support::CallHook;
 use serde_json::json;
 use std::{collections::BTreeMap, fmt::Write as _, fs, path::Path};
 
@@ -32,9 +33,6 @@ pub const PLAN: [(&str, &str, &str, u32, &str, &str, &str); 9] = [
     ("c1", "chore", "app", 12, "-", "-", "-"),
     ("k1", "skill", "-", 0, "-", "-", "skill: release"),
 ];
-
-/// The head the fake forge gives a PR a command opens.
-const CREATED_HEAD: &str = "c0ffee1c0ffee1c0ffee1c0ffee1c0ffee1c0ffe";
 
 /// Session `n`'s own transcript at `tokens` of context, where `context
 /// --driver` reads it: a sub-agent of the loop driver's transcript.
@@ -393,15 +391,27 @@ impl<'a> Acts<'a> {
         self.done.push(format!("conflict {step}"));
     }
 
-    /// `reformat <step>`: `reformat-do` and its record, `reformat-check`
-    /// once the forge reports the pushed branch, its record, and the landing.
+    /// `reformat <step>`: `reformat-do`, whose PR the forge opens at the
+    /// branch as pushed, and its record, `reformat-check`, its record, and
+    /// the landing.
     fn reformat(&mut self, session: &Session, step: &str) {
         let issue = self.issues[step].clone();
         let (project, number) = issue.rsplit_once(['#', '!']).expect("issue");
         let next = self.harness.world.forge.state().next_number + 1;
         let pr = format!("{project}{}{next}", names(self.kind).change);
-        self.harness.world.forge.state().created_head = Some(CREATED_HEAD.to_owned());
-        green(self.harness, &pr, CREATED_HEAD);
+        let served = bare_of(self.harness, project);
+        let branch = format!("{number}-reformat");
+        let forge = self.harness.world.forge.clone();
+        let opened = (served.clone(), branch.clone(), pr.clone());
+        self.harness.world.forge.state().before.insert(
+            "create_change".to_owned(),
+            CallHook(Box::new(move || {
+                let (served, branch, pr) = opened;
+                let head = git(&served, &["rev-parse", &branch]);
+                green_on(&forge, &pr, &head);
+                forge.state().created_head = Some(head);
+            })),
+        );
         let record = |verb: &str| {
             let printed = session.verb(verb, &["--step", step]);
             let output = session.step_dir(step).join(format!("{verb}-1.out"));
@@ -410,17 +420,14 @@ impl<'a> Acts<'a> {
             session.verb("reformat-record", &["--step", step, "--file", &file])
         };
         assert_eq!(record("reformat-do"), [format!("next check {step}")]);
-        // The forge reads the formatter's branch as pushed: its head, and
-        // the default branch as its merge base.
-        let served = bare_of(self.harness, project);
-        let head = git(&served, &["rev-parse", &format!("{number}-reformat")]);
+        // The formatter's branch has the default branch as its merge base.
+        let head = git(&served, &["rev-parse", &branch]);
         let main = git(&served, &["rev-parse", "main"]);
         let mut state = self.harness.world.forge.state();
         let change = state.changes.get_mut(&pr).expect("reformat PR");
-        change.head.clone_from(&head);
+        assert_eq!(change.head, head);
         change.merge_base = Some(main);
         drop(state);
-        green(self.harness, &pr, &head);
         let checked = record("reformat-check");
         assert_eq!(
             checked.last(),

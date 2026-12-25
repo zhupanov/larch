@@ -124,6 +124,20 @@ pub fn ask_once(run: &Run, holds: &[String], why: &str) -> Result<String, String
 /// [`ask_once`], and what its add did.
 fn add_once(run: &Run, holds: &[String], why: &str) -> Result<AddedTwo, String> {
     let lock = StateLock::take(run, "waiting-add")?;
+    ask_once_locked(run, &lock, holds, why)
+}
+
+/// [`ask_once`] for a caller that holds the state lock, and what its add
+/// did.
+///
+/// # Errors
+/// As [`add_row`].
+pub(super) fn ask_once_locked(
+    run: &Run,
+    lock: &StateLock,
+    holds: &[String],
+    why: &str,
+) -> Result<AddedTwo, String> {
     let asked = one_line(why);
     let dir = loop_dir(run);
     let mut listed = None;
@@ -144,7 +158,7 @@ fn add_once(run: &Run, holds: &[String], why: &str) -> Result<AddedTwo, String> 
     let (reference, holds) = listed.as_ref().map_or(("", holds), |row| {
         (row.reference.as_str(), row.holds.as_slice())
     });
-    add_row_locked(run, &lock, WaitingKind::Question, reference, holds, why)
+    add_row_locked(run, lock, WaitingKind::Question, reference, holds, why)
 }
 
 /// Record what each unfinished person step whose note says nothing of its

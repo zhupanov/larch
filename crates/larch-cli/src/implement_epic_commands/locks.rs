@@ -265,12 +265,25 @@ pub fn write_line(verb: &str, epic: &str, key: &str) -> String {
     started(pid, &format!("{pid} {verb} of {epic} {key}"))
 }
 
-/// Hold the write lock at `path`, polling every second for up to 300
-/// seconds of `pace`.
+/// Hold the write lock at `path` as [`wait_for`] does.
 ///
 /// # Errors
 /// Names the holder's line when the wait runs out.
 pub async fn hold(pace: &Pace, path: &Path, line: &str) -> Result<(), String> {
+    if wait_for(pace, path, line).await? {
+        return Ok(());
+    }
+    let holder = fs::read_to_string(path).unwrap_or_default();
+    Err(format!(
+        "the epic's lock {} is held by {}: the epic is left as it is",
+        path.display(),
+        holder::shown(&holder)
+    ))
+}
+
+/// Take the lock at `path`, polling every second for up to 300 seconds of
+/// `pace`. Returns false when a live holder still has it then.
+pub(super) async fn wait_for(pace: &Pace, path: &Path, line: &str) -> Result<bool, String> {
     let dir = path
         .parent()
         .ok_or_else(|| format!("{} has no directory", path.display()))?;
@@ -278,16 +291,11 @@ pub async fn hold(pace: &Pace, path: &Path, line: &str) -> Result<(), String> {
     let start = pace.now();
     loop {
         if try_lock(path, line)? {
-            return Ok(());
+            return Ok(true);
         }
         let waited = u64::try_from(pace.now() - start).unwrap_or(0);
         if waited >= limits::EPIC_LOCK_WAIT_SECONDS {
-            let holder = fs::read_to_string(path).unwrap_or_default();
-            return Err(format!(
-                "the epic's lock {} is held by {}: the epic is left as it is",
-                path.display(),
-                holder::shown(&holder)
-            ));
+            return Ok(false);
         }
         pace.sleep(limits::EPIC_LOCK_POLL_SECONDS).await;
     }
