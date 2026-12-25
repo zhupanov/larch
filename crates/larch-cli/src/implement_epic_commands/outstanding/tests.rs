@@ -22,7 +22,7 @@ fn a_row_cut_short_anywhere_is_completed_once() {
         fs::write(&usage, format!("{before}{}", &line[..cut])).expect("usage");
         fs::write(&record, &kept).expect("record");
         for _ in 0..2 {
-            assert!(settle(dir).unsettled.is_empty());
+            assert_eq!(settle(dir).unsettled, [] as [String; 0]);
             assert_eq!(fs::read_to_string(&usage).expect("usage"), whole, "{cut}");
         }
         assert!(!record.exists());
@@ -31,7 +31,7 @@ fn a_row_cut_short_anywhere_is_completed_once() {
     let other = format!("{before}{}\n", row("late", "8"));
     fs::write(&usage, &other).expect("usage");
     fs::write(&record, &kept).expect("record");
-    assert!(settle(dir).unsettled.is_empty());
+    assert_eq!(settle(dir).unsettled, [] as [String; 0]);
     assert_eq!(
         fs::read_to_string(&usage).expect("usage"),
         format!("{other}{line}")

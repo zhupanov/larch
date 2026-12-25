@@ -4998,7 +4998,10 @@ fi
             assert_eq!(last(&outcome), "wrote findings-1-codex.md");
             for _ in 0..2 {
                 let costs = priced(&setup);
-                assert!(costs.rows.is_empty());
+                assert_eq!(
+                    costs.rows,
+                    [] as [larch_core::implement_epic::cost::AgentRow; 0]
+                );
                 assert!(
                     costs.gaps[0]
                         .starts_with("the usage of the call cli:s1:review:1:codex:1:ok is not"),
@@ -5014,7 +5017,7 @@ fi
                 assert!(costs.rows[0].cost.is_known());
                 assert_eq!(tokens(&setup.rows()[0]), ["6", "4", "0", "3", "0"]);
             }
-            assert!(records(&setup).is_empty());
+            assert_eq!(records(&setup), [] as [PathBuf; 0]);
         }
     }
 
@@ -5050,7 +5053,7 @@ fi
             seen.lock().expect("seen").first(),
             Some(&vec![key.to_owned()])
         );
-        assert!(records(&setup).is_empty());
+        assert_eq!(records(&setup), [] as [PathBuf; 0]);
 
         // The very record the call held, its process gone.
         fs::copy(&kept, &path).expect("a record left");
@@ -5070,7 +5073,7 @@ fi
             assert_eq!(costs.rows[1].cost, Amount::Unknown);
         }
         assert_eq!(setup.statuses(), ["ok", "lost"]);
-        assert!(records(&setup).is_empty());
+        assert_eq!(records(&setup), [] as [PathBuf; 0]);
 
         // A start that can't be recorded starts no CLI.
         fs::remove_file(&kept).expect("removed");
