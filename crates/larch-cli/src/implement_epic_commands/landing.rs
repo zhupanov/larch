@@ -429,6 +429,7 @@ thread_local! {
     static TEST_STOP: std::cell::RefCell<Option<std::sync::Arc<std::sync::Mutex<Option<&'static str>>>>> =
         const { std::cell::RefCell::new(None) };
     static TEST_POLL_MILLIS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static TEST_ENDLESS_QUEUE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Land this thread's steps as process `pid`, so one test runs several
@@ -448,6 +449,22 @@ pub fn set_test_stop(stop: Option<std::sync::Arc<std::sync::Mutex<Option<&'stati
 #[cfg(test)]
 pub fn set_test_poll_millis(millis: u64) {
     TEST_POLL_MILLIS.with(|slot| slot.set(millis));
+}
+
+/// Let this thread's landings wait for a lock without a limit: a fake clock
+/// runs past it before another thread of the test has let the lock go.
+#[cfg(test)]
+pub fn set_test_endless_queue(endless: bool) {
+    TEST_ENDLESS_QUEUE.with(|slot| slot.set(endless));
+}
+
+/// How long a landing waits for its project's lock.
+fn queue_seconds() -> u64 {
+    #[cfg(test)]
+    if TEST_ENDLESS_QUEUE.with(std::cell::Cell::get) {
+        return u64::MAX;
+    }
+    limits::LANDING_QUEUE_SECONDS
 }
 
 /// The landing's process: its pid names its locks and its ticket.
@@ -850,7 +867,7 @@ async fn wait_in_turn(
             note(wait)?;
         }
         let waited = u64::try_from(pace.now() - asked).unwrap_or(0);
-        if waited >= limits::LANDING_QUEUE_SECONDS {
+        if waited >= queue_seconds() {
             return Ok(Waited::TimedOut);
         }
         if let Some(signal) = stops.pause(pace).await {

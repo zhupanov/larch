@@ -12,7 +12,7 @@ mod landing_v2_tests {
         Run,
         binding::Pace,
         bindings::set_test_env,
-        landing::{land, record_landing, set_test_pid},
+        landing::{land, record_landing, set_test_endless_queue, set_test_pid},
         locks::{lock_dir, set_test_locks},
         scripted::{LocalFuture, MergedTarget, Workspace},
     };
@@ -816,6 +816,7 @@ mod landing_v2_tests {
                     set_test_locks(Some(locks));
                     set_test_env(Some([("HOME".to_owned(), home)].into()));
                     set_test_pid(None);
+                    set_test_endless_queue(true);
                     block_on(land(
                         forge.as_ref(),
                         &Pace::fake(1_000_000),

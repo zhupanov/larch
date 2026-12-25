@@ -8,7 +8,10 @@ pub(in crate::implement_epic_commands::tests) mod landing_queue_tests {
         Run,
         binding::Pace,
         bindings::set_test_env,
-        landing::{land, record_landing, set_test_pid, set_test_poll_millis, set_test_stop},
+        landing::{
+            land, record_landing, set_test_endless_queue, set_test_pid, set_test_poll_millis,
+            set_test_stop,
+        },
         locks::{Taken, held, lock_dir, set_test_locks, started, take, take_over},
     };
     use larch_core::implement_epic::{
@@ -154,6 +157,7 @@ pub(in crate::implement_epic_commands::tests) mod landing_queue_tests {
             set_test_pid(Some(who.pid));
             set_test_poll_millis(who.poll_millis);
             set_test_stop(who.stop);
+            set_test_endless_queue(who.clock.is_none());
             let pace = who.clock.unwrap_or_else(|| Arc::new(Pace::fake(who.start)));
             block_on(land(
                 forge.as_ref(),

@@ -250,7 +250,7 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
             use crate::implement_epic_commands::{
                 Run,
                 bindings::set_test_env,
-                landing::{set_test_pid, set_test_poll_millis},
+                landing::{set_test_endless_queue, set_test_pid, set_test_poll_millis},
                 locks::lock_dir,
             };
             use larch_core::implement_epic::landing::lock_name;
@@ -273,6 +273,7 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
                 set_test_env(Some([("HOME".to_owned(), home)].into()));
                 set_test_pid(Some(std::process::id() + 1));
                 set_test_poll_millis(5);
+                set_test_endless_queue(true);
                 block_on(land(
                     forge.as_ref(),
                     &super::super::Pace::fake(1_000_000),
