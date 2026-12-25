@@ -530,6 +530,30 @@ fn refusal(step: &str, hold: &Hold) -> String {
     format!("step {step} is held for a broken session: {}", hold.line())
 }
 
+/// Refuse to record the hand-back `bytes`, which would end the work on `step`,
+/// while a broken session left another of the step still to be recorded: the
+/// step's new state would hide that one.
+///
+/// # Errors
+/// That refusal, naming the other, or [`held`]'s.
+pub fn refuse_hiding(run: &Run, step: &str, bytes: &[u8]) -> Result<(), String> {
+    for hold in all_holds(run)? {
+        let (Kind::Handback(true), Some(old)) = (hold.kind, &hold.old) else {
+            continue;
+        };
+        let other = old.join("steps").join(step).join("handback.md");
+        if hold.steps.iter().any(|name| name == step)
+            && fs::read(&other).ok().as_deref() != Some(bytes)
+        {
+            return Err(format!(
+                "this hand-back would end {step} and hide another of it that is not recorded, {}: move the superseded one of the two aside in its own directory, then record the one that stands",
+                other.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Refuse a command that would assign, record, land, close or clean a held
 /// step.
 ///

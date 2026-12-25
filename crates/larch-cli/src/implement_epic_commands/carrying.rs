@@ -15,7 +15,7 @@ use super::{
     round_files::{
         CARRIED, RoundLock, listable, lock_seconds, mend_carried, write_carried, write_durable,
     },
-    steps::{HANDBACK_RECORDED, check_continuation_for},
+    steps::{HANDBACK_RECORDED, check_continuation_for, skill_agent},
 };
 use larch_core::implement_epic::{
     continuation::{Named, never_carried, trim_recorded},
@@ -23,6 +23,7 @@ use larch_core::implement_epic::{
         recording::{self, RecordLine, digest},
         v2::{parse_owner_v2, prepare},
     },
+    reports::HANDBACK_LEDGER,
     skill_step,
     table::{StepKind, StepState},
 };
@@ -431,6 +432,14 @@ fn ahead_line(
     outstanding(run, step, file, bytes)
 }
 
+/// Whether a step in `state` hides every hand-back of it still to be recorded.
+pub const fn is_past(state: StepState) -> bool {
+    matches!(
+        state,
+        StepState::Merged | StepState::Done | StepState::Dropped
+    )
+}
+
 /// The `ahead` or `invalid` line of the hand-back `bytes` of `file`, which no
 /// record is known of: none when the state is past the step.
 fn outstanding(
@@ -443,10 +452,7 @@ fn outstanding(
     let Some(row) = table.get(step) else {
         return Ok(None);
     };
-    if matches!(
-        row.state,
-        StepState::Merged | StepState::Done | StepState::Dropped
-    ) {
+    if is_past(row.state) {
         return Ok(None);
     }
     let checked = String::from_utf8(bytes)
@@ -497,6 +503,33 @@ fn accounted(of: &Run, step: &str, digest: &str, written: jiff::Timestamp, kept:
             .iter()
             .filter(|name| moved_aside(name))
             .any(|name| is_file_of(&dir.join(name), digest, written))
+        || kept && skill_recorded(of, step, digest, written)
+}
+
+/// Whether the run `of` recorded the skill hand-back of `digest`, last written
+/// at `written`, and then checkpointed, by what a larch before #9777 left,
+/// which wrote no `recorded.tsv` line for it: the ledger's last row is its
+/// own, and the mark of its record is later than it and earlier than the
+/// checkpoint. The mark has whole seconds, so an equal second proves nothing,
+/// nor does a mark carried from another run, whose checkpoint this isn't.
+fn skill_recorded(of: &Run, step: &str, digest: &str, written: jiff::Timestamp) -> bool {
+    let dir = of.dir.join("steps").join(step);
+    let read = |name: &str| fs::read_to_string(dir.join(name)).unwrap_or_default();
+    let in_order = read(HANDBACK_RECORDED)
+        .trim()
+        .parse::<jiff::Timestamp>()
+        .is_ok_and(|marked| {
+            written < marked
+                && stamp(&of.dir.join("epic.md"))
+                    .is_ok_and(|time| marked.as_second() < time.as_second())
+        });
+    in_order
+        && !read(CARRIED).lines().any(|name| name == HANDBACK_RECORDED)
+        && is_file_of(&dir.join("handback.md"), digest, written)
+        && skill_step::parse_for(&read("handback.md"), step, 2).is_ok_and(|handback| {
+            let row = handback.row(&skill_agent(&dir, step));
+            read(HANDBACK_LEDGER).lines().last() == Some(row[1..].join("\t").as_str())
+        })
 }
 
 /// Whether a line of `recorded` replays the hand-back of `digest`, last

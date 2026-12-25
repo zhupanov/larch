@@ -2181,6 +2181,7 @@ fn names_elsewhere(text: &str, tmpdir: &Path) -> bool {
     let named = text
         .split_inclusive('\n')
         .filter_map(|line| line.strip_suffix('\n'))
+        .map(|line| line.strip_suffix('\r').unwrap_or(line))
         .find_map(|line| line.strip_prefix("TMPDIR="))
         .map(Path::new)
         .filter(|named| named.is_absolute() && *named != tmpdir);

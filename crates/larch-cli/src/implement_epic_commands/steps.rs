@@ -6,9 +6,11 @@ use super::{
     LogArgs, MoveArgs, Outcome, PanelArgs, Run, RunArgs, SetArgs, SettleArgs, SplitArgs, StepArgs,
     StepOnlyArgs, Verb, WaitingAddArgs, WaitingSettleArgs,
     binding::{Pace, is_gitlab, with_forge},
+    carrying::is_past,
     checkpoint::{durable, not_adopted_line, session_start, unadopt},
     finding, named_step, read_file, read_optional_file,
     recording::{StateLock, keep_line},
+    recovering::refuse_hiding,
     version::Identity,
 };
 use larch_core::implement_epic::{
@@ -1591,6 +1593,12 @@ pub fn skill_record(args: &StepOnlyArgs) -> Verb {
             &utc_now(),
         )?
     };
+    let past = table
+        .get(&args.step)
+        .is_some_and(|step| is_past(step.state));
+    if protocol == 2 && past {
+        refuse_hiding(&run, &args.step, text.as_bytes())?;
+    }
     run.save_table(&table)?;
     run.save_lists(&lists)?;
     run.save_waiting(&rows)?;
@@ -1645,7 +1653,7 @@ async fn read_pr_states(forge: &dyn RunForge, prs: &[String]) -> (Vec<String>, V
 
 /// The description of the skill step's latest agent: `<step> skill`, or
 /// `<step> skill <n>` for the highest `brief-skill-<n>.md` in its directory.
-fn skill_agent(dir: &Path, step: &str) -> String {
+pub(super) fn skill_agent(dir: &Path, step: &str) -> String {
     brief::description(step, brief::Role::Skill, skill_brief_number(dir))
 }
 

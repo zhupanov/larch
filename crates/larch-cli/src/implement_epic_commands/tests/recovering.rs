@@ -10,7 +10,7 @@ mod recovering_tests {
         names,
     };
     use crate::implement_epic_commands::{
-        ImplementEpicCommand, RecordArgs, RecoverArgs, Run, StepArgs, StepOnlyArgs,
+        ImplementEpicCommand, RecordArgs, RecoverArgs, Run, StepArgs, StepOnlyArgs, Verb,
         binding::Pace,
         bindings::set_test_var,
         carrying,
@@ -24,6 +24,7 @@ mod recovering_tests {
     use larch_core::implement_epic::{
         forge::{ChangeState, ForgeKind},
         table::{StateTable, Step, StepKind, StepState, WaitingRow},
+        utc_seconds,
     };
     use std::{
         fs,
@@ -498,7 +499,9 @@ mod recovering_tests {
     fn an_unread_registry_holds_the_steps_of_the_run() {
         use std::os::unix::fs::PermissionsExt as _;
         for kind in KINDS {
-            for case in ["whole", "own", "empty", "relative", "cut", "metadata"] {
+            for case in [
+                "whole", "own", "crlf", "empty", "relative", "cut", "metadata",
+            ] {
                 let (looped, old) = first(kind);
                 agent(&looped, "s", "session 1", None, Says::Ended);
                 let registry = looped.scratch().join("registry");
@@ -511,8 +514,10 @@ mod recovering_tests {
                 } else {
                     fs::create_dir_all(&registry).expect("registry");
                     fs::write(registry.join("b.env"), "TMPDIR=/gone\n").expect("row");
+                    fs::write(registry.join("c.env"), "TMPDIR=/gone\r\n").expect("row");
                     let named = match case {
                         "own" => format!("TMPDIR={}\n", old.dir.join("steps/s1").display()),
+                        "crlf" => format!("TMPDIR={}\r\n", old.dir.join("steps/s1").display()),
                         "relative" => "TMPDIR=gone\n".to_owned(),
                         "cut" => "TMPDIR=/gon".to_owned(),
                         _ => "TMPDIR=\n".to_owned(),
@@ -855,6 +860,158 @@ mod recovering_tests {
         }
     }
 
+    /// Behavior 5: an older hand-back that would close the step is refused, by
+    /// `record` and by `skill-record`, while a newer one of it is unrecorded;
+    /// it closes the step once the newer one is moved aside.
+    #[test]
+    fn a_closing_hand_back_hides_no_other() {
+        for kind in KINDS {
+            for skill in [false, true] {
+                let ((looped, old), id) = first_with(kind);
+                let n = names(kind);
+                let (issue, pr) = (format!("{}#2", n.app), format!("{}{}12", n.app, n.change));
+                merged_change(&looped, &issue, &pr, n.epic);
+                agent(&looped, "s", "session 1", None, Says::Ended);
+                agent(&looped, "k", "s1 skill", Some("s"), Says::Ended);
+                let again = Run {
+                    dir: looped.run(1, &id),
+                };
+                let mut table = old.table().expect("table");
+                if skill {
+                    table.steps[0].kind = StepKind::Skill;
+                }
+                for run in [&old, &again] {
+                    run.save_table(&table).expect("table");
+                }
+                let first = old.dir.join("steps/s1");
+                let newer = again.dir.join("steps/s1");
+                fs::create_dir_all(&newer).expect("step");
+                if skill {
+                    skill_hand_back(&first, "yes");
+                    skill_hand_back(&newer, "no");
+                } else {
+                    already_done(&first, &pr);
+                    hand_back(&newer);
+                }
+                aged(&first.join("handback.md"), 20);
+                aged(&newer.join("handback.md"), 10);
+                break_off(&looped);
+                let run = session(&looped, kind, 2);
+                run.save_table(&table).expect("table");
+                set_test_var("CLAUDE_PLUGIN_ROOT", &looped.root().display().to_string());
+                assert!(recovered(&run, None)[0].starts_with("carried "));
+                let record = || {
+                    if skill {
+                        dispatch(ImplementEpicCommand::SkillRecord(StepOnlyArgs {
+                            run: run.dir.clone(),
+                            step: "s1".to_owned(),
+                        }))
+                    } else {
+                        record_s1(&run)
+                    }
+                };
+                let state = || run.table().expect("table").steps[0].state;
+                let refused = record().map(drop).expect_err("another is unrecorded");
+                let named = newer.join("handback.md");
+                assert!(
+                    refused.contains(&format!("not recorded, {}", named.display())),
+                    "{refused}"
+                );
+                assert_eq!(state(), StepState::Doing);
+                assert!(looped.world.forge.state().issues[&issue].open);
+                assert!(!run.dir.join("steps/s1/recorded.tsv").exists());
+                fs::rename(&named, newer.join("handback-changed-1.md")).expect("aside");
+                lines(record());
+                let end = if skill {
+                    StepState::Merged
+                } else {
+                    StepState::Done
+                };
+                assert_eq!(state(), end);
+                assert_eq!(recovered(&run, None)[0], "recovered session 1");
+            }
+        }
+    }
+
+    /// Behavior 7: a stopped skill's result an earlier larch recorded and
+    /// checkpointed, with no `recorded.tsv` line, is recorded already, so its
+    /// question isn't asked again. Evidence out of strict order proves nothing.
+    #[test]
+    fn an_older_runs_recorded_skill_result_is_not_recorded_again() {
+        for kind in KINDS {
+            for case in [
+                "kept",
+                "mark",
+                "checkpoint",
+                "earlier checkpoint",
+                "row",
+                "carried",
+            ] {
+                let (looped, old) = first(kind);
+                agent(&looped, "s", "session 1", None, Says::Ended);
+                agent(&looped, "k", "s1 skill", Some("s"), Says::Ended);
+                let mut table = old.table().expect("table");
+                table.steps[0].kind = StepKind::Skill;
+                old.save_table(&table).expect("table");
+                let dir = old.dir.join("steps/s1");
+                skill_hand_back(&dir, "yes");
+                let file = dir.join("handback.md");
+                let text = fs::read_to_string(&file).expect("hand-back");
+                fs::write(&file, text.replace("stopped: none", "stopped: tag push"))
+                    .expect("hand-back");
+                aged(&file, 60);
+                lines(steps::skill_record(&StepOnlyArgs {
+                    run: old.dir.clone(),
+                    step: "s1".to_owned(),
+                }));
+                assert_eq!(old.waiting().expect("rows").len(), 1);
+                // As a larch that wrote no line for a skill step left it.
+                fs::remove_file(dir.join("recorded.tsv")).expect("line");
+                let epic = old.dir.join("epic.md");
+                old.write("epic.md", "Plan.\n").expect("checkpoint");
+                if case == "earlier checkpoint" {
+                    aged(&epic, 45);
+                }
+                let time = |file: &Path| {
+                    stamp(
+                        fs::metadata(file)
+                            .and_then(|meta| meta.modified())
+                            .expect("time"),
+                    )
+                    .as_second()
+                };
+                let marked = match case {
+                    "mark" => time(&file),
+                    "checkpoint" => time(&epic),
+                    _ => time(&file) + 30,
+                };
+                fs::write(
+                    dir.join("handback-recorded"),
+                    format!("{}\n", utc_seconds(marked)),
+                )
+                .expect("mark");
+                if case == "row" {
+                    let ledger = dir.join("handbacks.tsv");
+                    let rows = fs::read_to_string(&ledger).expect("ledger");
+                    fs::write(&ledger, rows.replace("tag push", "x")).expect("ledger");
+                }
+                if case == "carried" {
+                    fs::write(dir.join("carried"), "handback-recorded\n").expect("carried");
+                }
+                break_off(&looped);
+                let run = session(&looped, kind, 2);
+                run.save_table(&table).expect("table");
+                if case == "kept" {
+                    assert_eq!(recovered(&run, None)[0], "recovered session 1");
+                    assert!(!run.dir.join("steps/s1/handback.md").exists());
+                    assert_eq!(run.waiting().expect("rows"), Vec::<WaitingRow>::new());
+                } else {
+                    assert_held(&run, "unrecorded handback.md: ahead s1 doing finished ");
+                }
+            }
+        }
+    }
+
     /// Behavior 5: a hand-back moved aside accounts for itself, not for a
     /// later one of the same text.
     #[test]
@@ -959,38 +1116,16 @@ mod recovering_tests {
             let (looped, _) = first(kind);
             let n = names(kind);
             let (issue, pr) = (format!("{}#2", n.app), format!("{}{}12", n.app, n.change));
-            let forge = &looped.world.forge;
-            forge.add_project(n.app);
-            forge.add_issue(&issue, "Leaf", "A leaf.\n");
-            forge.add_change(&pr, "done-branch", &"a".repeat(40));
-            let mut state = forge.state();
-            state.issues.get_mut(&issue).expect("issue").parent = Some(n.epic.to_owned());
-            let change = state.changes.get_mut(&pr).expect("change");
-            change.state = ChangeState::Merged;
-            change.merge_commit = Some("b".repeat(40));
-            drop(state);
+            merged_change(&looped, &issue, &pr, n.epic);
             agent(&looped, "s", "session 1", None, Says::Ended);
             agent(&looped, "o", "s1 own", Some("s"), Says::Ended);
             agent(&looped, "f", "s1 fix 2", Some("o"), Says::Working);
             break_off(&looped);
             let run = session(&looped, kind, 2);
             let dir = run.step_dir("s1").expect("step");
-            hand_back(&dir);
-            let text = fs::read_to_string(dir.join("handback.md")).expect("hand-back");
-            let text = text
-                .replace("verdict: more", "verdict: already-done")
-                .replace("done_by: -", &format!("done_by: {pr}"))
-                .replace("next: implement the rest", "next: -");
-            fs::write(dir.join("handback.md"), text).expect("hand-back");
+            already_done(&dir, &pr);
             set_test_var("CLAUDE_PLUGIN_ROOT", &looped.root().display().to_string());
-            let record = || {
-                dispatch(ImplementEpicCommand::Record(RecordArgs {
-                    run: run.dir.clone(),
-                    step: "s1".to_owned(),
-                    check: false,
-                    reply: None,
-                }))
-            };
+            let record = || record_s1(&run);
             let now = || {
                 let open = looped.world.forge.state().issues[&issue].open;
                 (open, run.table().expect("table").steps[0].state)
@@ -1039,6 +1174,41 @@ mod recovering_tests {
             "step: s1\nverdict: more\nmr: -\nhead: -\nmerged: -\nlanding: -\napprovals: none\ndone_by: -\nred_after: 0\nrisk: -\nreviewers: -\ncontested: 0\nsettled: -\nrounds: 0\nblocking: -\nother: -\ncapped: 0\ndecided_alone: 0\nescalate: none\nfound: none\nnext: implement the rest\nleft: none\n",
         )
         .expect("hand-back");
+    }
+
+    /// An `already-done` hand-back by `pr` in the step directory `dir`.
+    fn already_done(dir: &Path, pr: &str) {
+        hand_back(dir);
+        let file = dir.join("handback.md");
+        let text = fs::read_to_string(&file)
+            .expect("hand-back")
+            .replace("verdict: more", "verdict: already-done")
+            .replace("done_by: -", &format!("done_by: {pr}"))
+            .replace("next: implement the rest", "next: -");
+        fs::write(file, text).expect("hand-back");
+    }
+
+    /// The open leaf `issue` of `epic`, and the merged change `pr`.
+    fn merged_change(looped: &Loop, issue: &str, pr: &str, epic: &str) {
+        let forge = &looped.world.forge;
+        forge.add_project(issue.split('#').next().expect("project"));
+        forge.add_issue(issue, "Leaf", "A leaf.\n");
+        forge.add_change(pr, "done-branch", &"a".repeat(40));
+        let mut state = forge.state();
+        state.issues.get_mut(issue).expect("issue").parent = Some(epic.to_owned());
+        let change = state.changes.get_mut(pr).expect("change");
+        change.state = ChangeState::Merged;
+        change.merge_commit = Some("b".repeat(40));
+        drop(state);
+    }
+
+    fn record_s1(run: &Run) -> Verb {
+        dispatch(ImplementEpicCommand::Record(RecordArgs {
+            run: run.dir.clone(),
+            step: "s1".to_owned(),
+            check: false,
+            reply: None,
+        }))
     }
 
     /// A run that is no loop's has no earlier session to hold a step for.
