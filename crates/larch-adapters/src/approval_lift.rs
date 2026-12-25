@@ -97,7 +97,7 @@ mod tests {
     fn a_reused_pid_holds_no_lock() {
         let own = std::process::id();
         assert!(lift_holder(own), "this test is larch's");
-        let mut other = std::process::Command::new("/bin/sleep") // lint-process-command: ok a process that is no larch
+        let mut other = std::process::Command::new("/bin/sleep") // lint-subprocess-via-runner: ok a process that is no larch
             .arg("60")
             .spawn()
             .expect("sleep");
