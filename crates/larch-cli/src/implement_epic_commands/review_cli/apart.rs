@@ -200,9 +200,8 @@ pub(super) fn write_stage(
     let failed = |path: &Path, error: std::io::Error| format!("{}: {error}", path.display());
     fs::create_dir_all(parent).map_err(|error| failed(parent, error))?;
     let make = |dir: &Path| match fs::DirBuilder::new().mode(0o700).create(dir) {
-        Ok(()) => Ok(true),
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
-        Err(error) => Err(failed(dir, error)),
+        made => made.map(|()| true).map_err(|error| failed(dir, error)),
     };
     for call in 1..=u32::MAX {
         let name = invocation_name(name, call);
