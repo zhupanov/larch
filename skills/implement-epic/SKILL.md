@@ -117,7 +117,7 @@ An operator's turn and an agent's report never share a route. The host shows whi
   ```
 
 - **The cue.** After any of these recordings while a session runs, send the session agent under way (`session <n>`) the one word `inbox` by SendMessage, never the message itself. Between two sessions send nothing: the next one reads what was recorded.
-- **A limit for the tripwire** (`raise to $40`). Record it with `loop-word`. After a `tripwire` stop, once that is recorded, also run the `raise` line's command with those dollars in place of `<dollars>`. Either way the limit holds for every later session of the loop, until another limit or `done`.
+- **A limit for the tripwire** (`raise to $150`). Record it with `loop-word`. After a `tripwire` stop, once that is recorded, also run the `raise` line's command with those dollars in place of `<dollars>`. Either way the limit holds for every later session of the loop, until another limit or `done`.
 
 ### The standing grant
 

@@ -652,6 +652,10 @@ mod approvals_tests {
         let mut change = gh_change();
         change.behind = Some(true);
         assert_eq!(gh(&strict, &change), "kept behind its base");
+        // Told last: another reason the PR is kept comes first.
+        change.pr.merge = Some(MergeStatus::Conflict);
+        assert_eq!(gh(&strict, &change), "kept conflict");
+        change.pr.merge = Some(MergeStatus::Clear);
         change.behind = None;
         assert_eq!(gh(&strict, &change), "kept unreadable: compare");
         change.behind = Some(false);

@@ -406,6 +406,7 @@ mod tests {
             global_id: None,
             mergeable: Mergeability::Clean,
             stale_base: false,
+            behind: false,
             queue: false,
             merge_base: Some("b".repeat(40)),
             merge_base_head: Some("a".repeat(40)),

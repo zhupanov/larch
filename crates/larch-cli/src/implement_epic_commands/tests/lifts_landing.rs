@@ -13,20 +13,20 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
     };
     use larch_core::implement_epic::{
         approvals::{ClassicProtection, GitHubBranch, GitLabBranch, ProjectRule, RuleKind},
-        ci::Conclusion,
+        ci::{CheckState, Conclusion},
         forge::{
-            AccessTier, Account, ApprovalSetting, ForgeKind, MergeResult, Mergeability, Review,
-            ReviewKind, RunForge as _,
+            AccessTier, Account, ApprovalSetting, ForgeKind, MergeResult, Mergeability,
+            RebaseResult, Review, ReviewKind, RunForge as _, UpdateResult,
         },
         grants::{Grant, Granted, render_granted, render_grants},
         operator_answers::{Answered, render_answered},
         table::{StateTable, Step, StepKind, StepState, WaitingKind},
     };
     use larch_test_support::{
-        CallHook, FakeApprovalBranch, FakeLiftProject, FakePipeline, legacy_lift_section,
-        run_account,
+        CallHook, FakeApprovalBranch, FakeLiftProject, FakePipeline, FakeRunForge,
+        legacy_lift_section, run_account,
     };
-    use std::{fs, path::PathBuf};
+    use std::{fs, path::PathBuf, sync::Arc};
 
     const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
     const WORDS: &str = "lift anything of lib you like, zebra-quartz";
@@ -362,6 +362,49 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
             called
         }
 
+        /// The next update of the PR's branch makes `moved`, the same change
+        /// with green CI, still owing its approval.
+        fn updates_to(&self, moved: &str) {
+            let (pr, lib, forge) = (self.pr.clone(), self.lib(), self.world.forge.clone());
+            forge.script_checks(lib, moved, vec![vec![check("test", Conclusion::Success)]]);
+            let mut state = forge.state();
+            state.trees.insert(self.head.clone(), "new".into());
+            state.trees.insert(moved.to_owned(), "new".into());
+            state.contents.insert(
+                format!("{lib}:{moved}:.gitlab-ci.yml"),
+                b"test: {}".to_vec(),
+            );
+            let updated = UpdateResult::Updated(moved.to_owned());
+            state.updates.insert(pr.clone(), [updated].into());
+            let rebased = RebaseResult::Rebased(moved.to_owned());
+            state.rebases.insert(pr.clone(), [rebased].into());
+            drop(state);
+            let update = match self.kind {
+                ForgeKind::GitHub => "update_branch",
+                ForgeKind::GitLab => "rebase",
+            };
+            let (target, sha) = (forge.clone(), moved.to_owned());
+            let act = move || {
+                let new = FakePipeline {
+                    change: pr.clone(),
+                    project: lib.to_owned(),
+                    sha: Some(sha),
+                    git_ref: "refs/merge-requests/7/head".to_owned(),
+                    ..FakePipeline::default()
+                };
+                target.set_head_pipeline(&pr, "91", new);
+                target.state().changes.get_mut(&pr).expect("pr").mergeable = owed(target.kind());
+            };
+            at_call(&forge, update, 0, Box::new(act));
+        }
+
+        /// The calls that merge the PR at `head`.
+        fn merges_at(&self, head: &str) -> usize {
+            let sent = format!("merge {} {head} ", self.pr);
+            let calls = self.calls();
+            calls.iter().filter(|call| call.starts_with(&sent)).count()
+        }
+
         fn url(&self) -> String {
             block_on(self.world.forge.read_change(&self.pr))
                 .expect("pr")
@@ -445,16 +488,49 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
         }
     }
 
+    /// Run `act` just before the call of `operation` after `skip` more.
+    pub(in crate::implement_epic_commands::tests) fn at_call(
+        forge: &Arc<FakeRunForge>,
+        operation: &'static str,
+        skip: u32,
+        act: Box<dyn FnOnce() + Send>,
+    ) {
+        let hook: Box<dyn FnOnce() + Send> = if skip == 0 {
+            act
+        } else {
+            let next = forge.clone();
+            Box::new(move || at_call(&next, operation, skip - 1, act))
+        };
+        forge
+            .state()
+            .before
+            .insert(operation.to_owned(), CallHook(hook));
+    }
+
     /// `pr` owes one approval, all it still owes.
     pub(in crate::implement_epic_commands::tests) fn owe_pr(world: &World, pr: &str) {
-        let mut review = Review::new(ReviewKind::Approval, "notapproved");
-        if world.forge.kind() == ForgeKind::GitLab {
-            review.approvals_left = Some(1);
-        }
         let mut state = world.forge.state();
         state.owed.insert(pr.to_owned(), true);
-        state.changes.get_mut(pr).expect("pr").mergeable = Mergeability::ReviewRequired(review);
+        state.changes.get_mut(pr).expect("pr").mergeable = owed(world.forge.kind());
     }
+
+    /// The status of a PR that owes one approval.
+    fn owed(kind: ForgeKind) -> Mergeability {
+        let mut review = Review::new(ReviewKind::Approval, "notapproved");
+        if kind == ForgeKind::GitLab {
+            review.approvals_left = Some(1);
+        }
+        Mergeability::ReviewRequired(review)
+    }
+
+    /// Where a change can come after `land --check` said `approval`: at the
+    /// landing's own reads (the second CI read), at the start of the
+    /// privileged call, and at the reads under the approvals lock.
+    const AFTER_CHECK: [(&str, u32); 3] = [
+        ("gating_ci", 1),
+        ("merge_lifting_approval", 0),
+        ("gating_ci", 2),
+    ];
 
     #[derive(Clone, Copy, Debug)]
     enum Revoke {
@@ -738,17 +814,35 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
     }
 
     /// Each revocation alone, made just before the forge's first
-    /// `operation`, or while the landing waits for the lock (`None`).
-    fn withdrawn_each(operation: Option<&str>) {
+    /// `operation`, or while the landing waits for the lock (`None`), the PR
+    /// `behind` its base or not.
+    fn withdrawn_each(operation: Option<&str>, behind: bool) {
         for kind in KINDS {
             for (by, revoke) in [(By::Answer, Revoke::Hold), (By::Grant, Revoke::GrantEnded)] {
                 let lifting = Lifting::new(kind, StepKind::Issue, by);
                 // The issue's section takes no withdrawn authority's place.
                 lifting.section();
+                let pr = lifting.pr.clone();
+                let mut state = lifting.world.forge.state();
+                state.changes.get_mut(&pr).expect("pr").behind = behind;
+                drop(state);
                 let lines = operation.map_or_else(
                     || lifting.land_waiting(revoke),
                     |operation| {
                         lifting.before(operation, revoke);
+                        if operation == "read_change" {
+                            // The landing's first read comes before the lock.
+                            let forge = lifting.world.forge.clone();
+                            let mut state = lifting.world.forge.state();
+                            let revoker = state.before.remove(operation).expect("hook");
+                            let then = move || {
+                                let mut state = forge.state();
+                                state.before.insert("read_change".to_owned(), revoker);
+                            };
+                            state
+                                .before
+                                .insert(operation.to_owned(), CallHook(Box::new(then)));
+                        }
                         lifting.land()
                     },
                 );
@@ -757,7 +851,7 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
                     last(&lines).starts_with(&prefix),
                     "{kind:?} {revoke:?} at {operation:?}: {lines:?}"
                 );
-                assert!(!lifting.lifted(), "{kind:?} {revoke:?}: no privileged call");
+                assert_eq!(lifting.calls(), Vec::<String>::new(), "{kind:?} {revoke:?}");
                 assert_eq!(lifting.notes(), Vec::<String>::new());
                 assert!(
                     !last(&lines).contains("zebra-quartz"),
@@ -768,16 +862,244 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
     }
 
     #[test]
+    fn an_authorized_lift_brings_a_stale_base_in_first() {
+        for kind in KINDS {
+            for by in [By::Answer, By::Nothing] {
+                let lifting = Lifting::new(kind, StepKind::Issue, by);
+                let (pr, head, moved) = (lifting.pr.clone(), sha('a'), sha('e'));
+                lifting.updates_to(&moved);
+                let mut state = lifting.world.forge.state();
+                state.changes.get_mut(&pr).expect("pr").behind = true;
+                drop(state);
+                let lines = lifting.land();
+                if by == By::Nothing {
+                    let owed = format!("review-required {pr} notapproved");
+                    assert_eq!(last(&lines), owed, "{kind:?}: {lines:?}");
+                    assert_eq!(lifting.calls(), Vec::<String>::new(), "{kind:?}");
+                    continue;
+                }
+                assert_eq!(last(&lines), "merged s1", "{kind:?}: {lines:?}");
+                let calls = lifting.calls();
+                let at = |start: &str| calls.iter().position(|call| call.starts_with(start));
+                let brought = match kind {
+                    ForgeKind::GitHub => at(&format!("update {pr} {head} ")),
+                    ForgeKind::GitLab => at(&format!("rebase {pr} {head}")),
+                };
+                let lift = at(&format!("lift {pr}"));
+                assert!(brought.is_some() && brought < lift, "{calls:?}");
+                let log = lifting.log();
+                assert!(log.contains(&format!(" wait: {pr} {moved}\n")), "{log}");
+                let merged = format!("head {pr} {moved} ");
+                assert!(
+                    lines.iter().any(|line| line.starts_with(&merged)),
+                    "{lines:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_base_that_advances_after_land_check_is_brought_in_before_the_lift() {
+        for kind in KINDS {
+            for (operation, skip) in AFTER_CHECK {
+                let lifting = Lifting::new(kind, StepKind::Issue, By::Answer);
+                let moved = sha('e');
+                lifting.updates_to(&moved);
+                let (forge, pr) = (lifting.world.forge.clone(), lifting.pr.clone());
+                let advance = move || {
+                    forge.state().changes.get_mut(&pr).expect("pr").behind = true;
+                };
+                at_call(&lifting.world.forge, operation, skip, Box::new(advance));
+                let lines = lifting.land();
+                let case = format!("{kind:?} {operation} {skip}: {lines:?}");
+                assert_eq!(last(&lines), "merged s1", "{case}");
+                let merges = (lifting.merges_at(&lifting.head), lifting.merges_at(&moved));
+                assert_eq!(merges, (0, 1), "{case}");
+                let notes = lifting.notes();
+                assert!(
+                    notes.iter().all(|note| !note.contains(&lifting.head)),
+                    "{case}: {notes:?}"
+                );
+                assert!(notes[0].contains(&moved), "{case}: {notes:?}");
+                let log = lifting.log();
+                assert!(
+                    log.contains(&format!(" wait: {} {moved}\n", lifting.pr)),
+                    "{log}"
+                );
+            }
+        }
+    }
+
+    /// The requirement is read after the PR, so it may be the first to say
+    /// the target advanced: in `land --check`, then in the binding.
+    #[test]
+    fn a_requirement_that_newly_says_behind_brings_the_base_in() {
+        for kind in KINDS {
+            for skip in [0, 1] {
+                let lifting = Lifting::new(kind, StepKind::Issue, By::Answer);
+                let moved = sha('e');
+                lifting.updates_to(&moved);
+                let (forge, pr) = (lifting.world.forge.clone(), lifting.pr.clone());
+                let advance = move || {
+                    let mut state = forge.state();
+                    state.changes.get_mut(&pr).expect("pr").mergeable = Mergeability::Behind;
+                };
+                at_call(
+                    &lifting.world.forge,
+                    "approval_requirement",
+                    skip,
+                    Box::new(advance),
+                );
+                let lines = lifting.land();
+                assert_eq!(last(&lines), "merged s1", "{kind:?} {skip}: {lines:?}");
+                let merges = (lifting.merges_at(&lifting.head), lifting.merges_at(&moved));
+                assert_eq!(merges, (0, 1), "{kind:?} {skip}");
+                assert!(lifting.lifted());
+            }
+        }
+    }
+
+    #[test]
+    fn a_prerequisite_back_in_review_after_land_check_sends_no_merge() {
+        for kind in KINDS {
+            for (operation, skip) in AFTER_CHECK {
+                let lifting = Lifting::new(kind, StepKind::Issue, By::Answer);
+                let run = lifting.world.run.clone();
+                let mut table = run.table().expect("table");
+                let mut other = Step::new("s2", StepKind::Issue, None);
+                other.state = StepState::Agreed;
+                table.steps.push(other);
+                table.get_mut("s1").expect("s1").blocked_by = vec!["s2:agreed".to_owned()];
+                run.save_table(&table).expect("table");
+                let back = move || {
+                    table.get_mut("s2").expect("s2").state = StepState::Review;
+                    run.save_table(&table).expect("table");
+                };
+                at_call(&lifting.world.forge, operation, skip, Box::new(back));
+                let lines = lifting.land();
+                assert_eq!(
+                    last(&lines),
+                    "blocked blocked_by s2:agreed",
+                    "{kind:?} {operation} {skip}: {lines:?}"
+                );
+                assert_eq!(lifting.merges_at(&lifting.head), 0);
+                assert_eq!(lifting.notes(), Vec::<String>::new());
+                assert_eq!(lifting.lifted(), (operation, skip) != AFTER_CHECK[0]);
+            }
+        }
+    }
+
+    #[test]
+    fn ci_that_turns_red_or_runs_again_after_land_check_is_waited_for() {
+        for kind in KINDS {
+            for (operation, skip) in AFTER_CHECK {
+                for red in [true, false] {
+                    let lifting = Lifting::new(kind, StepKind::Issue, By::Answer);
+                    let forge = lifting.world.forge.clone();
+                    let (lib, head) = (lifting.lib(), lifting.head.clone());
+                    let turn = move || {
+                        let failed = check("test", Conclusion::Failure);
+                        let mut running = check("test", Conclusion::Success);
+                        running.state = CheckState::Running;
+                        let next = if red {
+                            vec![vec![failed]]
+                        } else {
+                            // Still running at the next `land --check`.
+                            let mut later = vec![vec![running]; 4];
+                            later.push(vec![check("test", Conclusion::Success)]);
+                            later
+                        };
+                        forge.script_checks(lib, &head, next);
+                    };
+                    at_call(&lifting.world.forge, operation, skip, Box::new(turn));
+                    let lines = lifting.land();
+                    let case = format!("{kind:?} {operation} {skip} {red}: {lines:?}");
+                    let waited = lifting.log().contains(&format!(" wait: {} ", lifting.pr));
+                    assert!(waited, "{case}");
+                    if !red {
+                        assert_eq!(last(&lines), "merged s1", "{case}");
+                        assert_eq!(lifting.merges_at(&lifting.head), 1, "{case}");
+                        continue;
+                    }
+                    let end = format!("red {} ", lifting.pr);
+                    assert!(last(&lines).starts_with(&end), "{case}");
+                    assert_eq!(lifting.merges_at(&lifting.head), 0);
+                    assert_eq!(lifting.notes(), Vec::<String>::new());
+                }
+            }
+        }
+    }
+
+    /// What the binding finds changed goes back to the landing: a PR that
+    /// owes nothing any more is merged as any other, and a refusal that stays
+    /// the same ends in `land --check`'s own line.
+    #[test]
+    fn a_requirement_that_changed_before_the_lift_is_judged_by_the_landing() {
+        for kind in KINDS {
+            let lifting = Lifting::new(kind, StepKind::Issue, By::Answer);
+            let (forge, pr) = (lifting.world.forge.clone(), lifting.pr.clone());
+            let approved = move || {
+                let mut state = forge.state();
+                state.owed.insert(pr.clone(), false);
+                state.changes.get_mut(&pr).expect("pr").mergeable = Mergeability::Clean;
+            };
+            // The binding's own read of the requirement.
+            at_call(
+                &lifting.world.forge,
+                "approval_requirement",
+                1,
+                Box::new(approved),
+            );
+            let lines = lifting.land();
+            assert_eq!(last(&lines), "merged s1", "{kind:?}: {lines:?}");
+            assert_eq!(lifting.merges_at(&lifting.head), 1);
+            assert_eq!(lifting.notes(), Vec::<String>::new(), "no lift");
+
+            let lifting = Lifting::new(kind, StepKind::Issue, By::Answer);
+            let (forge, key) = (
+                lifting.world.forge.clone(),
+                format!("{}:main", lifting.lib()),
+            );
+            let keep = move || match forge.state().approval_branches.get_mut(&key) {
+                Some(FakeApprovalBranch::GitHub(branch)) => branch.queue = Some(true),
+                Some(FakeApprovalBranch::GitLab(branch)) => branch.merge_trains = Some(true),
+                None => panic!("no branch"),
+            };
+            at_call(
+                &lifting.world.forge,
+                "approval_requirement",
+                1,
+                Box::new(keep),
+            );
+            let why = match kind {
+                ForgeKind::GitHub => "merge queue required",
+                ForgeKind::GitLab => "merge trains",
+            };
+            let lines = lifting.land();
+            assert_eq!(
+                last(&lines),
+                format!("review-required {} {why}", lifting.pr),
+                "{lines:?}"
+            );
+            assert_eq!(lifting.calls(), [format!("lift {}", lifting.pr)]);
+        }
+    }
+
+    #[test]
     fn a_revocation_while_the_landing_waits_for_the_lock_is_withdrawn() {
-        withdrawn_each(None);
-        // Or after the take, before the landing's first read of the PR.
-        withdrawn_each(Some("read_change"));
+        for behind in [false, true] {
+            withdrawn_each(None, behind);
+            // Or after the take, before the landing's first read of the PR.
+            withdrawn_each(Some("read_change"), behind);
+        }
     }
 
     #[test]
     fn a_revocation_during_land_check_is_caught_by_the_second_read() {
         // `land --check` reads the gating CI; the landing itself has not.
-        withdrawn_each(Some("gating_ci"));
+        withdrawn_each(Some("gating_ci"), false);
+        // It reads the requirement of a PR behind its base, and no CI.
+        withdrawn_each(Some("approval_requirement"), true);
     }
 
     #[test]

@@ -16,7 +16,7 @@ use super::{
 use larch_core::implement_epic::{
     ci::{self, CiVerdict, Decision},
     forge::{
-        ApprovalTarget, ChangeRequest, ChangeState, Failure, ForgeKind, Gate, Mergeability,
+        ApprovalTarget, ChangeRequest, ChangeState, Failure, ForgeKind, Gate, Kept, Mergeability,
         RepoSettings, Requirement, Review, ReviewKind, RunForge,
     },
     identity::{StackResult, stack_change, step_prs},
@@ -25,7 +25,7 @@ use larch_core::implement_epic::{
         kept_commit_project, kept_commit_squash_step, merge_methods,
     },
     reviewed::Verdict,
-    scheduler::unfreed_blockers,
+    scheduler::unmet,
     settings::MergeMethod,
     table::{Step, project_of},
 };
@@ -74,10 +74,9 @@ pub(super) async fn check_one(
     pr: &str,
     agreed: &str,
 ) -> Result<String, String> {
-    Checker::new(forge, pace, run, step)
-        .await?
-        .line(pr, agreed)
-        .await
+    let mut checker = Checker::new(forge, pace, run, step).await?;
+    checker.landing = true;
+    checker.line(pr, agreed).await
 }
 
 /// The landing's `reviewed` gate, with no fetch: `None` when reviewed.
@@ -89,6 +88,56 @@ async fn reviewed(forge: &dyn RunForge, run: &Run, step: &Step) -> Option<String
     }
 }
 
+/// The gating CI at `head`, read once: `Some` is the line that ends the
+/// check.
+///
+/// # Errors
+/// A forge error.
+pub(super) async fn ci_line(
+    forge: &dyn RunForge,
+    repo: &RepoSettings,
+    pr: &str,
+    head: &str,
+    url: &str,
+) -> Result<Option<String>, String> {
+    let gate = forge
+        .gating_ci(pr, head)
+        .await
+        .map_err(|error| error.to_string())?;
+    let status = match gate {
+        Gate::NotYet | Gate::NoHead => Some("pending"),
+        // The landing would start the CI a configured head lacks.
+        Gate::Absent => {
+            let project = project_of(pr).unwrap_or_default();
+            let configured = forge
+                .ci_configured(project, head)
+                .await
+                .map_err(|error| error.to_string())?;
+            configured.then_some("missing")
+        }
+        Gate::Ours { checks, .. } if checks.is_empty() => None,
+        Gate::Ours { checks, notes, .. } => {
+            for note in &notes {
+                eprintln!("{note}");
+            }
+            match ci::decide(&checks, &BTreeMap::new(), 0, repo.requires_checks) {
+                Decision::Final(CiVerdict::Green | CiVerdict::None) => return Ok(None),
+                Decision::Final(CiVerdict::Manual) => Some("manual"),
+                Decision::Final(CiVerdict::Conflict) => Some("conflict"),
+                Decision::Final(CiVerdict::Red) | Decision::Retry(_) => Some("failed"),
+                Decision::Wait => Some("running"),
+            }
+        }
+    };
+    Ok(match status {
+        Some(status) => Some(format!("blocked pipeline {status} {url}")),
+        None if repo.merge_without_checks => None,
+        None => Some(format!(
+            "review-required no CI and the repo does not merge without checks {url}"
+        )),
+    })
+}
+
 struct Checker<'a> {
     forge: &'a dyn RunForge,
     pace: &'a Pace,
@@ -98,6 +147,9 @@ struct Checker<'a> {
     /// Why the step can't land at all: its blockers, `merge_after`, or its
     /// review gate.
     gate: Option<String>,
+    /// A landing under way with an authorized lift: a stale base comes before
+    /// the owed approval.
+    landing: bool,
 }
 
 impl<'a> Checker<'a> {
@@ -110,19 +162,9 @@ impl<'a> Checker<'a> {
         step: &'a Step,
     ) -> Result<Self, String> {
         let table = run.table()?;
-        let unfree = unfreed_blockers(&table, step);
-        let unmet: Vec<&str> = step
-            .merge_after
-            .iter()
-            .filter(|item| !table.freed(item))
-            .map(String::as_str)
-            .collect();
-        let gate = if !unfree.is_empty() {
-            Some(format!("blocked_by {}", unfree.join(",")))
-        } else if !unmet.is_empty() {
-            Some(format!("merge_after {}", unmet.join(",")))
-        } else {
-            reviewed(forge, run, step).await
+        let gate = match unmet(&table, step) {
+            Some(why) => Some(why),
+            None => reviewed(forge, run, step).await,
         };
         // The project the landing locks: its PRs not yet merged (#9407).
         let project = landing::open_project(forge, &step.mr).await?;
@@ -142,6 +184,7 @@ impl<'a> Checker<'a> {
             repo,
             order,
             gate,
+            landing: false,
         })
     }
 
@@ -211,7 +254,7 @@ impl<'a> Checker<'a> {
                 }
                 Mergeability::Behind if !change.queue => Ok(blocked("behind")),
                 mergeable => {
-                    if let Some(line) = self.ci(pr, &head, &url).await? {
+                    if let Some(line) = ci_line(self.forge, &self.repo, pr, &head, &url).await? {
                         return Ok(line);
                     }
                     let pending = *mergeable == Mergeability::Pending;
@@ -267,9 +310,20 @@ impl<'a> Checker<'a> {
             methods: &methods,
         };
         let requirement = self.forge.approval_requirement(target).await;
+        // The base comes in before anything is lifted, and only where nothing
+        // but the approval, or the stale base itself, keeps the PR. The
+        // requirement is the later read, so its word of a stale base stands.
+        let stale = match requirement {
+            Ok(Requirement::Lift(_)) => change.behind,
+            Ok(Requirement::Kept(Kept::Behind)) => true,
+            _ => false,
+        };
+        if self.landing && review.kind == ReviewKind::Approval && stale && !change.queue {
+            return Ok(format!("blocked behind {url}"));
+        }
         Ok(match requirement {
             Ok(Requirement::Lift(_)) if review.kind == ReviewKind::Approval => {
-                if let Some(line) = self.ci(pr, head, url).await? {
+                if let Some(line) = ci_line(self.forge, &self.repo, pr, head, url).await? {
                     return Ok(line);
                 }
                 if let Err(why) = self.methods(pr, change) {
@@ -284,49 +338,6 @@ impl<'a> Checker<'a> {
             }
             Ok(Requirement::Kept(why)) => format!("review-required {why} {url}"),
             _ => format!("review-required {} {url}", review.why),
-        })
-    }
-
-    /// The gating CI at `head`, read once: `Some` is the line that ends the
-    /// check.
-    async fn ci(&self, pr: &str, head: &str, url: &str) -> Result<Option<String>, String> {
-        let gate = self
-            .forge
-            .gating_ci(pr, head)
-            .await
-            .map_err(|error| error.to_string())?;
-        let status = match gate {
-            Gate::NotYet | Gate::NoHead => Some("pending"),
-            // The landing would start the CI a configured head lacks.
-            Gate::Absent => {
-                let project = project_of(pr).unwrap_or_default();
-                let configured = self
-                    .forge
-                    .ci_configured(project, head)
-                    .await
-                    .map_err(|error| error.to_string())?;
-                configured.then_some("missing")
-            }
-            Gate::Ours { checks, .. } if checks.is_empty() => None,
-            Gate::Ours { checks, notes, .. } => {
-                for note in &notes {
-                    eprintln!("{note}");
-                }
-                match ci::decide(&checks, &BTreeMap::new(), 0, self.repo.requires_checks) {
-                    Decision::Final(CiVerdict::Green | CiVerdict::None) => return Ok(None),
-                    Decision::Final(CiVerdict::Manual) => Some("manual"),
-                    Decision::Final(CiVerdict::Conflict) => Some("conflict"),
-                    Decision::Final(CiVerdict::Red) | Decision::Retry(_) => Some("failed"),
-                    Decision::Wait => Some("running"),
-                }
-            }
-        };
-        Ok(match status {
-            Some(status) => Some(format!("blocked pipeline {status} {url}")),
-            None if self.repo.merge_without_checks => None,
-            None => Some(format!(
-                "review-required no CI and the repo does not merge without checks {url}"
-            )),
         })
     }
 

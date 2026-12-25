@@ -1239,6 +1239,13 @@ The run's GitHub calls name a branch in a URL only percent-encoded (#9755), so
 a `#`, `?` or `%` in its name cannot make them read the protection, rulesets
 or `.larch-keep-approvals` of another branch, or delete another branch.
 
+Just before each merge, enqueue and lift, a protocol-2 landing reads the PR,
+the step's row and its dependencies again (#9767). It sends no ordinary merge
+and no lift at a head that lacks the target's tip as last read, and a PR or
+comparison it can't read ends the landing. Without an authorized lift, a PR
+that owes an approval keeps its branch as it is. A target that advances after
+the last read is stopped only by the forge's own up-to-date rule or queue.
+
 On GitLab, which has no per-MR bypass, the same protocol-2 lift (#9198)
 changes repository settings: it lifts the project's approval settings that the
 MR owes, and the MR's own rules, for one merge at the agreed head. It does so
