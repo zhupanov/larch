@@ -328,6 +328,20 @@ impl GitLabClient {
             .await
     }
 
+    /// Every open issue, newest first, up to the policy's bound; `truncated`
+    /// says the bound cut the list.
+    ///
+    /// # Errors
+    /// Refuses a malformed page or unsafe continuation; else a typed error.
+    pub async fn all_open_issues(
+        &self,
+        project: &GitLabProjectPath,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<GitLabIssuePage, GitLabError> {
+        self.recent_issues_in_state(project, "opened", self.policy.items(), cancellation)
+            .await
+    }
+
     async fn newest_issues_in_state(
         &self,
         project: &GitLabProjectPath,

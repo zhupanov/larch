@@ -203,6 +203,17 @@ pub struct Issue {
     pub resolution: Option<Resolution>,
 }
 
+/// Whose child an issue is, asked of one epic.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Parent {
+    /// It has no parent.
+    None,
+    /// The epic asked about.
+    This,
+    /// Another one.
+    Other,
+}
+
 /// Who last edited an issue's body.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum LastEditor {
@@ -1220,6 +1231,12 @@ pub trait RunForge: Send + Sync {
         project: &'a str,
         title: &'a str,
     ) -> RunFuture<'a, Option<String>>;
+    /// Every open issue of `project`, each once, with its body. `status` and
+    /// `resolution` may be `None` unread. A list the forge or a page limit
+    /// cuts, or that can't be read whole, is a failure, never a shorter list.
+    fn open_issues<'a>(&'a self, project: &'a str) -> RunFuture<'a, Vec<Issue>>;
+    /// Whether `issue` is a child of `epic`, of another parent, or of none.
+    fn parent_of<'a>(&'a self, issue: &'a str, epic: &'a str) -> RunFuture<'a, Parent>;
     /// Comments of an epic, issue, or change, oldest first.
     fn comments<'a>(&'a self, target: &'a str) -> RunFuture<'a, Vec<Comment>>;
     /// The comments of an issue or a change, with no read about their
@@ -1569,6 +1586,14 @@ macro_rules! impl_run_forge {
 
             fn find_open_issue<'a>(&'a self, project: &'a str, title: &'a str,) -> $crate::implement_epic::forge::RunFuture<'a, Option<String>> {
                 Box::pin(self.find_open_issue(project, title))
+            }
+
+            fn open_issues<'a>(&'a self, project: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Vec<$crate::implement_epic::forge::Issue>> {
+                Box::pin(self.open_issues(project))
+            }
+
+            fn parent_of<'a>(&'a self, issue: &'a str, epic: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, $crate::implement_epic::forge::Parent> {
+                Box::pin(self.parent_of(issue, epic))
             }
 
             fn comments<'a>(&'a self, target: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Vec<$crate::implement_epic::forge::Comment>> {

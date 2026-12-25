@@ -5268,6 +5268,94 @@ mod github_run_forge_tests {
         assert_eq!(deleted.kind, FailureKind::NotFound);
     }
 
+    /// #9793: a split's part is sought in the whole list or not at all.
+    #[test]
+    fn open_issues_are_read_whole_and_a_parent_by_its_reference() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(open_issues_and_parents());
+    }
+
+    async fn open_issues_and_parents() {
+        let row = |number: usize| {
+            json!({"number": number, "title": "The verb", "state": "open", "body": "B",
+                "repository_url": "https://api.github.com/repos/o/r"})
+        };
+        let page = |page: usize| -> &'static str {
+            format!("/repos/o/r/issues?state=open&per_page=100&page={page}").leak()
+        };
+        let mut first: Vec<Value> = (1..=100).map(row).collect();
+        first[1]["pull_request"] = json!({});
+        let full: Vec<Value> = (1..=100).map(row).collect();
+        let pages: Vec<&str> = (1..=50).map(page).collect();
+        let cancellation = crate::runtime::Cancellation::new();
+
+        // Row 100 moved to the second page while it was read.
+        let (service, _log) = scripted(vec![
+            ("GET", pages[0], 200, json!(first)),
+            ("GET", pages[1], 200, json!([row(100), row(101)])),
+            ("GET", pages[0], 200, json!(first)),
+            ("GET", pages[1], 200, json!([row(101)])),
+        ]);
+        let issues = GitHubRunForge::new(&service, &cancellation)
+            .open_issues("o/r")
+            .await
+            .expect("whole");
+        assert_eq!(issues.len(), 100);
+        assert_eq!(issues[99].reference, "o/r#101");
+        assert_eq!(issues[0].body, "B");
+
+        // PR 2 closed between the pages, so row 101 was on neither.
+        let mut moved = first.clone();
+        moved.remove(1);
+        moved.push(row(101));
+        let (service, _log) = scripted(vec![
+            ("GET", pages[0], 200, json!(first)),
+            ("GET", pages[1], 200, json!([row(102)])),
+            ("GET", pages[0], 200, json!(moved)),
+            ("GET", pages[1], 200, json!([row(102)])),
+        ]);
+        let skipped = GitHubRunForge::new(&service, &cancellation)
+            .open_issues("o/r")
+            .await
+            .expect_err("a row was skipped");
+        assert!(
+            skipped.detail.starts_with("o/r#2 left the open issues"),
+            "{}",
+            skipped.detail
+        );
+
+        let (service, _log) = scripted(
+            pages
+                .iter()
+                .map(|page| ("GET", *page, 200, json!(full)))
+                .collect(),
+        );
+        let cut = GitHubRunForge::new(&service, &cancellation)
+            .open_issues("o/r")
+            .await
+            .expect_err("cut");
+        assert!(cut.detail.contains("more than 5000 rows"), "{}", cut.detail);
+
+        let parent = "/repos/o/r/issues/5/parent";
+        let (service, _log) = scripted(vec![
+            ("GET", parent, 200, row(1)),
+            ("GET", parent, 200, row(2)),
+            ("GET", parent, 404, json!({"message": "Not Found"})),
+            ("GET", parent, 200, json!({})),
+            ("GET", parent, 403, json!({"message": "Forbidden"})),
+        ]);
+        let forge = GitHubRunForge::new(&service, &cancellation);
+        for expected in [Parent::This, Parent::Other, Parent::None] {
+            assert_eq!(
+                forge.parent_of("o/r#5", "O/r#1").await.expect("read"),
+                expected
+            );
+        }
+        assert!(forge.parent_of("o/r#5", "o/r#1").await.is_err());
+        assert!(forge.parent_of("o/r#5", "o/r#1").await.is_err());
+    }
+
     #[test]
     fn a_commit_is_read_with_every_path_it_changed() {
         crate::runtime::LarchRuntime::new()
