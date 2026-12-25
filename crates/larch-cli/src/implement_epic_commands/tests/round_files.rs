@@ -225,7 +225,7 @@ mod round_files_tests {
                     format!("triage-2.md was not posted: {why}")
                 );
             }
-            assert!(bodies(&world, &pr).is_empty());
+            assert_eq!(bodies(&world, &pr), [""; 0]);
             write("triage-2.md", &triage("codex opus", "a"));
             settled().expect("settle accepts it");
             assert_eq!(
