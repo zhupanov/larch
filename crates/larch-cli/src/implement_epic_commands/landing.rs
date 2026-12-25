@@ -2824,7 +2824,8 @@ pub fn land_verb(args: &LandArgs) -> Verb {
     let given = (!args.prs.is_empty() || !args.heads.is_empty())
         .then(|| (args.prs.clone(), args.heads.clone()));
     with_forge(&run.epic(), async |forge, pace| {
-        let lines = land_given(forge, pace, &run, &GitWorkspace, &args.step, given).await?;
+        let lines =
+            super::attempts::land(forge, pace, &run, &GitWorkspace, &args.step, given).await?;
         Ok(Outcome::ok(lines))
     })
 }
@@ -3133,28 +3134,6 @@ pub fn write_round_findings(run: &Run, name: &str, text: &str) -> Result<u32, St
     Ok(round)
 }
 
-/// The output files the driver records.
-#[derive(Clone, Copy)]
-pub enum Recorded {
-    Landing,
-    Reformat,
-}
-
-/// Record one output file of a landing or a reformat step.
-pub fn record_file(run: &Path, step: &str, file: &Path, kind: Recorded) -> Verb {
-    let run = Run::open(run)?;
-    let output = read_file(file)?;
-    with_forge(&run.epic(), async |forge, _| {
-        let lines = match kind {
-            Recorded::Landing => record_landing(forge, &run, step, &output).await?,
-            Recorded::Reformat => {
-                super::scripted::reformat_settle(forge, &run, step, &output).await?
-            }
-        };
-        Ok(Outcome::ok(lines))
-    })
-}
-
 /// The last non-blank line of an output.
 #[must_use]
 pub fn last_line(output: &str) -> &str {
@@ -3166,7 +3145,13 @@ pub fn last_line(output: &str) -> &str {
 }
 
 pub fn land_record(args: &LandRecordArgs) -> Verb {
-    record_file(&args.run, &args.step, &args.file, Recorded::Landing)
+    let run = Run::open(&args.run)?;
+    let output = read_file(&args.file)?;
+    with_forge(&run.epic(), async |forge, _| {
+        super::attempts::record_landing(forge, &run, &args.step, &output)
+            .await
+            .map(Outcome::ok)
+    })
 }
 
 /// Wait for the default branch's CI on a merge commit (section 6, Post-merge).

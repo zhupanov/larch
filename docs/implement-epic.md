@@ -981,6 +981,8 @@ Formatter-only diffs are often the largest of a run, and no agent reads or revie
   beyond <path>
   ```
 
+  The first line is `attempt <step> <id>`, which `reformat-record` checks ([Whose result it is](#whose-result-it-is)).
+
   Then the verdict: `agreed <PR> <head>` or `full <why>` (do), `match <PR> <head>` or `differs <PR> <head> <paths>` (check).
 - **record**: on a match with green CI, the step becomes `agreed` at the checked head with zero rounds and zero findings, then lands normally.
 - **Fallback to the full path**: no block or two blocks, a refused or failed command, nothing changed, the branch existing with no open PR, a CI wait with no green end, or a check that differs (naming the extra paths). Both commands wait for CI as `ci-wait` without `--start` does under the run's protocol ([CI waits](#ci-waits)), so a merged-results pipeline counts under protocol 2. The reason says how the wait ended: `red CI`, `manual CI` or `conflict CI`, else `moved head: <why>`, `closed PR: <why>`, `failed CI read: <why>`, `CI timeout: <why>` or `failed CI wait: <why>` (the forge refused a retry, say). The step becomes an `issue` step with note `reformat: <why>`. With a PR it goes to `review`; without one it goes back to `todo`. Its agents read only the paths the note names, and see the formatter output as counts only. A conflict in formatter-owned paths takes the default branch's side and re-runs the formatters. A conflict or red at landing also falls back.
@@ -2011,6 +2013,20 @@ The session agent runs it in the background; a landing owner runs it under its f
    red <PR> <status> <url>
    blocked <why>
    ```
+
+   Its first line is `attempt <step> <id>` ([Whose result it is](#whose-result-it-is)).
+
+##### Whose result it is
+
+A result belongs to the attempt that printed it, and `land-record` and `reformat-record` change nothing for any other (#9780).
+
+- **Identity.** Before `land`, `reformat-do` or `reformat-check` starts its work, it writes `attempts/<k>.json` in the step's directory: its id `<k>.<nonce>`, the run, the step, the verb, the background job it is the command of (bgjob names it in `LARCH_BGJOB_JOB`; `-` for none), the project, the PRs in order with their heads, and, for a reformat, the branch and the commit the formatters start from. For `reformat-do` that is the default branch's tip. For `reformat-check` it is the PR's merge base, beside the head it checks. The command prints `attempt <step> <id>` first. Before it prints anything it adds the SHA-256 digest of its whole result to the file.
+- **Matching.** The output must name an attempt of this run and step, by the right verb, and hold exactly the result whose digest the attempt kept. A file's name, or text put into it, shows nothing. The attempt must be the step's current one, the newest of its landings and reformats. One that did nothing because another job of the step was running (`blocked a landing of this step runs`, `held running`) can be recorded, and leaves that job's attempt current. A refusal names both identities and the digests, never the file's text.
+- **A landing's lines.** The step's PRs must be the attempt's, and its heads the attempt's too, or, when the same result is recorded again, those its first record wrote. The `head` lines are the ordered prefix of the PRs the landing processed. `merged` and `already-merged` need one for every PR, name the step, and need the forge to show each PR merged at that head and commit. `conflict`, `red` and `review-required` name the PR of the last `head` line. A `blocked` may have no `head` line, and completes nothing.
+- **A reformat's lines.** Every verdict but `full` needs an `mr` line with the same PR and head, and `agreed` and `match` a green or absent pipeline of that output. The PR must be in the attempt's project, on its branch, and be the step's PR, or the step's first for a `reformat-do`. The forge must show it at that head, and for a check on the merge base the formatters started from.
+- **Again.** The file keeps that its result was accepted, before the step changes. The same result can be recorded again after a failure; another one for that attempt never can.
+- **Recovery.** A refused or lost result is replaced by running the command again. `land` first checks a merge an earlier landing sent (`merge-sent.tsv`), and finds what merged. `reformat-do` takes up the open PR of its branch. `reformat-check` reads the PR the step has. None merges or makes a PR twice.
+- **An older larch's job** printed no `attempt` line. Its output is taken only in a step with no attempt of this run, and only when it is what the newest landing or reformat job in the step's own `bgjob` directory (`land-<k>`, `landing-<k>`, `reformat-do-<k>`, `reformat-check-<k>`) printed, ended with code 0, and the forge still shows the PRs it names at its heads. A landing's success whose every PR the forge shows merged needs no job. Anything else is run again.
 
 ##### What a merge's answer means
 

@@ -803,6 +803,12 @@ async fn reformat_ci(
     )
 }
 
+/// The branch `reformat-do` makes for `issue`.
+pub(super) fn reformat_branch(issue: &str) -> String {
+    let number = reference_parts(issue, '#').map_or(0, |(_, number)| number);
+    format!("{number}-reformat")
+}
+
 /// Make a reformat step's PR (section 3, Reformat steps, `do`).
 ///
 /// # Errors
@@ -832,8 +838,7 @@ pub async fn reformat_make(
         Ok(commands) => commands,
         Err(why) => return Ok(vec![Verdict::Full(why).line()]),
     };
-    let number = reference_parts(&issue, '#').map_or(0, |(_, number)| number);
-    let branch = format!("{number}-reformat");
+    let branch = reformat_branch(&issue);
     let settings = forge
         .settings(&project)
         .await
@@ -1093,28 +1098,29 @@ pub async fn reformat_settle(
 pub fn reformat_do(args: &StepOnlyArgs) -> Verb {
     let run = Run::open(&args.run)?;
     with_forge(&run.epic(), async |forge, pace| {
-        Ok(Outcome::ok(
-            reformat_make(forge, pace, &run, &GitWorkspace, &args.step).await?,
-        ))
+        super::attempts::reformat_do(forge, pace, &run, &GitWorkspace, &args.step)
+            .await
+            .map(Outcome::ok)
     })
 }
 
 pub fn reformat_check(args: &StepOnlyArgs) -> Verb {
     let run = Run::open(&args.run)?;
     with_forge(&run.epic(), async |forge, pace| {
-        Ok(Outcome::ok(
-            reformat_recheck(forge, pace, &run, &GitWorkspace, &args.step).await?,
-        ))
+        super::attempts::reformat_check(forge, pace, &run, &GitWorkspace, &args.step)
+            .await
+            .map(Outcome::ok)
     })
 }
 
 pub fn reformat_record(args: &ReformatRecordArgs) -> Verb {
-    super::landing::record_file(
-        &args.run,
-        &args.step,
-        &args.file,
-        super::landing::Recorded::Reformat,
-    )
+    let run = Run::open(&args.run)?;
+    let output = super::read_file(&args.file)?;
+    with_forge(&run.epic(), async |forge, _| {
+        super::attempts::record_reformat(forge, &run, &args.step, &output)
+            .await
+            .map(Outcome::ok)
+    })
 }
 
 async fn fact(forge: &dyn RunForge, action: &Action) -> Result<Fact, String> {

@@ -222,6 +222,70 @@ impl Verdict {
     }
 }
 
+/// The `mr` line of a reformat's output.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MrLine<'a> {
+    pub pr: &'a str,
+    pub branch: &'a str,
+    pub head: &'a str,
+}
+
+/// Check the lines of a `reformat-do` or, with `recheck`, a `reformat-check`
+/// against each other (#9780), and return its `mr` line, which every verdict
+/// but `full` needs. A `held` output has none.
+///
+/// # Errors
+/// Names the line's kind, and what contradicts it.
+pub fn check_output(recheck: bool, output: &str) -> Result<Option<MrLine<'_>>, String> {
+    let lines: Vec<&str> = output.lines().map(str::trim_end).collect();
+    let last = lines.iter().rev().find(|line| !line.is_empty());
+    let last = last.copied().unwrap_or_default();
+    if last.starts_with("held ") {
+        return Ok(None);
+    }
+    let verdict = Verdict::parse(last).ok_or("the output ends in no reformat verdict")?;
+    let verdicts = ["agreed ", "full ", "match ", "differs "];
+    let count = |starts: &[&str]| {
+        let has = |line: &&&str| starts.iter().any(|start| line.starts_with(start));
+        lines.iter().filter(has).count()
+    };
+    if count(&verdicts) != 1 || count(&["mr "]) > 1 || count(&["pipeline "]) > 1 {
+        return Err("the output repeats a line it has once".to_owned());
+    }
+    let mr = match lines.iter().find_map(|line| line.strip_prefix("mr ")) {
+        None => None,
+        Some(rest) => {
+            let words: Vec<&str> = rest.split(' ').collect();
+            let [pr, branch, head] = words[..] else {
+                return Err("its mr line is not `<PR> <branch> <head>`".to_owned());
+            };
+            Some(MrLine { pr, branch, head })
+        }
+    };
+    let (pr, head) = match &verdict {
+        Verdict::Full(_) => return Ok(mr),
+        Verdict::Agreed { .. } if recheck => return Err("a check ends in no agreed".to_owned()),
+        Verdict::Match { .. } | Verdict::Differs { .. } if !recheck => {
+            return Err("only a check ends in match or differs".to_owned());
+        }
+        Verdict::Agreed { pr, head }
+        | Verdict::Match { pr, head }
+        | Verdict::Differs { pr, head, .. } => (pr, head),
+    };
+    if mr.is_none_or(|mr| mr.pr != pr || mr.head != head) {
+        return Err("its verdict and its mr line name different PRs or heads".to_owned());
+    }
+    let beyond = count(&["beyond "]) > 0;
+    let green = count(&["pipeline green", "pipeline none"]) == 1;
+    match verdict {
+        Verdict::Differs { .. } if !beyond => Err("it differs in no path".to_owned()),
+        Verdict::Agreed { .. } | Verdict::Match { .. } if beyond || !green => {
+            Err("its verdict and its other lines disagree".to_owned())
+        }
+        _ => Ok(mr),
+    }
+}
+
 /// The note a reformat step takes when it falls back to the full path.
 #[must_use]
 pub fn fallback_note(why: &str) -> String {
@@ -290,6 +354,32 @@ mod tests {
         let nested = "````text\n```reformat\nmake fmt\n```\n````\n";
         assert_eq!(parse_block(nested), Err("no block".to_owned()));
         assert_eq!(fenced_blocks("~~~chore\na\n~~~\n", "chore"), ["a\n"]);
+    }
+
+    #[test]
+    fn an_output_agrees_with_itself() {
+        let mr = "mr o/r#1 2-reformat aa\n";
+        let checked = format!("{mr}counts 1 2\npipeline green u 1 2\nmatch o/r#1 aa");
+        assert_eq!(
+            check_output(true, &checked).map(|mr| mr.map(|mr| (mr.pr, mr.branch, mr.head))),
+            Ok(Some(("o/r#1", "2-reformat", "aa")))
+        );
+        assert_eq!(check_output(false, "full no block"), Ok(None));
+        assert_eq!(check_output(true, "held running"), Ok(None));
+        for (recheck, output) in [
+            (false, checked.clone()),
+            (true, checked.replace("match", "agreed")),
+            (true, checked.replace("match o/r#1", "match o/r#2")),
+            (true, checked.replace("green", "red")),
+            (true, checked.replace("match", "differs")),
+            (true, format!("{mr}{checked}")),
+            (true, format!("full x\n{checked}")),
+            (true, format!("beyond a\n{checked}")),
+            (true, "pipeline green u\nmatch o/r#1 aa".to_owned()),
+            (true, String::new()),
+        ] {
+            assert!(check_output(recheck, &output).is_err(), "{output}");
+        }
     }
 
     #[test]

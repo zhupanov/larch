@@ -6,6 +6,7 @@ mod answers_check;
 mod approvals_lift;
 mod approvals_read;
 mod approvals_restore;
+mod attempts;
 mod caps;
 mod checks;
 mod checks_after;

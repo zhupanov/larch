@@ -9,6 +9,7 @@
 
 mod allowance;
 mod approvals;
+mod attempts;
 mod authorizing;
 pub mod binding;
 pub mod bindings;

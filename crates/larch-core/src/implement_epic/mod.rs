@@ -12,6 +12,7 @@
 //! * [`answers`]: protocol 2's answers file and its check (#9182).
 //! * [`approvals`]: what a PR owes before it may merge, decided over what
 //!   the forge read of its base branch (#9197).
+//! * [`attempt`]: which attempt of a landing or a reformat printed a result (#9780).
 //! * [`brief`]: brief filling and its refusals (section 1, Agent topology and The step owner).
 //! * [`rounds`]: round numbering and round files on the PR (section 4, Round files on a PR).
 //! * [`ci`]: CI on one commit (section 6, Wait for CI on one commit).
@@ -68,6 +69,7 @@
 pub mod agreement;
 pub mod answers;
 pub mod approvals;
+pub mod attempt;
 pub mod authority;
 pub mod bindings;
 pub mod blocks;
