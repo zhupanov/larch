@@ -20,7 +20,7 @@ mod recovering_tests {
     };
     use larch_core::implement_epic::{
         forge::ForgeKind,
-        table::{StateTable, Step, StepKind, StepState},
+        table::{StateTable, Step, StepKind, StepState, WaitingRow},
     };
     use std::{
         fs,
@@ -224,7 +224,7 @@ mod recovering_tests {
                 let run = session(&looped, kind, 2);
                 assert_held(&run, "running agent-");
                 assert!(recovered(&run, None)[0].starts_with("recovering s1 "));
-                assert!(run.waiting().expect("waiting").is_empty());
+                assert_eq!(run.waiting().expect("waiting"), Vec::<WaitingRow>::new());
                 agent(&looped, "o", "s1 own", Some("s"), Says::Ended);
                 agent(&looped, "f", "s1 fix 2", Some("o"), Says::Ended);
                 assert_eq!(
@@ -288,7 +288,7 @@ mod recovering_tests {
                 .expect("answer");
             assert_held(&run, "unsure agent-o");
             assert_eq!(recovered(&run, Some("q1"))[0], "recovered session 1");
-            assert!(run.waiting().expect("waiting").is_empty());
+            assert_eq!(run.waiting().expect("waiting"), Vec::<WaitingRow>::new());
             assert_free(&run);
         }
     }
@@ -334,7 +334,7 @@ mod recovering_tests {
                 run: run.dir.clone(),
                 step: "s1".to_owned(),
             }));
-            assert!(!recorded.is_empty());
+            assert_ne!(recorded, Vec::<String>::new());
             assert_eq!(recovered(&run, None)[0], "recovered session 1");
             assert_free(&run);
         }
