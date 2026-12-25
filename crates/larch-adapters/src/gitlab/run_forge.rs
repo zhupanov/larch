@@ -34,8 +34,8 @@ use larch_core::{
         },
         blocks::parts::comment_number,
         ci::{
-            ChangedFile, Check, CheckState, Conclusion, HeadPipeline, gating_state,
-            gitlab_checkout_error, gitlab_default_reason, gitlab_default_retryable,
+            ChangedFile, Check, CheckState, Conclusion, HeadPipeline, Optional, Producer,
+            gating_state, gitlab_checkout_error, gitlab_default_reason, gitlab_default_retryable,
             gitlab_fetch_failed, head_pipeline, hold_created, landed_change, listed_retries,
             merge_commit_of, only_created_move, reconcile, unexplained,
         },
@@ -592,6 +592,8 @@ pub fn job_check(job: &GitLabJob, fetch_failed: bool, origin: &str, project: &st
             .unwrap_or_else(|| format!("{origin}/{project}/-/jobs/{}", job.id)),
         infra,
         cause: None,
+        producer: Producer::Unknown,
+        optional: Optional::No,
     }
 }
 
@@ -691,6 +693,8 @@ pub fn bridge_check(bridge: &GitLabBridge, origin: &str, project: &str) -> Check
             .then_some(bridge.failure_reason.as_ref())
             .flatten()
             .map(|reason| reason.as_wire().to_owned()),
+        producer: Producer::Unknown,
+        optional: Optional::No,
     }
 }
 
@@ -710,6 +714,8 @@ pub fn pipeline_check(pipeline: &GitLabPipeline, url: &str) -> Check {
         url: url.to_owned(),
         infra: None,
         cause: None,
+        producer: Producer::Unknown,
+        optional: Optional::No,
     }
 }
 
@@ -1549,7 +1555,7 @@ impl<'a> GitLabRunForge<'a> {
                     }
                     continue;
                 }
-                CheckState::Pending | CheckState::Running => {}
+                CheckState::Pending | CheckState::Running | CheckState::Missing => {}
             }
             let unread = |error: &GitLabError| format!("pipeline {name}: {}", failure(error));
             let project = if project_id == root_id {
@@ -1600,7 +1606,9 @@ impl<'a> GitLabRunForge<'a> {
                     (CheckState::Running, Some(below)) => {
                         next.push((below, required && !allow_failure));
                     }
-                    (CheckState::Pending | CheckState::Running, _) => return Ok(Below::Runs),
+                    (CheckState::Pending | CheckState::Running | CheckState::Missing, _) => {
+                        return Ok(Below::Runs);
+                    }
                     (CheckState::WaitingApproval, _) => held = true,
                     (CheckState::Done(end), below) => {
                         if required && !allow_failure && !end.passed() && listed.is_none() {

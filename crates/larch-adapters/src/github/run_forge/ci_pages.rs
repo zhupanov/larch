@@ -82,6 +82,14 @@ pub fn job_entry(job: &Value) -> Result<(), &'static str> {
     stated(job, &[])
 }
 
+/// A check run's name and state, as a job's.
+///
+/// # Errors
+/// As [`job_entry`].
+pub fn check_run_entry(check: &Value) -> Result<(), &'static str> {
+    job_entry(check)
+}
+
 /// A commit status's context and state.
 ///
 /// # Errors
