@@ -487,7 +487,9 @@ fn redact_sensitive_paths_once(text: &str) -> String {
     OPERATOR_PATH_REST
         .replace_all(&scrubbed, |captures: &Captures<'_>| {
             let path = captures.get_match();
-            if &captures[1] == "\"" && JSON_BRACE_NAME_REST.is_match(&scrubbed[path.end()..]) {
+            // A quote after a backslash belongs to the string and opens none.
+            let opens_string = &captures[1] == "\"" && !scrubbed[..path.start()].ends_with('\\');
+            if opens_string && JSON_BRACE_NAME_REST.is_match(&scrubbed[path.end()..]) {
                 String::from(path.as_str())
             } else {
                 format!("{}<OPERATOR_REPO_PATH>", &captures[1])
@@ -799,6 +801,11 @@ mod tests {
         redacts_to(
             r#"{"msg":"run {/home/u/x.sh}."}"#,
             r#"{"msg":"run {<OPERATOR_REPO_PATH>}."}"#,
+        );
+        // Nor this one: the escaped quote is part of a longer string.
+        redacts_to(
+            r#"{"msg":"run \"/home/u/x.sh}."}"#,
+            r#"{"msg":"run \"<OPERATOR_REPO_PATH>}."}"#,
         );
     }
 
