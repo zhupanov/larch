@@ -11,7 +11,7 @@ use super::{
     bindings,
     checkpoint::migrated,
     posting::{UNCONFIRMED_EXIT, Unposted},
-    publishing::establish,
+    publishing::{Destination, establish},
     read_file,
     round_files::{RoundLock, comments_of, evidence_files, post_once, run_account},
     steps::step_of,
@@ -20,6 +20,7 @@ use super::{
 use larch_core::implement_epic::{
     caps,
     checks::Files,
+    forge::RunForge,
     inputs::{drop_strays, records},
     reviewed,
     settings::round_lock_seconds_setting,
@@ -128,6 +129,37 @@ fn proof(
     Ok(Some((fix, found)))
 }
 
+/// Post the decision's file `name` and the `comment` on it, each once, and say
+/// what was done.
+async fn post(
+    forge: &dyn RunForge,
+    to: &Destination,
+    name: &str,
+    content: String,
+    comment: &str,
+) -> Result<Vec<String>, Unposted> {
+    let pr = &to.pr;
+    let prs = std::slice::from_ref(pr);
+    let there = post_once(forge, to, prs, name, Ok(content), None).await?;
+    let word = if there { "there" } else { "posted" };
+    let mut posted = vec![format!("{word} {pr} {name}")];
+    let account = run_account(forge).await?;
+    let there = comments_of(forge, prs)
+        .await?
+        .iter()
+        .any(|seen| seen.author == account && is_public_comment_of(&seen.body, comment));
+    if there {
+        posted.push(format!("commented {pr} there already"));
+    } else {
+        forge
+            .post_comment(pr, comment)
+            .await
+            .map_err(|error| error.to_string())?;
+        posted.push(format!("commented {pr}"));
+    }
+    Ok(posted)
+}
+
 /// `decide --dir <step dir> --round <q> --finding <n> --why <text> [--pr
 /// <first PR>]`: write the decision, log it, post the file and comment on
 /// the step's first PR; each part done once, so a run again after a
@@ -201,35 +233,12 @@ pub fn decide(args: &DecideArgs) -> Verb {
         args.finding, args.round
     );
     let posted = with_forge(&run.epic(), async |forge, _| {
-        let mut posted = Vec::new();
         let to = establish(forge, &run, &step, &pr, Some(args.round)).await?;
-        let prs = std::slice::from_ref(&pr);
-        let there = match post_once(forge, &to, prs, &name, Ok(content), None).await {
-            Ok(there) => there,
-            Err(Unposted::Pending(question)) => {
-                return Ok(Err(format!("pending {pr} {name} {question}")));
-            }
+        Ok(match post(forge, &to, &name, content, &comment).await {
+            Ok(posted) => Ok(posted),
+            Err(Unposted::Pending(question)) => Err(format!("pending {pr} {name} {question}")),
             Err(Unposted::Failed(why)) => return Err(why),
-        };
-        posted.push(format!(
-            "{} {pr} {name}",
-            if there { "there" } else { "posted" }
-        ));
-        let account = run_account(forge).await?;
-        let there = comments_of(forge, std::slice::from_ref(&pr))
-            .await?
-            .iter()
-            .any(|seen| seen.author == account && is_public_comment_of(&seen.body, &comment));
-        if there {
-            posted.push(format!("commented {pr} there already"));
-        } else {
-            forge
-                .post_comment(&pr, &comment)
-                .await
-                .map_err(|error| error.to_string())?;
-            posted.push(format!("commented {pr}"));
-        }
-        Ok(Ok(posted))
+        })
     })?;
     match posted {
         Ok(posted) => lines.extend(posted),
