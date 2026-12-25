@@ -459,12 +459,18 @@ pub fn set_test_endless_queue(endless: bool) {
 }
 
 /// How long a landing waits for its project's lock.
-fn queue_seconds() -> u64 {
-    #[cfg(test)]
-    if TEST_ENDLESS_QUEUE.with(std::cell::Cell::get) {
-        return u64::MAX;
-    }
+#[cfg(not(test))]
+const fn queue_seconds() -> u64 {
     limits::LANDING_QUEUE_SECONDS
+}
+
+#[cfg(test)]
+fn queue_seconds() -> u64 {
+    if TEST_ENDLESS_QUEUE.with(std::cell::Cell::get) {
+        u64::MAX
+    } else {
+        limits::LANDING_QUEUE_SECONDS
+    }
 }
 
 /// The landing's process: its pid names its locks and its ticket.
