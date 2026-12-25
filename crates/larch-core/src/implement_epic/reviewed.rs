@@ -242,39 +242,43 @@ struct Decision {
 }
 
 impl Decision {
-    /// The newest decision that closes finding `number` of round `last`'s
-    /// list: one made on that list, or on a finding of the same origins.
-    fn closing(files: &Files, last: u32, number: u32) -> Option<Self> {
-        let origins = finding_origin::of(files, last, number);
+    /// Every decision of the step, the newest round's first.
+    fn all(files: &Files) -> Vec<Self> {
         let mut rounds: Vec<(u32, &String)> = files
             .iter()
             .filter_map(|(name, text)| Some((numbered_file(name, "decided")?, text)))
             .collect();
         rounds.sort_unstable_by_key(|(round, _)| std::cmp::Reverse(*round));
-        rounds.into_iter().find_map(|(round, text)| {
-            let mut lines = text.lines();
-            while let Some(line) = lines.next() {
-                let Some((decided, _)) = numbered(line) else {
-                    continue;
-                };
-                let same = if round == last {
-                    decided == number
-                } else {
-                    let of = finding_origin::of(files, round, decided);
-                    matches!((&origins, of), (Some(open), Some(of)) if open.is_subset(&of))
-                };
-                if same {
-                    let fix = lines
-                        .take_while(|line| !line.starts_with("## "))
-                        .find_map(|line| line.strip_prefix("fix:"));
-                    return Some(Self {
+        let mut all: Vec<Self> = Vec::new();
+        for (round, text) in rounds {
+            let from = all.len();
+            for line in text.lines() {
+                if let Some((number, _)) = numbered(line) {
+                    all.push(Self {
                         round,
-                        number: decided,
-                        fix: fix.map(|fix| fix.trim().to_owned()),
+                        number,
+                        fix: None,
                     });
+                } else if let Some(fix) = line.strip_prefix("fix:")
+                    && let Some(last) = all[from..].last_mut()
+                {
+                    last.fix.get_or_insert_with(|| fix.trim().to_owned());
                 }
             }
-            None
+        }
+        all
+    }
+
+    /// The newest decision that closes finding `number` of round `last`'s
+    /// list: one made on that list, or on a finding of the same origins.
+    fn closing(files: &Files, last: u32, number: u32) -> Option<Self> {
+        let origins = finding_origin::of(files, last, number);
+        Self::all(files).into_iter().find(|decision| {
+            if decision.round == last {
+                return decision.number == number;
+            }
+            let of = finding_origin::of(files, decision.round, decision.number);
+            matches!((&origins, of), (Some(open), Some(of)) if open.is_subset(&of))
         })
     }
 
@@ -498,7 +502,14 @@ impl Local {
             .filter_map(|name| list_round(name))
             .max()
             .unwrap_or(newest);
-        let (unread_fix, decisions) = Self::dispositions(files, &names, last, capped, past_after)?;
+        let (unread_fix, mut decisions) =
+            Self::dispositions(files, &names, last, capped, past_after)?;
+        // A later round's list hides no decision: each keeps its last fix.
+        for decision in Decision::all(files) {
+            if decision.fix.is_some() && !decisions.contains(&decision) {
+                decisions.push(decision);
+            }
+        }
         let unread = exhausted.or_else(|| {
             unread_fix
                 .then(|| format!("findings-{last}.md"))
@@ -964,12 +975,19 @@ impl<F: RunForge + ?Sized> Gate<'_, F> {
                 "the rounds of the fix of {file} read other PRs than the step's"
             )));
         }
-        let fix = Fix {
+        let record = match inputs::of_round(self.step.files, last.round) {
+            Ok(record) => record,
+            Err(why) => return Ok(Err(why)),
+        };
+        if let Some(why) = record.and_then(|record| record.asked_of(prs).err()) {
+            return Ok(Err(why));
+        }
+        let of = |id: &str| Fix {
             round: last.round,
             file: file.clone(),
-            id: String::new(),
+            id: id.to_owned(),
         };
-        let (index, id) = match self.bind(&fix, &last.sha).await? {
+        let (index, id) = match self.bind(&of(""), &last.sha).await? {
             Ok(found) => found,
             Err(why) => return Ok(Err(why)),
         };
@@ -985,25 +1003,18 @@ impl<F: RunForge + ?Sized> Gate<'_, F> {
             let commits = self.forge.commits_between(&project, &from, &landed).await?;
             commits.contains(&id)
         };
-        if !its {
-            let landed = Fix {
-                round: last.round,
-                file: file.clone(),
-                id: landed,
-            };
-            let fix = Fix {
-                id: id.clone(),
-                ..fix
-            };
-            if !self.holds(pr, &project, &landed, &fix).await? {
-                return fault(&format!("is no commit of {pr} at {}", landed.id));
-            }
+        let fix = of(&id);
+        if !its && !self.holds(pr, &project, &of(&landed), &fix).await? {
+            return fault(&format!("is no commit of {pr} at {landed}"));
         }
         let before = &last.before[index];
         if before == "-" {
             return fault(&format!("is of {pr}, merged before the finding was kept"));
         }
-        if self.within(&project, &id, before).await? {
+        // Its change under another commit id was there as much.
+        if self.within(&project, &id, before).await?
+            || self.holds(pr, &project, &of(before), &fix).await?
+        {
             return fault(&format!(
                 "was in {pr} at {before} already, where the finding was kept"
             ));
@@ -1011,6 +1022,7 @@ impl<F: RunForge + ?Sized> Gate<'_, F> {
         if let Some(checked) = checked.map(|heads| &heads[index])
             && checked != "-"
             && !self.within(&project, &id, checked).await?
+            && !self.holds(pr, &project, &of(checked), &fix).await?
         {
             return fault(&format!("was not in {checked}, which its check read"));
         }

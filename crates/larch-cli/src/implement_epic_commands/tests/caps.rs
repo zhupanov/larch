@@ -6,7 +6,7 @@ mod caps_tests {
     use crate::implement_epic_commands::{
         BriefArgs, CheckWorkerArgs, DecideArgs, RoundFetchArgs,
         deciding::decide,
-        round_files::{round_count, round_review},
+        round_files::{round_count, round_review, write_carried},
         steps::{brief_at, check_worker},
     };
     use larch_core::implement_epic::{
@@ -105,6 +105,12 @@ mod caps_tests {
             state
                 .merge_bases
                 .insert(format!("{project}:{left}:{right}"), base.to_owned());
+        }
+        state
+            .histories
+            .insert(format!("{project}:{base}...{KEPT}"), vec![KEPT.to_owned()]);
+        for (id, line) in [(FIX, "fix"), (KEPT, "kept"), (CHECKED, "checked")] {
+            state.trees.insert(id.to_owned(), line.to_owned());
         }
         drop(state);
     }
@@ -321,20 +327,25 @@ mod caps_tests {
                 assert_eq!(bodies(&world, &pr), Vec::<String>::new());
             };
             answers(&format!("## 2. fixed in {FIX}\n"));
-            refused("answers-5.md does not answer finding 1 `fixed in <sha>`");
+            refused("answers-5.md does not answer finding 1 once, `fixed in <sha>`");
             answers(&format!("## 1. fixed in {KEPT}\n"));
             refused("already, where the finding was kept");
             answers(&format!("## 1. fixed in {FIX}\n"));
             history(&world, &pr, CHECKED, &[KEPT, CHECKED]);
-            {
-                // The PR's commits make other changes than the fix's.
-                let mut state = world.forge.state();
-                for (id, line) in [(FIX, "fix"), (KEPT, "kept"), (CHECKED, "checked")] {
-                    state.trees.insert(id.to_owned(), line.to_owned());
-                }
-            }
             refused(&format!("is no commit of {pr}"));
-            history(&world, &pr, CHECKED, &[KEPT, FIX, CHECKED]);
+            // The change of the head the finding was kept at, under a new id.
+            {
+                let mut state = world.forge.state();
+                state.trees.insert(FIX.to_owned(), "kept".to_owned());
+                let project = pr.split(['#', '!']).next().expect("project");
+                let parents = state.parents[&format!("{project}@{KEPT}")].clone();
+                state.parents.insert(format!("{project}@{FIX}"), parents);
+                drop(state);
+            }
+            refused("already, where the finding was kept");
+            let landed = "e".repeat(40);
+            history(&world, &pr, CHECKED, &[KEPT, CHECKED]);
+            history(&world, &pr, &landed, &[KEPT, FIX, &landed]);
             let project = pr.split(['#', '!']).next().expect("project");
             world
                 .forge
@@ -342,6 +353,24 @@ mod caps_tests {
                 .merge_bases
                 .insert(format!("{project}:{FIX}:{CHECKED}"), KEPT.to_owned());
             refused("which its check read");
+        }
+    }
+
+    /// #9766: a carried decision nothing verified neither skips the proof nor
+    /// is posted, and a carried answer is no last fix.
+    #[test]
+    fn decide_takes_no_carried_copy() {
+        for kind in KINDS {
+            let (world, pr) = world(kind);
+            kept_and_short(&world);
+            write_carried(&dir(&world), &["answers-5.md".to_owned()]).expect("carried");
+            let fault = decide(&args(&world, "x")).expect_err("carried answer");
+            assert!(fault.contains("does not answer finding 1"), "{fault}");
+            fs::write(dir(&world).join("decided-7.md"), "## 1. x\n").expect("decided");
+            write_carried(&dir(&world), &["decided-7.md".to_owned()]).expect("carried");
+            let fault = decide(&args(&world, "x")).expect_err("carried decision");
+            assert!(fault.contains("decided-7.md is a carried copy"), "{fault}");
+            assert_eq!(bodies(&world, &pr), Vec::<String>::new());
         }
     }
 

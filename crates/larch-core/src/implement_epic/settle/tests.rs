@@ -125,9 +125,20 @@ mod settle_tests {
             "findings-1.md".to_owned(),
             "## 1. not blocking: x\n".to_owned(),
         );
-        refused(&files, 1, want);
-        files.insert("answers-1.md".to_owned(), "## 1. later\n".to_owned());
+        // A list compiled under an earlier larch stays, answered or not.
         assert!(settle(1, &files, false).is_ok());
+        files.insert("inputs-1.md".to_owned(), "round: 1\n".to_owned());
+        assert!(settle(1, &files, false).is_ok());
+        // From this larch's first record on, no answer and no round frees one.
+        let held = inputs::Inputs::default().text();
+        files.insert("inputs-1.md".to_owned(), held);
+        refused(&files, 1, want);
+        files.insert("answers-1.md".to_owned(), String::new());
+        files.insert(
+            "findings-2.md".to_owned(),
+            "## 1. blocking: the job test failed\n".to_owned(),
+        );
+        refused(&files, 1, want);
     }
 
     #[test]

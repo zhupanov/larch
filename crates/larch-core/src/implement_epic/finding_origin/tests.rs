@@ -44,6 +44,40 @@ mod finding_origin_tests {
         assert_eq!(of(&files, 3, 4), Some(Origins::from([(3, 4)])));
     }
 
+    /// The whole check tells its source: only a check of the review can
+    /// settle 2, whatever the open heading says.
+    #[test]
+    fn a_check_has_the_source_its_checkers_files_make_it_of() {
+        for ending in ["1", "2"] {
+            let open = format!("## 1. blocking: a (open after round {ending})");
+            let mut files = files(&[
+                (
+                    "findings-1-codex.md",
+                    "heads: x\n## 1. blocking: a\n## 2. blocking: b\n",
+                ),
+                (
+                    "triage-1.md",
+                    "reviewers: codex\n## 1. accepted: a\nraised: codex-1\nseverity: blocking\n## 2. accepted: b\nraised: codex-2\nseverity: blocking\n",
+                ),
+                (
+                    "findings-1.md",
+                    "heads: x\n## 1. blocking: a\n## 2. blocking: b\n",
+                ),
+                ("findings-2.md", "## 1. blocking: the job ci failed\nu\n"),
+            ]);
+            files.insert(
+                "findings-3-codex.md".to_owned(),
+                format!("heads: y\nsettled: 2\nlater: none\n{open}\nshort\n"),
+            );
+            files.insert(
+                "findings-3.md".to_owned(),
+                format!("heads: y\nsettled: 2\nlater: none\n{open}\nraised by: codex\nshort\n"),
+            );
+            assert_eq!(checks::verify(3, &files), Ok(()));
+            assert_eq!(of(&files, 3, 1), Some(Origins::from([(1, 1)])));
+        }
+    }
+
     #[test]
     fn a_panels_item_keeps_every_origin_it_raises() {
         let mut files = step();

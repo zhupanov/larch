@@ -8,7 +8,7 @@
 //! owner never counts votes. It reads only the files it is given; the CLI
 //! reads them from the step directory in one scan.
 
-use super::{caps, finding_origin, rounds, timeline::Settled};
+use super::{caps, finding_origin, inputs, rounds, timeline::Settled};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The owner's party name.
@@ -18,11 +18,11 @@ pub const OWNER: &str = "owner";
 pub const STAND_IN: &str = "opus";
 
 /// Whether `settle` reads a file of this name: a findings, check, triage,
-/// vote or answers file, or a round's record.
+/// or vote file, or a round's record.
 #[must_use]
 pub fn reads(name: &str) -> bool {
     rounds::is_round_file_name(name)
-        && (["findings-", "after-", "triage-", "vote-", "answers-"]
+        && (["findings-", "after-", "triage-", "vote-"]
             .iter()
             .any(|prefix| name.starts_with(prefix))
             || (name.starts_with("inputs-") && rounds::round_of_any(name).is_some()))
@@ -267,15 +267,10 @@ fn last_check(round: u32, files: &BTreeMap<String, String>) -> Option<BTreeMap<u
         .map(|text| findings(text))
 }
 
-/// Whether round `round`'s triage was completed: its list was answered, or a
-/// later round followed. A triage from before the severity rule stays as it is.
+/// Whether round `round`'s triage was completed before the severity rule: its
+/// list is compiled, and no record up to it is of a larch with the rule.
 fn completed(round: u32, files: &BTreeMap<String, String>) -> bool {
-    files.contains_key(&format!("findings-{round}.md"))
-        && files.keys().any(|name| {
-            *name == format!("answers-{round}.md")
-                || (!name.starts_with("inputs-")
-                    && rounds::round_of_any(name).is_some_and(|later| later > round))
-        })
+    files.contains_key(&format!("findings-{round}.md")) && !inputs::holds_severity(files, round)
 }
 
 /// An accepted item keeps the highest severity its raisers gave: a lower one

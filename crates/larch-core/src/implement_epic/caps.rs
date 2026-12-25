@@ -11,7 +11,7 @@ use super::{
     answers,
     checks::Files,
     finding_origin::{self, Origins},
-    reviewed, rounds,
+    inputs, reviewed, rounds,
 };
 use std::{collections::BTreeMap, fmt::Write as _};
 
@@ -217,13 +217,14 @@ fn fix_of(
         .and_then(|text| {
             let line = text.lines().filter_map(answers::numbered);
             let mut given = line.filter(|(n, _)| *n == number);
-            given.next()?.1.strip_prefix("fixed in ")
+            let (_, first) = given.next()?;
+            given.next().is_none().then_some(first)?.strip_prefix("fixed in ")
         })
         .map(reviewed::first_word)
         .filter(|sha| reviewed::names_commit(sha))
         .ok_or_else(|| {
             format!(
-                "{name} does not answer finding {number} `fixed in <sha>`: a finding is decided alone only once its last fix is made; if it can't be made, escalate"
+                "{name} does not answer finding {number} once, `fixed in <sha>`: a finding is decided alone only once its last fix is made; if it can't be made, escalate"
             )
         })?;
     let before = before.ok_or_else(|| {
@@ -290,16 +291,23 @@ pub fn last_fix(files: &Files, round: u32, number: u32, migrated: bool) -> Resul
     };
     // Only a check after the panel carries the finding past it.
     let its_check = panel < round;
-    if panel == round && cap_rounds(files, migrated).len() < REVIEW_CAP {
+    // The rounds before the panel tell whether its fix was due a check: a
+    // later one that used the step's last round takes none away.
+    let ran = cap_rounds(files, migrated);
+    if panel == round && ran.iter().filter(|ran| **ran < panel).count() < REVIEW_CAP {
         return Err(format!(
-            "the step has a review round left, so finding {number}'s last fix is due a check: decide it in the round of the check that holds the fix short"
+            "the step had a review round left, so finding {number}'s last fix was due a check: decide it in the round of the check that holds the fix short"
         ));
     }
     let heads = |name: String| files.get(&name).and_then(|text| reviewed::heads_line(text));
-    let before = heads(format!("triage-{panel}.md")).or_else(|| {
-        finding_origin::last_check(files, panel)
-            .and_then(|check| heads(format!("findings-{check}.md")))
-    });
+    // What the panel read is where the finding was kept; its triage may be older.
+    let before = inputs::of_round(files, panel)?
+        .map(|record| record.heads())
+        .or_else(|| heads(format!("triage-{panel}.md")))
+        .or_else(|| {
+            finding_origin::last_check(files, panel)
+                .and_then(|check| heads(format!("findings-{check}.md")))
+        });
     let checked = if its_check {
         Some(reviewed::heads_line(text).ok_or_else(|| {
             format!("{findings} gives no heads its check read, so it does not show that it read the last fix")

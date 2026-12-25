@@ -11,8 +11,8 @@ use super::{
     bindings,
     checkpoint::migrated,
     read_file,
-    round_files::{RoundLock, comments_of, counting, run_account},
-    steps::{settle_files, step_of},
+    round_files::{RoundLock, comments_of, counting, evidence_files, run_account},
+    steps::step_of,
     write_atomic,
 };
 use larch_core::implement_epic::{
@@ -52,18 +52,17 @@ fn logged(log: &str, text: &str) -> bool {
         .any(|entry| entry.phase == "decided" && entry.text == text)
 }
 
-/// The step's files `decide` reads: `settle`'s, and round `round`'s decisions.
+/// The step's files `decide` reads, as the gate reads them. A carried copy no
+/// fetch verified is no evidence, and a round's decisions are never added to one.
 fn files_of(dir: &Path, step: &str, round: u32) -> Result<Files, String> {
-    let mut files = settle_files(dir)?;
-    drop_strays(step, &mut files);
+    let mut files = evidence_files(dir)?;
     let name = format!("decided-{round}.md");
-    match fs::read_to_string(dir.join(&name)) {
-        Ok(text) => {
-            files.insert(name, text);
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(format!("{}: {error}", dir.join(&name).display())),
+    if !files.contains_key(&name) && dir.join(&name).exists() {
+        return Err(format!(
+            "{name} is a carried copy nothing verified: run `round-fetch` first"
+        ));
     }
+    drop_strays(step, &mut files);
     Ok(files)
 }
 

@@ -508,6 +508,23 @@ fn present(files: &Files, round: u32) -> Vec<String> {
         .collect()
 }
 
+/// Whether round `into`'s checkers' files, as a check of round `source`'s
+/// findings, make its `list`.
+///
+/// # Errors
+/// Why they don't.
+pub(super) fn made_of(files: &Files, source: u32, into: u32, list: &str) -> Result<(), String> {
+    let shares = original(files, source, into)?;
+    let shares = shares.map_or_else(|| plan(source, &present(files, into), files), Ok)?;
+    let made = combine(source, into, &shares, files)?;
+    if made.text.trim_end() == list.trim_end() {
+        return Ok(());
+    }
+    Err(format!(
+        "findings-{into}.md is not what `checks merge` makes of its checkers' files"
+    ))
+}
+
 /// Hold round `into`'s `findings-<into>.md` to its checkers' files: it is what
 /// [`merge`] makes of them. A check after agreement with no list is left to its
 /// `exhausted-<into>.md`.
@@ -532,15 +549,8 @@ pub fn verify(into: u32, files: &Files) -> Result<(), String> {
     let sources = known.map_or_else(|| sources(files, into), |source| vec![source]);
     let mut faults = Vec::new();
     for source in &sources {
-        let made = original(files, *source, into)
-            .and_then(|shares| {
-                shares.map_or_else(|| plan(*source, &present(files, into), files), Ok)
-            })
-            .and_then(|shares| combine(*source, into, &shares, files));
-        let why = match made {
-            Ok(made) if made.text.trim_end() == list.trim_end() => return Ok(()),
-            Ok(_) => format!("{name} is not what `checks merge` makes of its checkers' files"),
-            Err(why) => why,
+        let Err(why) = made_of(files, *source, into, list) else {
+            return Ok(());
         };
         faults.push(if sources.len() > 1 {
             format!("as a check of findings-{source}.md, {why}")

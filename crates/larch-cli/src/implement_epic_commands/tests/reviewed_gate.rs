@@ -511,6 +511,8 @@ mod reviewed_gate_tests {
                 "decided-4.md",
                 &format!("## 1. the issue rules it out\nfix: {fix} {}\n", gate.pr),
             );
+            gate.change(&read, "the read change");
+            gate.change(&fix, "the fix");
             {
                 let mut state = gate.world.forge.state();
                 let base = state.changes[&gate.pr].base.clone();
@@ -521,7 +523,10 @@ mod reviewed_gate_tests {
                 );
                 state
                     .merge_bases
-                    .insert(format!("{project}:{fix}:{read}"), read);
+                    .insert(format!("{project}:{fix}:{read}"), read.clone());
+                state
+                    .histories
+                    .insert(format!("{project}:{base}...{read}"), vec![read]);
                 drop(state);
             }
             assert_eq!(
@@ -534,6 +539,19 @@ mod reviewed_gate_tests {
             assert_eq!(blocked.code, 4, "{:?}", blocked.lines);
             assert!(
                 blocked.lines[0].contains("answers-4.md does not answer finding 1"),
+                "{:?}",
+                blocked.lines
+            );
+            // A later round's list, with nothing open, hides no decision.
+            gate.file(
+                "findings-5.md",
+                &format!("heads: {fix}\n## 1. blocking: the job test failed\nx\n"),
+            );
+            gate.file("answers-5.md", "## 1. disputed: the runner was lost\n");
+            let blocked = gate.verb(&fix, false).expect("blocked");
+            assert_eq!(blocked.code, 4, "{:?}", blocked.lines);
+            assert!(
+                blocked.lines[0].contains("decided-4.md decides finding 1, and answers-4.md"),
                 "{:?}",
                 blocked.lines
             );

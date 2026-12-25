@@ -237,6 +237,7 @@ mod caps_tests {
                 Some("## 2. fixed in abc1234\n"),
                 Some("## 1. disputed: no\n"),
                 Some("## 1. fixed in soon\n"),
+                Some("## 1. fixed in abc1234\n## 1. disputed: no\n"),
             ] {
                 let mut files = step();
                 files.remove(answers);
@@ -246,7 +247,7 @@ mod caps_tests {
                 let fault = last_fix(&files, round, 1, false).expect_err("no fix");
                 assert!(
                     fault.contains(&format!(
-                        "{answers} does not answer finding 1 `fixed in <sha>`"
+                        "{answers} does not answer finding 1 once, `fixed in <sha>`"
                     )),
                     "{fault}"
                 );
@@ -257,19 +258,36 @@ mod caps_tests {
         assert_eq!(fix.before, ["c".repeat(40)]);
         assert_eq!(fix.checked, Some(vec!["e".repeat(40)]));
         assert_eq!(last_fix(&step(), 5, 1, false).expect("fix").checked, None);
+        // What the panel read, as its record says, before its triage's heads.
+        let mut files = step();
+        let record = inputs::Inputs {
+            step: "s1".to_owned(),
+            round: 5,
+            role: inputs::PANEL.to_owned(),
+            prs: vec![
+                inputs::PrInput::parse(&format!(
+                    "o/r#7\topen\t{}\tb\to/r\tx\tmain\tt\t-",
+                    "9".repeat(40)
+                ))
+                .expect("pr"),
+            ],
+            ..inputs::Inputs::default()
+        };
+        files.insert("inputs-5.md".to_owned(), record.text());
+        let fix = last_fix(&files, 7, 1, false).expect("fix");
+        assert_eq!(fix.before, ["9".repeat(40)]);
     }
 
     /// #9766: the panel's list takes no decision while a check is due.
     #[test]
     fn a_due_check_must_hold_the_last_fix_short() {
         let mut files = step();
-        for m in [3, 7] {
-            files.remove(&format!("findings-{m}.md"));
-        }
+        // A later check that takes the step's last round changes nothing.
+        files.remove("findings-3.md");
         let four = files["findings-4.md"].replace("round 3", "round 1");
         files.insert("findings-4.md".to_owned(), four);
         let fault = last_fix(&files, 5, 1, false).expect_err("a check is due");
-        assert!(fault.contains("is due a check"), "{fault}");
+        assert!(fault.contains("was due a check"), "{fault}");
     }
 
     /// #9766: two findings printed as 1 each have their own check count and

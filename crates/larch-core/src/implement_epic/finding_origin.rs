@@ -49,7 +49,8 @@ pub fn last_check(files: &Files, round: u32) -> Option<u32> {
 }
 
 /// The rounds whose list the check of round `round` may have checked: the
-/// one its record or its mark names, else those its files leave possible.
+/// one its record or its mark names, else those its files leave possible, and
+/// of these the ones its checkers' files make its list of, where they tell.
 fn sources(files: &Files, round: u32) -> Vec<u32> {
     let list = files.get(&format!("findings-{round}.md"));
     let mark = files.get(&format!("after-{round}.md"));
@@ -58,7 +59,18 @@ fn sources(files: &Files, round: u32) -> Vec<u32> {
         Ok(record) => record.and_then(|record| record.source),
     }
     .or_else(|| mark.or(list).and_then(|text| rounds::after_of(text)));
-    named.map_or_else(|| checks::sources(files, round), |source| vec![source])
+    if let Some(source) = named {
+        return vec![source];
+    }
+    let possible = checks::sources(files, round);
+    let made: Vec<u32> = possible
+        .iter()
+        .copied()
+        .filter(|source| {
+            list.is_some_and(|list| checks::made_of(files, *source, round, list).is_ok())
+        })
+        .collect();
+    if made.is_empty() { possible } else { made }
 }
 
 /// The origins of finding `number` of `findings-<round>.md`.
