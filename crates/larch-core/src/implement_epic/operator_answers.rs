@@ -719,7 +719,7 @@ mod tests {
         ];
         let text = render_bound(&rows);
         assert!(text.starts_with(&format!("{BOUND_HEADER}\n")), "{text}");
-        assert_eq!(parse_bound(&text), Ok(rows.clone()));
+        assert_eq!(parse_bound(&text), Ok(rows));
         assert!(parse_bound("run\tref\n").is_err());
         assert!(parse_bound(&format!("{BOUND_HEADER}\na\tb\n")).is_err());
     }
@@ -762,7 +762,7 @@ mod tests {
         assert!(text.starts_with(&format!(
             "{ANSWERED_HEADER}\n/r/1\tq3\t-\t-\t-\t-\tGo ahead"
         )));
-        assert_eq!(parse_answered(&text), Ok(rows.clone()));
+        assert_eq!(parse_answered(&text), Ok(rows));
         assert!(parse_answered("run\n").is_err());
     }
 

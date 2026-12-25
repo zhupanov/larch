@@ -172,9 +172,7 @@ fn start_run_with(args: &StartRunArgs, epic: &str, limit: Option<&RunLimit>) -> 
             }
             None => lines.push("state none".to_owned()),
         }
-        if let (Some(dir), 2) = (&args.loop_dir, args.protocol) {
-            relist(&run, dir)?;
-        }
+        relist(&run, args)?;
         let limit_at = lines.len();
         if let Some(limit) = limit {
             allowance::open(&run, limit)?;
@@ -199,10 +197,14 @@ fn start_run_with(args: &StartRunArgs, epic: &str, limit: Option<&RunLimit>) -> 
     })
 }
 
-/// List again in `run` each answered question of an earlier session of the
-/// loop `dir` that ended before it published it, so that a settle finds it.
-fn relist(run: &Run, dir: &std::path::Path) -> Result<(), String> {
-    if !dir.is_dir() {
+/// Protocol 2: list again in `run` each answered question of an earlier
+/// session of the loop that ended before it published it, so that a settle
+/// finds it.
+fn relist(run: &Run, args: &StartRunArgs) -> Result<(), String> {
+    let Some(dir) = args.loop_dir.as_deref().filter(|dir| dir.is_dir()) else {
+        return Ok(());
+    };
+    if args.protocol != 2 {
         return Ok(());
     }
     let (table, mut rows) = (run.table()?, run.waiting()?);
