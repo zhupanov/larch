@@ -318,10 +318,12 @@ mod panel_tests {
         assert_eq!(check_session(Some("a"), Some("a")), None);
     }
 
+    const RESUMED: &str = "0199a213-81c0-7800-8aa1-bbab2a035a53";
+
     fn ended<'a>(status: i32, resumed: bool, answer: &'a str, error_text: &'a str) -> CallEnd<'a> {
         CallEnd {
             status: Some(status),
-            resumed,
+            resumed: resumed.then_some(RESUMED),
             answer,
             error_text,
             seconds: "0.5",
@@ -356,21 +358,13 @@ mod panel_tests {
             classify(&ended(1, true, "", "No session slots available")),
             Outcome::Capacity
         );
-        let with_tokens = CallEnd {
-            usage: PanelUsage {
-                input: 3,
-                ..PanelUsage::default()
-            },
-            ..ended(2, true, "", "boom\nmore")
-        };
         assert_eq!(
-            classify(&with_tokens),
+            classify(&ended(2, true, "", "boom\nmore")),
             Outcome::Failed {
                 status: Some(2),
                 detail: "boom".to_owned(),
             }
         );
-        assert_eq!(classify(&ended(1, true, "", "")), Outcome::SessionLost);
         let first = classify(&ended(1, false, "", ""));
         assert_eq!(first.reason(), "exit 1");
         assert!(!first.starts_new_session());
@@ -379,14 +373,7 @@ mod panel_tests {
             ..ended(0, false, "", "")
         };
         assert_eq!(classify(&signalled).reason(), "killed by a signal");
-        let empty_answer = CallEnd {
-            usage: PanelUsage {
-                input: 888,
-                output: 83,
-                ..PanelUsage::default()
-            },
-            ..ended(0, true, "", "")
-        };
+        let empty_answer = ended(0, true, "", "");
         assert_eq!(
             classify(&empty_answer),
             Outcome::Failed {
@@ -408,6 +395,52 @@ mod panel_tests {
         assert!(Outcome::NoSession.earns_retry());
         assert!(!Outcome::Stopped.earns_retry());
         assert!(!Outcome::Answered.earns_retry());
+    }
+
+    /// #9783: only the CLI's own error that names the session loses it.
+    #[test]
+    fn only_the_session_named_missing_is_lost() {
+        // An empty answer or a transport error says nothing of the session.
+        for (answer, error) in [
+            ("", ""),
+            ("", "stream disconnected before completion"),
+            ("", "thread resume failed: host not found"),
+            ("", "thread 'main' panicked: configuration file not found"),
+            ("", "resuming the session\nerror: host not found"),
+            ("", "session\nnot found"),
+            ("", "chat 'chat-123' not found"),
+            ("", "thread 0199a213-81c0-7800-8aa1-000000000000 not found"),
+            ("The chat not found error; no conversation found.", ""),
+        ] {
+            let kept = classify(&ended(1, true, answer, error));
+            assert!(matches!(kept, Outcome::Failed { .. }), "{kept:?}");
+            assert!(!kept.starts_new_session());
+        }
+        for error in [
+            "chat not found",
+            "Error: no such session",
+            "thread not found: 0199a213-81c0-7800-8aa1-bbab2a035a53",
+            "thread 0199a213-81c0-7800-8aa1-bbab2a035a53 not found",
+            "no rollout found for thread id 0199a213-81c0-7800-8aa1-bbab2a035a53",
+            "Session with ID \"0199a213-81c0-7800-8aa1-bbab2a035a53\" does not exist",
+        ] {
+            let lost = classify(&ended(1, true, "", error));
+            assert_eq!(lost, Outcome::SessionLost, "{error}");
+        }
+        // A Cursor chat's id need be no UUID, and its case counts.
+        for (error, is_lost) in [
+            ("chat 'chat-123' not found", true),
+            ("Chat chat-123 does not exist", true),
+            ("chat 'chat-1234' not found", false),
+            ("chat 'CHAT-123' not found", false),
+            ("chat host not found", false),
+        ] {
+            let cursor = CallEnd {
+                resumed: Some("chat-123"),
+                ..ended(1, true, "", error)
+            };
+            assert_eq!(classify(&cursor).starts_new_session(), is_lost, "{error}");
+        }
     }
 
     #[test]
