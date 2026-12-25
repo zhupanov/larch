@@ -64,6 +64,10 @@ pub const LEDGER: &str = "sessions.tsv";
 pub const TRIPWIRE: &str = "tripwire";
 /// A run's `approvals` lines of what its last restore left lifted (#9795).
 pub const APPROVALS_LEFT: &str = "approvals-left";
+/// The loop's record of an end that stopped it although its session's verdict
+/// would go on: the session's id and why, [`CANCELLED`] or `blocked` (#9795).
+pub const STOPPED: &str = "stopped";
+const CANCELLED: &str = "cancelled";
 
 fn read(dir: &Path, name: &str) -> String {
     fs::read_to_string(dir.join(name)).unwrap_or_default()
@@ -139,6 +143,27 @@ pub(super) fn answered(dir: &Path) -> bool {
     !read(dir, "answers.md").trim().is_empty()
 }
 
+/// Why the end of the last of `rows` stopped the loop in `dir` although its
+/// verdict would go on, `None` when it did not. A record of another session
+/// says nothing of this one.
+///
+/// # Errors
+/// Names the record when it is there and can't be read.
+pub(super) fn stopped(dir: &Path, rows: &[LedgerRow]) -> Result<Option<String>, String> {
+    let text = super::granting::read_ledger(&dir.join(STOPPED))?;
+    Ok(text
+        .trim()
+        .split_once(' ')
+        .filter(|(id, _)| rows.last().is_some_and(|row| row.id == *id))
+        .map(|(_, why)| why.to_owned()))
+}
+
+/// Whether the loop in `dir`, whose ledger is `rows`, goes on.
+fn running(dir: &Path, rows: &[LedgerRow]) -> Result<bool, String> {
+    let stopped = stopped(dir, rows)?.is_some();
+    Ok(ledger_running(rows, answered(dir), stopped))
+}
+
 /// Whether version 58's loop in `dir` is still running: never once its
 /// `ended` file is there (#9212 rule 6), whatever its newest hand-back says.
 pub(super) fn v58_dir_running(dir: &Path) -> bool {
@@ -180,7 +205,7 @@ pub fn resume_tail(dir: &Path, epic: &str, body: Option<&str>) -> [String; 2] {
     let rows = ledger(dir).unwrap_or_default();
     let Some(last) = rows
         .last()
-        .filter(|_| !ledger_running(&rows, answered(dir)))
+        .filter(|_| !running(dir, &rows).unwrap_or(false))
     else {
         return [String::new(), String::new()];
     };
@@ -231,7 +256,7 @@ pub fn locate(scratch: &Path, host: &str, epic: &str) -> Result<Located, String>
                 dir.display()
             ));
         }
-        if pin_of(&dir)? == Some(2) && ledger_running(&ledger(&dir)?, answered(&dir)) {
+        if pin_of(&dir)? == Some(2) && running(&dir, &ledger(&dir)?)? {
             return Ok(Located::Two {
                 dir,
                 new_loop: false,
@@ -738,6 +763,8 @@ pub fn start_session(
     // The session is issued: the last end's questions are its to settle now.
     // A file that can't be removed is no reason to refuse an issued session.
     let _ = remove_asked(dir);
+    // The last end's stop is over; its session's verdict stays in the ledger.
+    let _ = remove_file(&dir.join(STOPPED));
     let mut lines = vec![
         "protocol\t2".to_owned(),
         format!("loop\t{}", dir.display()),
@@ -1169,12 +1196,13 @@ pub fn questions(run: Option<&Path>) -> Vec<WaitingRow> {
 /// ledger lock.
 /// `epic_now` reads the epic, needed only to test whether a stopped session's
 /// continuation reached its description, and whether a `done` session closed
-/// it. After the first line of every end but `start` and `done`,
-/// [`explain`] says what stopped the session, its commands under the plugin
-/// `root`; a `done` end removes the loop's kept limit. With `cancel`, the
-/// operator's cancellation, an end that would go on or ask, or that has no
-/// valid hand-back, is `stop cancelled`; any other stands (#9795). Also how
-/// the end closes the invocation, if it does.
+/// it. After the first line of every end but `start`, [`Ended::tell`] says
+/// what stopped the session, its commands under the plugin `root`; a `done`
+/// end removes the loop's kept limit. With `cancel`, the operator's
+/// cancellation, an end that would go on or ask, or that has no valid
+/// hand-back, is `stop cancelled`; any other stands, and an end run again
+/// after a cancellation is cancelled too (#9795). Also how the end closes the
+/// invocation, if it does.
 ///
 /// # Errors
 /// Fails on a ledger lock that can't be taken, a malformed or empty
@@ -1203,6 +1231,7 @@ pub fn conclude(
     let previous_broken = broke_before(&rows, at);
     let limited = loop_limit(dir, &epic, &rows);
     let grants = Evidence::<Grant>::read(dir)?;
+    let cancel = cancel || stopped(dir, &rows)?.as_deref() == Some(CANCELLED);
     remove_asked(dir)?;
     let keep = |own: Option<&Path>| keep_questions(dir, own, &epic, n, &id);
     let left = || match limited {
@@ -1218,6 +1247,7 @@ pub fn conclude(
         &epic,
         epic_now,
     )?;
+    let own = read.as_ref().ok().map(|back| PathBuf::from(&back.run));
     let (mut lines, verdict, why, continuation) = match read {
         Err(why) => {
             let resume = previous_broken
@@ -1254,9 +1284,11 @@ pub fn conclude(
             (lines, handback.verdict.as_str().to_owned(), why, file)
         }
     };
+    let mut stop = None;
     if let Some(resume) = cancelled
         && (goes_on(&lines) || verdict == BROKEN)
     {
+        stop = Some(CANCELLED);
         // A valid hand-back's own last line names its continuation.
         let resume = lines.pop().filter(|_| verdict != BROKEN).unwrap_or(resume);
         lines = vec![
@@ -1264,14 +1296,18 @@ pub fn conclude(
             resume,
         ];
     }
-    let mut waits = false;
-    if !lines[0].starts_with("start") && !lines[0].starts_with("done") {
-        let run = session_run(dir, None, &epic, n, &id);
-        let said = explain(dir, &epic, &rows, run.as_deref(), &verdict, &why, root);
-        waits = said.is_empty()
-            && !why.starts_with(FAILED)
-            && run.is_some_and(|dir| Run { dir }.waiting().is_ok_and(|rows| !rows.is_empty()));
-        lines.splice(1..1, said);
+    let ended = Ended {
+        dir,
+        epic: &epic,
+        rows: &rows,
+        run: session_run(dir, own.as_deref(), &epic, n, &id),
+        verdict: &verdict,
+        why: &why,
+        root,
+    };
+    let (waits, held) = ended.tell(&mut lines);
+    if held {
+        stop = Some(SessionVerdict::Blocked.as_str());
     }
     // The loop's end with no next session ends its standing grants (#9203).
     if !goes_on(&lines) {
@@ -1281,6 +1317,10 @@ pub fn conclude(
     rows[at].why = why;
     if let Some(file) = continuation {
         rows[at].continuation = file;
+    }
+    match stop {
+        Some(why) => write_atomic(&dir.join(STOPPED), &format!("{id} {why}\n"))?,
+        None => remove_file(&dir.join(STOPPED))?,
     }
     write_atomic(&dir.join(LEDGER), &render_ledger(&rows))?;
     let terminal = Terminal::of(&lines, waits);
@@ -1388,52 +1428,93 @@ fn limit_table(dir: &Path, rows: &[LedgerRow], run: &str) -> Vec<String> {
         )
 }
 
-/// What stopped the session of the last of `rows`, whose run is `run`, from
-/// its own records (#9795): first the approvals its last restore left lifted
-/// and the `restore` command, then the trip, when it kept one or its
-/// `verdict` is `tripwire`, with a `raise` command where a limit can help. A
-/// session the outstanding restore stopped again names the trip of the
-/// earlier session it stopped.
-fn explain(
-    dir: &Path,
-    epic: &str,
-    rows: &[LedgerRow],
-    run: Option<&Path>,
-    verdict: &str,
-    why: &str,
-    root: Option<&str>,
-) -> Vec<String> {
-    let mut lines = approvals_left(run, why);
-    let outstanding = !lines.is_empty();
-    if outstanding {
-        lines.push(restore_line(root));
-    }
-    let trips = |run: &Path| run.join("tripped").exists();
-    let tripwire = SessionVerdict::Tripwire.as_str();
-    if verdict == tripwire || run.is_some_and(trips) {
-        let session = rows.last().map_or(0, |row| row.session);
-        lines.extend(trip_lines(run, session, root));
-    } else if outstanding {
-        for row in rows.iter().rev().skip(1) {
-            let earlier = session_run(dir, None, epic, row.session, &row.id);
-            if approvals_left(earlier.as_deref(), &row.why).is_empty() {
-                break;
-            }
-            if row.verdict == tripwire || earlier.as_deref().is_some_and(trips) {
-                lines.extend(trip_lines(earlier.as_deref(), row.session, root));
-                break;
-            }
-        }
-    }
-    lines
+/// A session's end, for what its own records say stopped it (#9795).
+struct Ended<'a> {
+    dir: &'a Path,
+    epic: &'a str,
+    /// The ledger, the session's row last.
+    rows: &'a [LedgerRow],
+    /// The hand-back's run, else the session's newest.
+    run: Option<PathBuf>,
+    verdict: &'a str,
+    why: &'a str,
+    /// The plugin root of the commands it names.
+    root: Option<&'a str>,
 }
 
-/// The `approvals` lines of what `run`'s last restore left lifted. A run of
-/// an earlier release kept none: its hand-back's `why` names it.
+impl Ended<'_> {
+    /// Put what stopped the session after the first of `lines`, none at a
+    /// `start`: first the approvals its last restore left lifted and the
+    /// `restore` command, which a `done` end tells alone, then [`Self::trip`].
+    /// While approvals are left lifted no question is asked: an `ask` is a
+    /// `stop blocked`, its questions kept for the resumed loop. Whether a
+    /// `blocked` end waits for a person and no failure caused it, and whether
+    /// its questions were held back so.
+    fn tell(&self, lines: &mut Vec<String>) -> (bool, bool) {
+        if lines[0].starts_with("start") {
+            return (false, false);
+        }
+        let run = self.run.as_deref();
+        let mut said = approvals_left(run, self.why);
+        let outstanding = !said.is_empty();
+        if outstanding {
+            said.push(restore_line(self.root));
+        }
+        let held = outstanding && lines[0].starts_with("ask");
+        if held {
+            lines[0] = format!("stop\tblocked\t{}", self.why);
+            lines.retain(|line| !line.starts_with("question\t"));
+        }
+        if !lines[0].starts_with("done") {
+            said.extend(self.trip(outstanding));
+        }
+        let open = |run: &Path| {
+            let run = Run {
+                dir: run.to_path_buf(),
+            };
+            run.waiting().is_ok_and(|rows| !rows.is_empty())
+        };
+        let waits = said.is_empty() && !self.why.starts_with(FAILED) && run.is_some_and(open);
+        lines.splice(1..1, said);
+        (waits, held)
+    }
+
+    /// The trip, when the session kept one or its verdict is `tripwire`,
+    /// with a `raise` command where a limit can help. A session that an
+    /// `outstanding` restore stopped again names the trip of the earlier
+    /// session it stopped.
+    fn trip(&self, outstanding: bool) -> Vec<String> {
+        let trips = |run: &Path| run.join("tripped").exists();
+        let tripwire = SessionVerdict::Tripwire.as_str();
+        let run = self.run.as_deref();
+        if self.verdict == tripwire || run.is_some_and(trips) {
+            let session = self.rows.last().map_or(0, |row| row.session);
+            return trip_lines(run, session, self.root);
+        }
+        if !outstanding {
+            return Vec::new();
+        }
+        for row in self.rows.iter().rev().skip(1) {
+            let own = handback_run(self.dir, row.session);
+            let run = session_run(self.dir, own.as_deref(), self.epic, row.session, &row.id);
+            if approvals_left(run.as_deref(), &row.why).is_empty() {
+                break;
+            }
+            if row.verdict == tripwire || run.as_deref().is_some_and(trips) {
+                return trip_lines(run.as_deref(), row.session, self.root);
+            }
+        }
+        Vec::new()
+    }
+}
+
+/// The `approvals` lines of what `run`'s last restore left lifted. A run
+/// whose file is empty or not there, as an earlier release's or one it could
+/// not write, has what its hand-back's `why` quotes.
 fn approvals_left(run: Option<&Path>, why: &str) -> Vec<String> {
     let kept = run.map(|run| fs::read_to_string(run.join(APPROVALS_LEFT)));
     match kept {
-        Some(Ok(text)) => text.lines().map(str::to_owned).collect(),
+        Some(Ok(text)) if !text.trim().is_empty() => text.lines().map(str::to_owned).collect(),
         Some(Err(error)) if error.kind() != std::io::ErrorKind::NotFound => {
             vec![format!("approvals\tunread {APPROVALS_LEFT}: {error}")]
         }

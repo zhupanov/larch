@@ -7,22 +7,25 @@ mod trip_outcomes_tests {
     use super::super::{
         block_on, lines,
         loop_ledger::loop_ledger_tests::{Loop, finished, value},
+        names,
     };
     use crate::implement_epic_commands::{
-        COUNTED_FILE, Outcome, Run, WaitingAddArgs,
+        COUNTED_FILE, CheckpointArgs, Outcome, Run, StartRunArgs, WaitingAddArgs,
         binding::Pace,
         bindings::set_test_var,
-        checkpoint::checkpoint,
-        looping::end_loop_as,
+        checkpoint::{checkpoint, checkpoint_verb, start_run},
+        granting::give,
+        looping::record_answer,
         steps::waiting_add,
         watching::{EXIT_TRIPWIRE, EXIT_UNPRICED},
     };
     use larch_core::implement_epic::{
         cost::cli,
-        forge::ForgeKind,
-        looping::Terminal,
+        forge::{ForgeKind, RunForge as _},
+        ledger::parse_ledger,
         table::{StateTable, Step, StepKind, StepState, render_list},
     };
+    use larch_test_support::CallHook;
     use serde_json::json;
     use std::{
         fs,
@@ -36,16 +39,7 @@ mod trip_outcomes_tests {
 
     /// `loop-end`'s lines, its `terminal` line among them.
     fn end(looped: &Loop, cancel: bool) -> Vec<String> {
-        let pid = std::process::id().to_string();
-        let lookup = |name: &str| match name {
-            "LARCH_IMPLEMENT_EPIC_LOOP_PID" => Some(pid.clone()),
-            "CLAUDE_PLUGIN_ROOT" => Some("/p".to_owned()),
-            _ => None,
-        };
-        let (mut printed, terminal) =
-            end_loop_as(&looped.dir(), &lookup, &Pace::fake(0), cancel).expect("loop-end");
-        printed.extend(terminal.map(Terminal::line));
-        printed
+        looped.end_as(cancel).expect("loop-end")
     }
 
     /// The commands of the `terminal` lines of `printed`.
@@ -239,13 +233,7 @@ mod trip_outcomes_tests {
             .flat_map(|kind| [(kind, OPUS), (kind, "claude-mystery-1")])
         {
             let looped = Loop::new(kind);
-            // A state directory that can't be read: a file stands there.
-            let state = looped
-                .world
-                .scratch()
-                .join("home/.local/state/larch-implement-epic-approvals");
-            fs::create_dir_all(state.parent().expect("parent")).expect("parent");
-            fs::write(&state, "").expect("file");
+            let state = looped.break_restore();
             let run = begin(&looped, 1);
             let priced = price(&looped, &run, &issue, &[("s1", "own", model, 25)], 0);
             let trip = if model == OPUS {
@@ -286,23 +274,222 @@ mod trip_outcomes_tests {
         }
     }
 
+    /// Ask a question in `run`.
+    fn ask(run: &Path) {
+        let step = Step::new("s1", StepKind::Issue, None);
+        Run::open(run)
+            .and_then(|run| run.save_table(&StateTable::new(vec![step])))
+            .expect("table");
+        lines(waiting_add(&WaitingAddArgs {
+            run: run.to_path_buf(),
+            kind: "question".to_owned(),
+            reference: "-".to_owned(),
+            holds: "s1".to_owned(),
+            why: "Go on?".to_owned(),
+            lift: None,
+        }));
+    }
+
+    fn text(path: &Path) -> String {
+        fs::read_to_string(path).unwrap_or_default()
+    }
+
+    /// While approvals are left lifted no question is asked, so the driver
+    /// starts no session on an answer; the question waits for the next loop.
+    #[test]
+    fn a_question_waits_while_approvals_are_left_lifted() {
+        for kind in KINDS {
+            let looped = Loop::new(kind);
+            let state = looped.break_restore();
+            let run = begin(&looped, 1);
+            ask(&run);
+            // The hand-back need not say so: the run's own record does.
+            hand_back(&looped, 1, &run, "blocked", "a reason");
+            let printed = end(&looped, false);
+            assert_eq!(printed[0], "stop\tblocked\ta reason");
+            assert_eq!(said(&printed), ["approvals", "restore"], "{printed:?}");
+            assert!(printed[3].starts_with("resume\t"), "{printed:?}");
+            assert_eq!(terminals(&printed), ["lifecycle-failure"]);
+            assert!(text(&looped.dir().join("asked.tsv")).contains("Go on?"));
+            // An answer given all the same does not make the loop go on.
+            let loop_id = text(&looped.dir().join("loop"));
+            record_answer(&looped.dir(), "q1", "go ahead", None, &Pace::fake(0)).expect("answer");
+            give_refused(&looped);
+            fs::remove_file(state).expect("repaired");
+            let started = looped.start();
+            assert_ne!(text(&looped.dir().join("loop")), loop_id, "a new loop");
+            let answers = text(Path::new(value(&started, "answers")));
+            assert!(answers.contains("Go on?"), "{answers}");
+            assert!(answers.contains("go ahead"), "{answers}");
+        }
+    }
+
+    /// `loop-grant` is refused: the loop has ended.
+    fn give_refused(looped: &Loop) {
+        let app = names(looped.world.forge.kind()).app;
+        let words = format!("lift approvals for {app}");
+        let why = give(&looped.dir(), app, &words, &Pace::fake(0)).expect_err("no loop");
+        assert!(why.contains("the loop's ledger records its end"), "{why}");
+    }
+
+    /// A cancelled loop has ended whatever its session's verdict, which the
+    /// ledger keeps for the next loop's recovery.
+    #[test]
+    fn a_cancelled_loop_takes_no_grant_and_keeps_its_evidence() {
+        for (kind, verdict) in KINDS
+            .into_iter()
+            .flat_map(|kind| ["next", "ask", "broken"].map(|verdict| (kind, verdict)))
+        {
+            let looped = Loop::new(kind);
+            let run = begin(&looped, 1);
+            match verdict {
+                "next" => drop(hand_back(&looped, 1, &run, "next", "x")),
+                "ask" => {
+                    ask(&run);
+                    hand_back(&looped, 1, &run, "blocked", "x");
+                }
+                _ => {}
+            }
+            let printed = end(&looped, true);
+            assert_eq!(terminals(&printed), ["lifecycle-cancel"], "{printed:?}");
+            give_refused(&looped);
+            // An end run again is no way back.
+            assert_eq!(end(&looped, false), printed);
+            let ledger = || {
+                let text = text(&looped.dir().join("sessions.tsv"));
+                parse_ledger(&text).expect("ledger")
+            };
+            let before = ledger();
+            let kept = if verdict == "ask" { "blocked" } else { verdict };
+            assert_eq!(before[0].verdict, kept);
+            looped.start();
+            let after = ledger();
+            assert_eq!(after[0], before[0], "the evidence stays");
+            assert_eq!(after[1].loop_id, after[1].id, "a new loop");
+            assert!(!looped.dir().join("stopped").exists());
+            let app = names(kind).app;
+            let words = format!("lift approvals for {app}");
+            give(&looped.dir(), app, &words, &Pace::fake(0)).expect("the new loop's grant");
+        }
+    }
+
+    /// Two runs of one session: the end explains the one the hand-back
+    /// names, also for an earlier session a restore stopped again.
+    #[test]
+    fn a_trip_is_read_from_the_run_the_hand_back_names() {
+        for kind in KINDS {
+            let looped = Loop::new(kind);
+            let state = looped.break_restore();
+            let run = begin(&looped, 1);
+            fs::write(run.join("tripped"), "tripped 20.00 s1 25.00\n").expect("own");
+            let id = text(&run.join("session"));
+            let id = id.split_whitespace().nth(1).expect("id");
+            let again = looped.run(1, id);
+            assert_ne!(again, run);
+            fs::write(again.join("tripped"), "tripped 20.00 s9 99.00\n").expect("other");
+            let why = format!("failed: approvals failed {}", state.display());
+            hand_back(&looped, 1, &run, "blocked", &why);
+            let first = end(&looped, false);
+            assert_eq!(first[3], "tripped\t20.00\ts1\t25.00", "{first:?}");
+            assert!(first[5].contains(&format!("--run '{}' ", run.display())));
+
+            let next = begin(&looped, 2);
+            hand_back(&looped, 2, &next, "blocked", &why);
+            assert_eq!(end(&looped, false)[1..6], first[1..6]);
+        }
+    }
+
+    /// A `done` end tells the approvals still lifted, and no trip, before
+    /// the summary; the invocation is a success all the same.
+    #[test]
+    fn a_done_end_tells_the_approvals_left_lifted() {
+        for kind in KINDS {
+            let looped = Loop::new(kind);
+            looped.break_restore();
+            let run = begin(&looped, 1);
+            fs::write(run.join("tripped"), "tripped 20.00 s1 25.00\n").expect("trip");
+            let summary = finished(&run);
+            looped.hand_back(1, "done", &run, "none", &summary.display().to_string());
+            let printed = end(&looped, false);
+            assert_eq!(printed[0], "done");
+            assert!(printed[1].starts_with("approvals\tfailed "), "{printed:?}");
+            assert!(printed[2].starts_with("restore\t"), "{printed:?}");
+            let summary = text(&summary);
+            assert_eq!(printed[3], summary.lines().next().expect("summary"));
+            assert!(!printed.iter().any(|line| line.starts_with("tripped\t")));
+            assert_eq!(terminals(&printed), ["lifecycle-finalize"]);
+        }
+    }
+
+    /// A start or a checkpoint that can't keep what its restore left still
+    /// says it, and the hand-back's quote of it reaches the end.
+    #[test]
+    fn a_restore_that_cannot_be_kept_is_still_told() {
+        for kind in KINDS {
+            let looped = Loop::new(kind);
+            let state = looped.break_restore();
+            let line = format!("approvals\tfailed {}", state.display());
+            let started = looped.start();
+            let id = value(&started, "id");
+            let slug = looped.epic.replace(['/', '#', '&'], "-");
+            let made = looped.dir().with_file_name(format!("{slug}-{id}"));
+            // In the way of the record once the run directory is there.
+            let block = made.join("approvals-left");
+            let hook = CallHook(Box::new(move || fs::create_dir(block).expect("in the way")));
+            looped
+                .world
+                .forge
+                .state()
+                .before
+                .insert("comments".to_owned(), hook);
+            let args = |id: &str| StartRunArgs {
+                scratch: looped.scratch(),
+                epic: looped.epic.to_owned(),
+                session: 1,
+                protocol: 2,
+                transcript: Some(looped.transcript.clone()),
+                session_id: Some(id.to_owned()),
+                loop_dir: Some(looped.dir()),
+                limit: None,
+            };
+            let why = start_run(&args(id)).map(drop).expect_err("start-run");
+            assert!(
+                why.contains(&line) && !why.starts_with("approvals"),
+                "{why}"
+            );
+
+            let run = looped.run(1, id);
+            fs::remove_file(run.join("approvals-left")).expect("kept");
+            fs::create_dir(run.join("approvals-left")).expect("in the way");
+            let checkpoint = CheckpointArgs {
+                run: run.clone(),
+                transcripts: None,
+                late: false,
+                epic_closed: false,
+                note: None,
+            };
+            let why = checkpoint_verb(&checkpoint)
+                .map(drop)
+                .expect_err("checkpoint");
+            assert!(
+                why.contains(&line) && !why.starts_with("approvals"),
+                "{why}"
+            );
+
+            // An older, empty record does not hide what the hand-back quotes.
+            fs::remove_dir(run.join("approvals-left")).expect("out of the way");
+            fs::write(run.join("approvals-left"), "").expect("older");
+            let quoted = format!("failed: {}", line.replace('\t', " "));
+            hand_back(&looped, 1, &run, "blocked", &quoted);
+            let printed = end(&looped, false);
+            assert_eq!(printed[1], line);
+            assert_eq!(said(&printed), ["approvals", "restore"]);
+        }
+    }
+
     /// Acceptance 3: each end but one that goes on names one command.
     #[test]
     fn each_end_of_an_invocation_names_one_terminal_command() {
-        let ask = |run: &Path| {
-            let step = Step::new("s1", StepKind::Issue, None);
-            Run::open(run)
-                .and_then(|run| run.save_table(&StateTable::new(vec![step])))
-                .expect("table");
-            lines(waiting_add(&WaitingAddArgs {
-                run: run.to_path_buf(),
-                kind: "question".to_owned(),
-                reference: "-".to_owned(),
-                holds: "s1".to_owned(),
-                why: "Go on?".to_owned(),
-                lift: None,
-            }))
-        };
         for kind in KINDS {
             for (verdict, asks, why, cancel, first, command) in [
                 ("next", false, "x", false, "start\t", None),

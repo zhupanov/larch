@@ -74,16 +74,15 @@ pub fn start_run(args: &StartRunArgs) -> Verb {
     } else {
         Vec::new()
     };
-    let started = start_run_with(args, &epic, limit.as_ref());
-    if let Ok(outcome) = &started
-        && args.protocol == 2
-        && let Some(dir) = outcome
-            .lines
-            .iter()
-            .find_map(|line| line.strip_prefix("run "))
-    {
-        keep_restoration(&Run::open(std::path::Path::new(dir))?, &restored)?;
-    }
+    let started = start_run_with(args, &epic, limit.as_ref()).and_then(|outcome| {
+        let mut lines = outcome.lines.iter();
+        if args.protocol == 2
+            && let Some(dir) = lines.find_map(|line| line.strip_prefix("run "))
+        {
+            keep_restoration(&Run::open(std::path::Path::new(dir))?, &restored)?;
+        }
+        Ok(outcome)
+    });
     with_restored(started, restored)
 }
 
@@ -1744,13 +1743,16 @@ pub fn checkpoint_verb(args: &CheckpointArgs) -> Verb {
     let run = Run::open(&args.run)?;
     // Protocol 2 (#9200): every checkpoint puts back what a killed or failed
     // lift left.
-    let restored = if run.protocol()? == 2 {
+    let (restored, kept) = if run.protocol()? == 2 {
         let restored = super::approvals::restore_lines();
-        keep_restoration(&run, &restored)?;
-        restored
+        let kept = keep_restoration(&run, &restored);
+        (restored, kept)
     } else {
-        Vec::new()
+        (Vec::new(), Ok(()))
     };
+    if let Err(why) = kept {
+        return with_restored(Err(why), restored);
+    }
     let outcome = with_forge(&run.epic(), async |forge, pace| {
         checkpoint_with(
             forge,

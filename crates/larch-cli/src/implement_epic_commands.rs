@@ -1488,19 +1488,22 @@ pub type Verb = Result<Outcome, String>;
 
 /// Dispatch one verb.
 pub fn run(command: ImplementEpicCommand) -> ExitCode {
-    // A refusal of either ends the driver's invocation (#9795).
     let ends = matches!(
         command,
         ImplementEpicCommand::LoopStart(_) | ImplementEpicCommand::LoopEnd(_)
     );
     let result = dispatch(command);
-    if ends && result.is_err() {
-        println!(
-            "{}",
-            larch_core::implement_epic::looping::Terminal::Failed.line()
-        );
+    if ends && let Some(line) = refused_terminal(&result) {
+        println!("{line}");
     }
     emit(result)
+}
+
+/// The `terminal` line beside the refusal of a `loop-start` or `loop-end`,
+/// which ends the driver's invocation (#9795).
+fn refused_terminal<T>(result: &Result<T, String>) -> Option<String> {
+    let failed = larch_core::implement_epic::looping::Terminal::Failed;
+    result.is_err().then(|| failed.line())
 }
 
 /// Print a verb's lines on stdout and exit with its code, or print

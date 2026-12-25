@@ -312,15 +312,9 @@ pub fn explain_trip(kept: Result<Option<&str>, &str>, last: &str) -> TripExplain
             raise: false,
         };
     }
-    let cents = super::settings::parse_dollars;
-    let positive = |text: &str| cents(text).is_some_and(|cents| cents > 0);
-    let words: Vec<&str> = first.split(' ').collect();
-    let &["tripped", limit, which, figure] = words.as_slice() else {
+    let Some([limit, which, figure]) = super::cost::kept_trip(first) else {
         return unread(&format!("the kept trip says `{first}`"));
     };
-    if which.is_empty() || !positive(limit) || !positive(figure) {
-        return unread(&format!("the kept trip says `{first}`"));
-    }
     let rest: Vec<String> = record.lines().skip(1).map(str::to_owned).collect();
     let missing: Vec<String> = rest
         .iter()
@@ -331,15 +325,21 @@ pub fn explain_trip(kept: Result<Option<&str>, &str>, last: &str) -> TripExplain
     let across = format!(
         "cost {at_least}${figure} in total across the run's sessions, over the ${limit} limit of each child issue and work item; a new session keeps these charges"
     );
-    let what = match which {
-        "skills" => format!(
+    let kind = rest
+        .iter()
+        .find_map(|line| line.strip_prefix(super::cost::KEPT_KIND));
+    let what = match (kind, which) {
+        (Some("skills"), _) => format!(
             "the average cost of this session's skill steps was {at_least}${figure}, over the ${limit} limit"
         ),
-        "finished" | "started" => format!(
+        (Some("average"), _) => format!(
             "the average cost of a {which} step was {at_least}${figure}, over the ${limit} limit, as an earlier larch judged it"
         ),
-        work if super::work::is_item(work) => format!("work item {work} {across}"),
-        child => format!("child step {child} {across}"),
+        (None, "skills" | "finished" | "started") => format!(
+            "the cause is ambiguous: the average cost of {which} steps, or child step {which} itself, was {at_least}${figure}, over the ${limit} limit, and this record of an earlier larch does not say which"
+        ),
+        (_, work) if super::work::is_item(work) => format!("work item {work} {across}"),
+        (_, child) => format!("child step {child} {across}"),
     };
     let evidence = if !missing.is_empty() {
         format!(
@@ -568,7 +568,7 @@ mod tests {
         let kept = |record: &str| explain_trip(Ok(Some(record)), "tripwire 9.00 tripped s9 10.00");
         for (record, tripped, said) in [
             (
-                "tripped 20.00 s4 25.00\nmissing s4 s4 own: 1 request\n",
+                "tripped 20.00 s4 25.00\nkind step\nmissing s4 s4 own: 1 request\n",
                 "tripped\t20.00\ts4\t25.00",
                 "child step s4 cost at least $25.00 in total across the run's sessions, over the $20.00 limit of each child issue and work item; a new session keeps these charges; that pricing could not count: s4 own: 1 request",
             ),
@@ -578,14 +578,19 @@ mod tests {
                 "work item @q6 cost $25.00 in total across the run's sessions, over the $20.00 limit of each child issue and work item; a new session keeps these charges; that pricing lacked nothing",
             ),
             (
-                "tripped 20.00 skills 25.00\nwhole\n",
+                "tripped 20.00 skills 25.00\nkind skills\nwhole\n",
                 "tripped\t20.00\tskills\t25.00",
                 "the average cost of this session's skill steps was $25.00, over the $20.00 limit; that pricing lacked nothing",
             ),
             (
                 "tripped 20.00 finished 25.00\n",
                 "tripped\t20.00\tfinished\t25.00",
-                "the average cost of a finished step was $25.00, over the $20.00 limit, as an earlier larch judged it; the record does not say whether that pricing lacked anything",
+                "the cause is ambiguous: the average cost of finished steps, or child step finished itself, was $25.00, over the $20.00 limit, and this record of an earlier larch does not say which; the record does not say whether that pricing lacked anything",
+            ),
+            (
+                "tripped 20.00 finished 25.00\nkind average\nwhole\n",
+                "tripped\t20.00\tfinished\t25.00",
+                "the average cost of a finished step was $25.00, over the $20.00 limit, as an earlier larch judged it; that pricing lacked nothing",
             ),
         ] {
             let explained = explain_trip(Ok(Some(record)), "");
@@ -607,6 +612,15 @@ mod tests {
                 Ok(Some("tripped 20.00 s4 ?")),
                 "the kept trip says `tripped 20.00 s4 ?`",
             ),
+            // A figure that is not over its limit is no trip.
+            (
+                Ok(Some("tripped 20.00 s4 20.00\nkind step\nwhole\n")),
+                "the kept trip says `tripped 20.00 s4 20.00`",
+            ),
+            (
+                Ok(Some("tripped 20.00 s1 10.00")),
+                "the kept trip says `tripped 20.00 s1 10.00`",
+            ),
             (Err("tripped: denied"), "tripped: denied"),
             (
                 Ok(None),
@@ -616,6 +630,50 @@ mod tests {
             let explained = explain_trip(record, "tripwire 9.00 tripped s9 10.00\n");
             assert_eq!(explained.lines[0], format!("tripped\t-\tunread: {why}"));
             assert!(!explained.raise);
+        }
+    }
+
+    /// A child step may be named as an average is: the record keeps which of
+    /// the two tripped, at the first judging and when judged again.
+    #[test]
+    fn a_child_named_as_an_average_is_told_from_it() {
+        use super::super::cost::{kept_trip_record, rejudge};
+        for name in ["skills", "finished", "started"] {
+            let lines = |steps: &str, skills: &str| -> Vec<String> {
+                let lines = [
+                    "finished 0 -",
+                    "started 1 25.00",
+                    &format!("skills 3 {skills}"),
+                    steps,
+                    "tripwire 1.00 ok",
+                ];
+                lines.map(str::to_owned).to_vec()
+            };
+            let told = |steps: &str, skills: &str| {
+                let trip = rejudge(&lines(steps, skills), 2_000).expect("figures");
+                let record = kept_trip_record(&trip.lines).expect("a trip");
+                let explained = explain_trip(Ok(Some(&record)), "");
+                assert!(explained.raise);
+                explained.lines[1].clone()
+            };
+            let child = told(&format!("steps 1 {name} 25.00"), "30.00");
+            assert!(
+                child.starts_with(&format!("explained\tchild step {name} cost $25.00 ")),
+                "{child}"
+            );
+            let average = told(&format!("steps 1 {name} 20.00"), "30.00");
+            assert!(
+                average.starts_with(
+                    "explained\tthe average cost of this session's skill steps was $30.00"
+                ),
+                "{average}"
+            );
+            let earlier = format!("tripped 20.00 {name} 25.00\n");
+            let earlier = explain_trip(Ok(Some(&earlier)), "").lines;
+            assert!(
+                earlier[1].starts_with("explained\tthe cause is ambiguous: "),
+                "{earlier:?}"
+            );
         }
     }
 

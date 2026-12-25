@@ -220,8 +220,10 @@ LIFECYCLE_TERMINALIZED=true
 ```
 
 Disabled success removes staging and context. Terminal errors retain diagnostic
-state, emit `RUN_LOG_PUBLICATION=failed`, `LIFECYCLE_FLUSHED=false`, and
-`LIFECYCLE_TERMINALIZED=false`, then return nonzero.
+state, emit `OUTCOME=<terminal-outcome>`, `RUN_LOG_PUBLICATION=failed`,
+`LIFECYCLE_FLUSHED=false`, and `LIFECYCLE_TERMINALIZED=false`, then return
+nonzero. `OUTCOME` is the invocation's own outcome, which the failed terminal
+command does not change.
 
 ## Tool-first S3 migration (historical)
 

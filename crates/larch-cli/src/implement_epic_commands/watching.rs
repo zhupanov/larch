@@ -12,9 +12,9 @@ use larch_core::implement_epic::{
     cost::{
         AgentFile, AgentRow, CARRIED_FILE, CARRIED_PARTIAL_FILE, LOOP_AGENT, Members, Pricing,
         StepInputs, Trip, TripInputs, TripLine, add_loop_line, agent_id, check_priced, cli,
-        kept_trip_figure, kept_trip_record, measure, measure_tiered, owner_reading, owner_step,
-        parse_carried, parse_trip_line, prices::PriceTable, read_agents_in, rejudge, render_agents,
-        session_kept, session_root, step_tripwire, tripwire, unpriced_trip_line,
+        kept_trip, kept_trip_figure, kept_trip_record, measure, measure_tiered, owner_reading,
+        owner_step, parse_carried, parse_trip_line, prices::PriceTable, read_agents_in, rejudge,
+        render_agents, session_kept, session_root, step_tripwire, tripwire, unpriced_trip_line,
     },
     is_token,
     origins::text_of,
@@ -1330,15 +1330,20 @@ pub fn tripwire_verb(args: &TripwireArgs) -> Verb {
     let record = run.read("tripped");
     let record = record.lines().next().unwrap_or("");
     let mut tripped = kept_trip_figure(record).is_some_and(|figure| figure > cents);
-    if tripped {
+    let again = rejudge(&last, cents);
+    // A session that was not priced, or whose record can't be read, stopped
+    // for no figure: one that still trips is not told in its place (#9795).
+    let other_cause = run.exists("tripped") && kept_trip(record).is_none();
+    if tripped || (other_cause && again.as_ref().is_some_and(|trip| trip.tripped)) {
         lines.push(format!("trip kept: {record}"));
     } else {
         larch_adapters::remove_file_if_present(&run.path("tripped"))?;
     }
-    if let Some(trip) = rejudge(&last, cents) {
+    if let Some(trip) = again {
         keep_lines(&run, &trip.lines);
         if trip.tripped {
-            // The figures trip anew: they are the cause of this stop.
+            // The figures trip anew: they are the cause of this stop, unless
+            // an earlier record stands.
             keep_verdict(&run, &trip.lines)?;
         }
         lines.extend(trip.lines);

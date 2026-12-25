@@ -42,7 +42,7 @@ Every later pass runs `loop-start` with the epic alone:
 "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" implement-epic loop-start --scratch "$SCRATCH" --epic "$EPIC" # lint-consecutive-bash: ok the first pass and each later pass run apart
 ```
 
-Its lines are tab-separated, `<key><TAB><value…>`, `protocol<TAB>2` first. One line `installation<TAB><root><TAB><file>` instead means that the run keeps another installation of larch and no session started: read `<file>` whole with `cat` and follow it in place of this text, from its Step 1 with the same arguments, with `<root>` as the plugin's directory, but each helper is `CLAUDE_PLUGIN_ROOT="<root>" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" implement-epic <verb>`, this text's script, which checks that installation. Bind `LOOP` from the `loop` line. Report to the operator, in a few lines:
+Its lines are tab-separated, `<key><TAB><value…>`, `protocol<TAB>2` first. One line `installation<TAB><root><TAB><file>` instead means that the run keeps another installation of larch and no session started: read `<file>` whole with `cat` and follow it in place of this text, from its Step 1 with the same arguments, with `<root>` as the plugin's directory, but each helper is `CLAUDE_PLUGIN_ROOT="<root>" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" implement-epic <verb>`, this text's script, which checks that installation. Two parts stay this text's, whatever `<file>` says: the lifecycle this invocation has already started, so start no second one, and Step 4, which ends it. Bind `LOOP` from the `loop` line. Report to the operator, in a few lines:
 
 - `session` and its `id`;
 - `continuation`;
@@ -77,7 +77,7 @@ Act on its first line:
 - `ask blocked <why>`, then `question <ref> <holds> <question>` lines, then the `resume` line and the `terminal` line, which hold only when no question gets an answer: relay the report and why, then put each question to the operator (*Questions*, below). With one answer or grant recorded, go to Step 1's later pass (`loop-start` with the epic alone). With none, relay the `resume` line; the loop ends.
 - `stop <blocked|tripwire|denied|limit|cancelled> <why>`: relay the report, the verdict, why, and the `resume` line; the loop ends.
 - `limit <n> <why>`: the run started its `n` steps and finished them. Relay the report, that the limit ended the run (no block, no trip), the `resume` line, which never carries `--limit` since none is left, and the per-step cost table after it, as printed; the loop ends.
-- `done`: relay the report, then print the lines after it, but its last, `terminal`, as they are, the summary for the team's channel and the per-step cost table of every session of the epic, for the operator to post; the loop ends.
+- `done`: relay the report and, apart from what the operator posts, any `approvals` and `restore` lines right after it; then print the other lines after it, but its last, `terminal`, as they are, the summary for the team's channel and the per-step cost table of every session of the epic, for the operator to post; the loop ends.
 
 What stopped the session may stand after the first line, in this order. Relay each line there is, all of them when a restore and a trip meet:
 
