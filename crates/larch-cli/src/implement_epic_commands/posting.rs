@@ -19,7 +19,7 @@ use larch_core::{
     implement_epic::{
         forge::{FailureKind, RunForge},
         operator_answers::{POST_AGAIN, says_post_again},
-        panel_sessions::Writer,
+        panel_sessions::{self, Writer},
         publishing::Kind,
         read_optional,
         rounds::{self, IdComment},
@@ -504,10 +504,17 @@ pub(super) fn is_unknown(dir: &Path, file: &str) -> Result<bool, String> {
 /// Names a record that can't be read.
 pub(super) fn unconfirmed(dir: &Path) -> Result<Option<String>, String> {
     let files = names_in(dir)?;
-    let owing: BTreeSet<&str> = files
+    let mut owing: BTreeSet<&str> = files
         .iter()
         .filter_map(|name| name.strip_prefix(OWED))
         .collect();
+    for name in &files {
+        if let Some(file) = panel_sessions::written_answer(name)
+            && owed_by_record(dir, file)?.is_some()
+        {
+            owing.insert(file);
+        }
+    }
     let posts = names_in(&dir.join(DIR))?;
     let names: BTreeSet<&str> = posts
         .iter()
@@ -664,34 +671,58 @@ pub(super) fn adopted(
     paid(&to.dir, file)
 }
 
+/// The name of the file [`owe`] saves for the answer `file`.
+pub(super) fn owed_file(file: &str) -> String {
+    format!("{OWED}{file}")
+}
+
 /// Save that the answer `file`, by `writer`, is to be on the PR and is not
 /// known to be (#9525). A continuation carries this, and not the writer record.
+/// Where it can't be written, the writer record says it instead.
 ///
 /// # Errors
 /// Names the file that could not be written.
 pub(super) fn owe(dir: &Path, file: &str, writer: Option<&Writer>) -> Result<(), String> {
     let text = writer.map_or_else(|| "-\n".to_owned(), Writer::text);
-    write_durable(dir, &format!("{OWED}{file}"), text.as_bytes(), None)
+    write_durable(dir, &owed_file(file), text.as_bytes(), None)
 }
 
-/// What [`owe`] saved of `file`, as written; `None` when nothing is owed.
+/// The writer of `file` when its writer record says that it is owed, as it
+/// does where [`owe`] failed.
+///
+/// # Errors
+/// Names a record that can't be read.
+pub(super) fn owed_by_record(dir: &Path, file: &str) -> Result<Option<Writer>, String> {
+    let text = read_optional(&dir.join(panel_sessions::writer_file(file)))?;
+    Ok(text.as_deref().and_then(Writer::parse_owing))
+}
+
+/// What [`owe`] saved of `file`, as written; `None` when nothing is owed. A
+/// writer record that says it comes first: what [`owe`] left there is older.
 ///
 /// # Errors
 /// Names a file that can't be read.
 pub(super) fn owed(dir: &Path, file: &str) -> Result<Option<String>, String> {
-    read_optional(&dir.join(format!("{OWED}{file}")))
+    if let Some(writer) = owed_by_record(dir, file)? {
+        return Ok(Some(writer.text()));
+    }
+    read_optional(&dir.join(owed_file(file)))
 }
 
-/// End what [`owe`] saved: the PR has `file`, or it was set aside.
+/// End what [`owe`] or the writer record saved: the PR has `file`, or it was
+/// set aside.
 ///
 /// # Errors
-/// Names a file that can't be removed.
+/// Names a file that can't be removed or written.
 pub(super) fn paid(dir: &Path, file: &str) -> Result<(), String> {
-    let path = dir.join(format!("{OWED}{file}"));
-    match fs::remove_file(&path) {
-        Err(error) if error.kind() != ErrorKind::NotFound => {
-            Err(format!("{}: {error}", path.display()))
-        }
-        _ => Ok(()),
+    let path = dir.join(owed_file(file));
+    if let Err(error) = fs::remove_file(&path)
+        && error.kind() != ErrorKind::NotFound
+    {
+        return Err(format!("{}: {error}", path.display()));
     }
+    owed_by_record(dir, file)?.map_or(Ok(()), |writer| {
+        let record = panel_sessions::writer_file(file);
+        write_durable(dir, &record, writer.text().as_bytes(), None)
+    })
 }

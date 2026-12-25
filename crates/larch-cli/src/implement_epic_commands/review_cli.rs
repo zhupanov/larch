@@ -888,6 +888,7 @@ fn owner_voted(dir: &Path, request: &Request) -> Result<(), String> {
 /// The calling reviewer's session in the step (#9181): its file, the id a
 /// call resumes, the lost id a new session replaces, and the id the file
 /// held before any adopt, an unrecorded answer's writer.
+#[derive(Clone)]
 struct Session {
     file: String,
     resume: Option<String>,
@@ -1098,7 +1099,7 @@ impl Target {
         let owed = posting::owed(&self.dir, &self.file)?;
         if is_carried(&self.dir, &self.file)? {
             return match owed.as_deref().and_then(Writer::parse) {
-                Some(writer) if self.writer().is_none() => self.link_writer(&writer),
+                Some(writer) if self.writer().is_none() => self.link_writer(&writer.text()),
                 _ => Ok(()),
             };
         }
@@ -1150,12 +1151,15 @@ impl Target {
             self.link_session(&session.file, &writer.session)?;
         }
         let text = text?;
-        self.link_writer(writer)?;
-        if request.post.is_some() {
-            // A failure loses no paid answer: the post saves it again first,
-            // and with none saved ends `unconfirmed`.
-            let _ = posting::owe(&self.dir, &self.file, Some(writer));
-        }
+        // Where it can't be saved that the post is owed, the writer record says
+        // it: with neither written no answer is linked.
+        let unsaved =
+            request.post.is_some() && posting::owe(&self.dir, &self.file, Some(writer)).is_err();
+        self.link_writer(&if unsaved {
+            writer.owing_text()
+        } else {
+            writer.text()
+        })?;
         make_own(&self.dir, &self.file)?;
         match locks::link_whole(&path, &text)
             .map_err(|why| format!("the file could not be written: {why}"))?
@@ -1195,9 +1199,9 @@ impl Target {
         }
     }
 
-    /// Link the answer's writer record into place, never through what is
+    /// Link the answer's writer record `text` into place, never through what is
     /// at its path.
-    fn link_writer(&self, writer: &Writer) -> Result<(), String> {
+    fn link_writer(&self, text: &str) -> Result<(), String> {
         let name = panel_sessions::writer_file(&self.file);
         let path = self.dir.join(&name);
         let unwritten =
@@ -1205,7 +1209,7 @@ impl Target {
         if fs::symlink_metadata(&path).is_ok() {
             fs::remove_file(&path).map_err(|error| unwritten(error.to_string()))?;
         }
-        locks::link_whole(&path, &writer.text())
+        locks::link_whole(&path, text)
             .map_err(unwritten)?
             .map_err(|error| unwritten(error.to_string()))
     }
@@ -1256,7 +1260,11 @@ impl Target {
                 return Posted::Unconfirmed;
             }
         };
-        let file = recovered.as_ref().unwrap_or(&session.file);
+        let mut session = session.clone();
+        if let Some(file) = recovered {
+            session.file = file;
+        }
+        let file = &session.file;
         let pr_session = if fs::symlink_metadata(self.dir.join(file)).is_ok() {
             match self.post_session(forge, request, pr, file, lines).await {
                 Ok(id) => Some(id),
@@ -1297,7 +1305,7 @@ impl Target {
             }
         }
         let local = match self
-            .settle(forge, request, (pr, to), session, pr_session, lines)
+            .settle(forge, request, (pr, to), &session, pr_session, lines)
             .await
         {
             Ok(local) => local,
@@ -1314,13 +1322,16 @@ impl Target {
                 .is_ok_and(|text| text.is_some_and(|text| rounds::is_marker_vote(&text)))
     }
 
-    /// The session of a carried answer that is owed, when no session file of
-    /// its reviewer came with it (#9525): put back from the writer record, in
-    /// the PR's file of it if there is one. Its name when it is the call's own.
+    /// The session of a carried answer that is owed (#9525), checked each time
+    /// against the last one of its reviewer on the PR, or here when the PR has
+    /// none later. The writer record's is put in its place where no file here
+    /// holds it. The name of its file when it is the call's own.
     ///
     /// # Errors
-    /// No record names the session, the PR's is another, or the PR has none of
-    /// a substitute's: the answer is not posted as the work of no session.
+    /// No record names the session, the one that counts is another, or the PR
+    /// has none of a substitute's: the answer is not posted as the work of no
+    /// session, nor set aside for another paid call. One that is on the PR, or
+    /// was sent there, is settled as it is.
     async fn recover_session(
         &self,
         forge: &dyn RunForge,
@@ -1331,32 +1342,43 @@ impl Target {
             return Ok(None);
         }
         let own = request.cli.as_str();
-        let writer = self.writer();
-        let cli = writer.as_ref().map_or(own, |writer| writer.cli.as_str());
         let names = file_names(&self.dir);
-        if panel_sessions::last_session_file(cli, names.iter().map(String::as_str)).is_some() {
-            return Ok(None);
-        }
-        let writer = writer.as_ref().ok_or("nothing here names its session")?;
+        let names = || names.iter().map(String::as_str);
+        let Some(writer) = self.writer() else {
+            return panel_sessions::last_session_file(own, names())
+                .map(|_| None)
+                .ok_or_else(|| "nothing here names its session".to_owned());
+        };
+        let cli = writer.cli.as_str();
         let files = round_files::counting_files(forge, &request.step, pr)
             .await
             .map_err(|why| format!("the PR's comments could not be read: {why}"))?;
-        let last = panel_sessions::last_session_file(cli, files.keys().map(String::as_str));
-        let there = last
-            .as_ref()
-            .map(|file| panel_sessions::session_id(file, &files[file]))
-            .transpose()?;
-        if there
-            .as_ref()
-            .map_or(cli != own, |id| *id != writer.session)
-        {
+        let all = names().chain(files.keys().map(String::as_str));
+        let file = panel_sessions::last_session_file(cli, all)
+            .unwrap_or_else(|| panel_sessions::session_file(cli, 0));
+        let is_writers = |text: &String| {
+            panel_sessions::session_id(&file, text).is_ok_and(|id| id == writer.session)
+        };
+        let there = files.get(&file);
+        let here = read_evidence(&self.dir.join(&file))?;
+        let confirmed = there.or(here.as_ref()).map_or(cli == own, is_writers)
+            && (cli == own || there.is_some());
+        if !confirmed {
+            if files.contains_key(&self.file) || posting::is_unknown(&self.dir, &self.file)? {
+                return Ok(None);
+            }
             let session = &writer.session;
             return Err(format!(
                 "the PR's session of {cli} is not {session}, its writer"
             ));
         }
-        let file = last.unwrap_or_else(|| panel_sessions::session_file(cli, 0));
-        self.link_session(&file, &writer.session)?;
+        match (&here, there) {
+            (None, _) => self.link_session(&file, &writer.session)?,
+            (Some(here), Some(there)) if !is_writers(here) => {
+                round_files::write_verified(&self.dir, &file, there)?;
+            }
+            _ => {}
+        }
         Ok((cli == own).then_some(file))
     }
 

@@ -541,6 +541,22 @@ fn reclaim(dir: &Path, path: &Path, dead: &str) -> Result<bool, String> {
     Ok(removed)
 }
 
+/// Who takes a round lock, and what runs just before.
+#[cfg(test)]
+type BeforeLock = (String, Box<dyn FnOnce()>);
+
+#[cfg(test)]
+thread_local! {
+    static BEFORE_LOCK: std::cell::RefCell<Option<BeforeLock>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Run `then` on this thread just before `who` first tries to take a round lock.
+#[cfg(test)]
+pub(super) fn set_test_before_lock(who: &str, then: impl FnOnce() + 'static) {
+    BEFORE_LOCK.with(|slot| *slot.borrow_mut() = Some((who.to_owned(), Box::new(then))));
+}
+
 impl RoundLock {
     /// Take `dir`'s round lock, waiting up to `seconds` while a live process
     /// holds it and reclaiming a dead holder's.
@@ -548,6 +564,12 @@ impl RoundLock {
     /// # Errors
     /// Names the holder when the wait runs out, or the file that failed.
     pub(super) fn take(dir: &Path, who: &str, seconds: f64) -> Result<Self, String> {
+        #[cfg(test)]
+        if let Some((_, then)) =
+            BEFORE_LOCK.with(|slot| slot.borrow_mut().take_if(|(of, _)| of == who))
+        {
+            then();
+        }
         let path = dir.join(LOCK);
         let line = format!(
             "{} {who} {}\n",

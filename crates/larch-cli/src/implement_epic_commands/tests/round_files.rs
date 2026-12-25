@@ -19,7 +19,7 @@ mod round_files_tests {
         publishing::establish,
         round_files::{
             RoundLock, post_and_adopt, read_carried, round, round_adopt, round_count, round_fetch,
-            round_post, round_review, trusted_files, write_carried,
+            round_post, round_review, set_test_before_lock, trusted_files, write_carried,
         },
         steps::{settle, waiting_add},
         waitlist::ask_once,
@@ -1244,31 +1244,25 @@ mod round_files_tests {
         }
     }
 
-    /// #9525: an answer linked while `round` waits for the round lock holds it.
+    /// #9525: an answer linked, with what it owes, once the fetch of `round` has
+    /// let the round lock go and before the reservation takes it holds the
+    /// round: the reservation looks under its own lock.
     #[test]
     fn a_round_sees_the_answer_linked_before_its_lock() {
         const FILE: &str = "findings-1-codex.md";
         for kind in KINDS {
             let (world, pr, _) = world(kind);
             let dir = dir(&world);
-            let lock = RoundLock::take(&dir, "review-cli", 5.0).expect("lock");
-            posting::owe(&dir, FILE, None).expect("owed");
-            let forge: Arc<dyn RunForge> = world.forge.clone();
-            let args = round_args(&world.run, &[&pr]);
-            let why = std::thread::scope(|scope| {
-                let call = scope.spawn(move || {
-                    set_test_forge(Some(forge));
-                    let ended = round(&args).map(drop);
-                    set_test_forge(None);
-                    ended
-                });
-                // Long enough for it to come to the lock.
-                std::thread::sleep(std::time::Duration::from_millis(500));
-                assert!(!call.is_finished(), "it waits for the lock");
+            let linked = dir.join(FILE);
+            set_test_before_lock("round of s1", move || {
+                let _lock = RoundLock::take(&dir, "review-cli", 5.0).expect("the fetch let it go");
+                posting::owe(&dir, FILE, None).expect("owed");
                 fs::write(dir.join(FILE), "result: none\n").expect("linked");
-                drop(lock);
-                call.join().expect("call").expect_err("held")
             });
+            let why = round(&round_args(&world.run, &[&pr]))
+                .map(drop)
+                .expect_err("held");
+            assert!(linked.is_file(), "linked in the gap");
             assert!(why.contains(FILE), "{why}");
             assert_eq!(reservations(&world), Vec::<String>::new());
         }

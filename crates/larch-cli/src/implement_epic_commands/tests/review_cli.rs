@@ -4338,46 +4338,88 @@ fi
                     assert_eq!(outcome.code, 5, "{:?}", outcome.lines);
                     assert_eq!(setup.on_pr(&pr, FILE), 0, "{case}");
                     setup.held_for(&run, FILE);
+                    if case == "another" {
+                        // Its fetch put the PR's session here: the same again.
+                        assert_eq!(read(&dir, SESSION), format!("{OTHER}\n"));
+                        let outcome = setup
+                            .outcome_in(&run, &args, std::future::pending())
+                            .expect("a call");
+                        assert_eq!(last(&outcome), format!("unconfirmed {FILE}"));
+                        assert_eq!(outcome.code, 5, "{:?}", outcome.lines);
+                        assert_eq!(read(&dir, FILE), answer);
+                        let writer = read(&dir, ".findings-1-codex.md.writer");
+                        assert_eq!(writer, format!("codex {THREAD}\n"));
+                        assert_eq!(setup.on_pr(&pr, FILE), 0);
+                        assert!(!setup.started(), "no CLI called");
+                        setup.held_for(&run, FILE);
+                    }
                 }
             }
         }
     }
 
-    /// #9525: an answer whose obligation could not be saved is kept all the
-    /// same; it holds the round, and the same call posts it with no CLI.
+    /// #9525: an answer whose obligation could not be saved in its own file is
+    /// kept all the same, and its writer record says that it is owed. It holds
+    /// the round, also where the failed write left no entry and in a successor,
+    /// and the same call posts it with no CLI.
     #[test]
     fn an_obligation_that_was_not_saved_loses_no_answer() {
         const FILE: &str = "findings-1-codex.md";
+        const WRITER: &str = ".findings-1-codex.md.writer";
         for kind in KINDS {
-            let setup = setup(kind);
-            let clone = setup.clone();
-            let pr = setup.prs[0].clone();
-            let mut args = setup.args(&clone, "review", "1");
-            args.post = Some(pr.clone());
-            let owed = setup.dir().join(format!("owed-{FILE}"));
-            fs::create_dir(&owed).expect("in its place");
-            let outcome = setup.outcome(&args);
-            assert_eq!(last(&outcome), format!("unconfirmed {FILE}"));
-            assert_eq!(outcome.code, 5, "{:?}", outcome.lines);
-            assert_eq!(setup.on_pr(&pr, FILE), 0);
-            let answer = read(&setup.dir(), FILE);
-            let writer = read(&setup.dir(), ".findings-1-codex.md.writer");
-            assert_eq!(writer, format!("codex {THREAD}\n"));
-            setup.held_for(&setup.run, FILE);
+            for continued in [false, true] {
+                let setup = setup(kind);
+                let clone = setup.clone();
+                let pr = setup.prs[0].clone();
+                let mut args = setup.args(&clone, "review", "1");
+                args.post = Some(pr.clone());
+                let owed = setup.dir().join(format!("owed-{FILE}"));
+                fs::create_dir(&owed).expect("in its place");
+                setup.refuse_session_post();
+                let outcome = setup.outcome(&args);
+                assert_eq!(last(&outcome), format!("unconfirmed {FILE}"));
+                assert_eq!(outcome.code, 5, "{:?}", outcome.lines);
+                assert_eq!(setup.on_pr(&pr, FILE), 0);
+                let answer = read(&setup.dir(), FILE);
+                let writer = format!("codex {THREAD}\n");
+                assert_eq!(read(&setup.dir(), WRITER), format!("{writer}owed\n"));
+                setup.held_for(&setup.run, FILE);
+                setup.forge_down(false);
+                fs::remove_file(setup.record.with_extension("started")).expect("started");
 
-            fs::remove_dir(&owed).expect("freed");
-            fs::remove_file(setup.record.with_extension("started")).expect("started");
-            let outcome = setup.outcome(&args);
-            assert_eq!(
-                last(&outcome),
-                format!("kept {FILE}"),
-                "{:?}",
-                outcome.lines
-            );
-            assert_eq!(read(&setup.dir(), FILE), answer);
-            assert_eq!(setup.on_pr(&pr, FILE), 1);
-            assert!(!owed.exists(), "nothing is owed");
-            assert!(!setup.started(), "no CLI called");
+                let run = if continued {
+                    // The path is still blocked.
+                    setup.continued("run-b")
+                } else {
+                    fs::remove_dir(&owed).expect("freed");
+                    Run {
+                        dir: setup.run.dir.clone(),
+                    }
+                };
+                setup.held_for(&run, FILE);
+                args.run = Some(run.dir.clone());
+                let dir = run.step_dir("s1").expect("dir");
+                let outcome = setup
+                    .outcome_in(&run, &args, std::future::pending())
+                    .expect("a call");
+                assert_eq!(
+                    last(&outcome),
+                    format!("kept {FILE}"),
+                    "{continued}: {:?}",
+                    outcome.lines
+                );
+                assert_eq!(read(&dir, FILE), answer);
+                assert_eq!(read(&dir, WRITER), writer, "nothing is owed");
+                assert!(!dir.join(format!("owed-{FILE}")).exists());
+                assert_eq!(setup.on_pr(&pr, FILE), 1);
+                assert!(!setup.started(), "no CLI called");
+                round_review(&RoundFetchArgs {
+                    run: run.dir,
+                    step: "s1".to_owned(),
+                    prs: setup.prs.to_vec(),
+                })
+                .expect("a round");
+            }
         }
     }
 
