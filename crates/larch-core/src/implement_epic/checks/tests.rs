@@ -195,7 +195,8 @@ mod checks_tests {
         recorded_at(&timed)
     }
 
-    /// A call of [`recorded`], and the minutes it started and ended at.
+    /// A call of [`recorded`], and the minutes it started and ended at. A
+    /// `kept` one ran no CLI.
     type Timed<'a> = ((&'a str, &'a str, u8, &'a str), (u8, u8));
 
     /// [`recorded`], each call with the minutes it started and ended at.
@@ -212,13 +213,12 @@ mod checks_tests {
         }
         for ((reviewer, by, attempt, result), (start, end)) in calls {
             let at = |minute: &u8| format!("2026-01-01T00:{minute:02}:00Z");
-            let (name, text) = inputs::ended_call(
-                record,
-                (2, reviewer),
-                (by, *attempt),
-                (&at(start), &at(end)),
-                result,
-            );
+            let (part, call) = ((2, *reviewer), (*by, *attempt));
+            let (name, text) = if *result == "kept" {
+                inputs::kept_call(record, part, call, &at(start))
+            } else {
+                inputs::ended_call(record, part, call, (&at(start), &at(end)), result)
+            };
             step.insert(name, text);
         }
         step
@@ -310,6 +310,23 @@ mod checks_tests {
             assert!(
                 one(early)
                     .expect_err("too early")
+                    .contains("failed its retry before that call")
+            );
+        }
+        // #9840: a kept answer is as early as the call that gave it.
+        let kept = |start| {
+            let calls = [
+                (("cursor", "codex", 1, "ok"), (start, 9)),
+                (("cursor", "codex", 2, "failed"), (10, 11)),
+                (("cursor", "codex", 1, "kept"), (12, 12)),
+            ];
+            merged("codex", "codex,cursor", &calls)
+        };
+        assert_eq!(kept(8), Ok(()));
+        for early in [3, 6] {
+            assert!(
+                kept(early)
+                    .expect_err("too early, kept or not")
                     .contains("failed its retry before that call")
             );
         }

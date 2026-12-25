@@ -769,11 +769,30 @@ pub fn ended_call(
         "inputs: {}\nreviewer: {reviewer}\nby: {by}\nattempt: {attempt}\nstart: {start}\nend: {end}\nresult: {result}\n",
         digest(inputs)
     );
-    let name = format!(
+    (call_file(round, reviewer, (by, attempt), &text), text)
+}
+
+/// The [`ended_call`] of a call that found its answer in place at `at` and ran
+/// no CLI (#9840): `cli: none` tells it from one whose CLI ended to find
+/// another call's answer there.
+#[must_use]
+pub fn kept_call(
+    inputs: &str,
+    (round, reviewer): (u32, &str),
+    (by, attempt): (&str, u8),
+    at: &str,
+) -> (String, String) {
+    let call = (by, attempt);
+    let (_, mut text) = ended_call(inputs, (round, reviewer), call, (at, at), "kept");
+    text.push_str("cli: none\n");
+    (call_file(round, reviewer, call, &text), text)
+}
+
+fn call_file(round: u32, reviewer: &str, (by, attempt): (&str, u8), text: &str) -> String {
+    format!(
         "inputs-{round}-{reviewer}-{by}-{attempt}-{}.md",
-        digest(&text)
-    );
-    (name, text)
+        digest(text)
+    )
 }
 
 /// What a file of this kind is, told by its name alone: its round, and the
@@ -820,6 +839,7 @@ pub fn ended(files: &Files, round: u32) -> impl Iterator<Item = Call<'_>> {
             // A file of an earlier larch names no end.
             end: value(text, "end").unwrap_or(start),
             status: value(text, "result")?,
+            ran_none: value(text, "cli") == Some("none"),
         })
     })
 }

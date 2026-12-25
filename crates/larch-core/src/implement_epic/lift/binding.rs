@@ -15,13 +15,14 @@ use std::pin::Pin;
 use super::disk;
 use super::{
     ApprovalsLock, LiftPlace, LiftSettings, LiftState, Outcome, PausedMr, RecordedSetting,
-    ReportLine, RestoreWord, SettingRestore, cap, count_lift, first_note, lifts_used, lock_line,
-    restore_setting, state_path, window_left,
+    ReportLine, RestoreWord, SettingRestore, Stop, cap, count_lift, first_note, lifts_used,
+    lock_line, restore_setting, state_path, window_left,
 };
 use crate::implement_epic::approvals::branch_matches;
 use crate::implement_epic::forge::{
-    ApprovalLift, ApprovalSetting, ApprovalTarget, AutoMerge, ChangeState, Failure, FailureKind,
-    LiftReport, LiftRequest, MergeResult, Owed, Requirement, Review, ReviewKind, RunForge,
+    ApprovalLift, ApprovalSetting, ApprovalTarget, AutoMerge, ChangeRequest, ChangeState, Failure,
+    FailureKind, Kept, LiftReport, LiftRequest, MergeResult, Owed, Requirement, Review, ReviewKind,
+    RunForge,
 };
 use crate::implement_epic::landing::{MergeCall, settle_merge};
 
@@ -534,7 +535,7 @@ impl Lifting<'_, '_> {
         request: &LiftRequest<'_>,
         base: &str,
         first: &[ApprovalSetting],
-    ) -> Result<Result<MergeResult, Failure>, String> {
+    ) -> Result<Result<MergeResult, Failure>, Stop> {
         let run = self.run;
         let head = request.head;
         let names: Vec<String> = first.iter().map(|setting| setting.name.clone()).collect();
@@ -550,16 +551,9 @@ impl Lifting<'_, '_> {
                 .zip(first)
                 .any(|(now, then)| now.branches != then.branches || now.value != then.value)
         {
-            return Err("the settings changed since they were read".to_owned());
+            return Err("the settings changed since they were read".into());
         }
-        let target = run
-            .forge
-            .read_change(&self.change)
-            .await
-            .map_err(|failure| format!("the MR can't be read: {failure}"))?;
-        if target.base != base {
-            return Err(format!("the MR's target is now {}", target.base));
-        }
+        self.stands(head, base).await?;
         for setting in &chosen {
             self.state.settings.push(RecordedSetting {
                 name: setting.name.clone(),
@@ -593,7 +587,7 @@ impl Lifting<'_, '_> {
         count_lift(&self.count(), head)?;
         for setting in &chosen {
             if (run.signalled)() {
-                return Err("interrupted by a signal".to_owned());
+                return Err("interrupted by a signal".into());
             }
             run.lift
                 .write_approval(&self.change, &setting.name, &setting.lifted)
@@ -605,7 +599,7 @@ impl Lifting<'_, '_> {
                 .await
                 .map_err(|failure| format!("{} can't be read back: {failure}", setting.name))?;
             if !back.iter().any(|now| reads_lifted(now, setting)) {
-                return Err(format!("{} reads back other than lifted", setting.name));
+                return Err(format!("{} reads back other than lifted", setting.name).into());
             }
         }
         self.wait_until_owed_none().await?;
@@ -613,22 +607,62 @@ impl Lifting<'_, '_> {
         self.pause_covered(&chosen)
             .await
             .map_err(|why| format!("review-required: {why}"))?;
-        let now = run
+        self.merge(request, base).await
+    }
+
+    /// The MR read now is still the one to merge: open, ready, at `head`,
+    /// into `base`, with the target's tip in the head.
+    async fn stands(&self, head: &str, base: &str) -> Result<(), Stop> {
+        let now = self
+            .run
             .forge
             .read_change(&self.change)
             .await
             .map_err(|failure| format!("the MR can't be read: {failure}"))?;
-        if now.head != head || now.base != base || now.state != ChangeState::Open {
-            return Err("the MR changed in the window".to_owned());
+        mergeable_at(&now, head)?;
+        if now.base != base {
+            return Err(Stop::again(format!("the MR's target is now {}", now.base)));
         }
-        // Rule 9: the deadline and the signals, again just before the call.
-        if self.left() == 0 {
-            return Err("the window's cap passed before the merge".to_owned());
+        if now.behind {
+            return Err(Stop::again(super::BASE_ADVANCED));
         }
-        if (run.signalled)() {
-            return Err("interrupted by a signal".to_owned());
+        Ok(())
+    }
+
+    /// The landing's own merge of the MR at its agreed head, in the window:
+    /// its methods in order, the next only after a "not allowed" answer, and
+    /// its squash flag. The MR is read again before each, and the
+    /// authorization asked again before each further one.
+    async fn merge(
+        &self,
+        request: &LiftRequest<'_>,
+        base: &str,
+    ) -> Result<Result<MergeResult, Failure>, Stop> {
+        let run = self.run;
+        let mut answer = Ok(MergeResult::MethodNotAllowed);
+        for (index, method) in request.merge.methods.iter().enumerate() {
+            if index > 0 {
+                (request.still_authorized)()
+                    .await
+                    .map_err(|why| format!("no longer authorized: {why}"))?;
+            }
+            self.stands(request.head, base).await?;
+            // Rule 9: the deadline and the signals, again just before the call.
+            if self.left() == 0 {
+                return Err("the window's cap passed before the merge".into());
+            }
+            if (run.signalled)() {
+                return Err("interrupted by a signal".into());
+            }
+            answer = run
+                .forge
+                .merge(request.change, request.head, *method, request.merge.squash)
+                .await;
+            if !matches!(answer, Ok(MergeResult::MethodNotAllowed)) {
+                break;
+            }
         }
-        Ok(merge(run.forge, request).await)
+        Ok(answer)
     }
 
     /// Save the MR's title so GitLab computes its status again, then wait,
@@ -655,23 +689,31 @@ impl Lifting<'_, '_> {
     }
 }
 
-/// Rule 4: the MR is open, ready, at `head`, and its live requirement is
-/// `lift`. Returns its base and the setting names to lift.
-async fn check(run: &LiftRun<'_>, pr: &str, head: &str) -> Result<(String, Vec<String>), String> {
-    let change = run
-        .forge
-        .read_change(pr)
-        .await
-        .map_err(|failure| format!("the MR can't be read: {failure}"))?;
+/// The MR as read is open, ready and at `head`.
+fn mergeable_at(change: &ChangeRequest, head: &str) -> Result<(), Stop> {
     if change.state != ChangeState::Open {
-        return Err("not open".to_owned());
+        return Err(Stop::again("not open"));
     }
     if change.draft {
-        return Err("not ready".to_owned());
+        return Err(Stop::again("not ready"));
     }
     if change.head != head {
-        return Err(format!("head moved to {}", change.head));
+        return Err(Stop::again(format!("head moved to {}", change.head)));
     }
+    Ok(())
+}
+
+/// Rule 4: the MR is open, ready, at `head`, and its live requirement is
+/// `lift`. Returns its base and the setting names to lift. Any other
+/// requirement is the landing's to judge again: its own check meets the same
+/// one, and an MR that owes nothing any more is merged as any other.
+async fn check(
+    run: &LiftRun<'_>,
+    change: ChangeRequest,
+    head: &str,
+) -> Result<(String, Vec<String>), Stop> {
+    let pr = change.reference.as_str();
+    mergeable_at(&change, head)?;
     let requirement = run
         .forge
         .approval_requirement(ApprovalTarget::Change {
@@ -680,31 +722,17 @@ async fn check(run: &LiftRun<'_>, pr: &str, head: &str) -> Result<(String, Vec<S
             methods: &[],
         })
         .await
-        .map_err(|failure| format!("the requirement can't be read: {failure}"))?;
+        .map_err(|failure| Stop::again(format!("the requirement can't be read: {failure}")))?;
     match requirement {
         Requirement::Lift(owed) => {
             let names: Option<Vec<String>> = owed.iter().map(owed_name).collect();
             names
                 .map(|names| (change.base, names))
-                .ok_or_else(|| "an item no GitLab setting lifts".to_owned())
+                .ok_or_else(|| "an item no GitLab setting lifts".into())
         }
-        other => Err(format!("the requirement is {other}")),
+        Requirement::Kept(Kept::Behind) => Err(Stop::again(super::BASE_ADVANCED)),
+        other => Err(Stop::again(format!("the requirement is {other}"))),
     }
-}
-
-/// The landing's own merge of the MR at its agreed head: its methods in
-/// order, the next only after a "not allowed" answer, and its squash flag.
-async fn merge(forge: &dyn RunForge, request: &LiftRequest<'_>) -> Result<MergeResult, Failure> {
-    let mut answer = Ok(MergeResult::MethodNotAllowed);
-    for method in &request.merge.methods {
-        answer = forge
-            .merge(request.change, request.head, *method, request.merge.squash)
-            .await;
-        if !matches!(answer, Ok(MergeResult::MethodNotAllowed)) {
-            break;
-        }
-    }
-    answer
 }
 
 /// Rule 5 and 7: take the project's lock, read the MR's lift count against
@@ -770,58 +798,44 @@ fn texts(lines: &[ReportLine]) -> Vec<String> {
 /// Merge one MR that owes only an approval by lifting the project's
 /// approval settings for that one merge, then restore every setting.
 ///
-/// The merge is the landing's own (`request.merge`), at `request.head`. A
-/// rule-4 refusal sends that merge as it is and returns its answer;
-/// anything else that stops the lift before the merge is `lifted none`.
+/// The merge is the landing's own (`request.merge`), at `request.head`.
+/// Anything that stops the lift before the merge is `lifted none`, with no
+/// merge sent; a rule-4 refusal, or an MR that changed, also has the landing
+/// read the MR again ([`LiftReport::again`]).
 /// `still_authorized` is asked under the lock, after the cap, before any
 /// change. The caller calls this only after `land --check` said `approval`
 /// for that MR at that head.
 ///
 /// A merge call that fails after the lift started is in the report's
 /// `merge_failure`, its restore lines kept.
-///
-/// # Errors
-/// A merge call that fails when nothing was lifted (a rule-4 refusal).
-pub async fn merge_lifting_approval(
-    run: &LiftRun<'_>,
-    request: &LiftRequest<'_>,
-) -> Result<LiftReport, Failure> {
+pub async fn merge_lifting_approval(run: &LiftRun<'_>, request: &LiftRequest<'_>) -> LiftReport {
     let (pr, head) = (request.change, request.head);
-    let (base, names) = match check(run, pr, head).await {
+    let change = match run.forge.read_change(pr).await {
+        Ok(change) if change.behind => return Stop::again(super::BASE_ADVANCED).report(),
+        Ok(change) => change,
+        Err(failure) => return LiftReport::none(format!("the MR can't be read: {failure}")),
+    };
+    let (base, names) = match check(run, change, head).await {
         Ok(found) => found,
-        Err(why) => {
-            return Ok(LiftReport {
-                result: settle_merge(
-                    run.forge,
-                    pr,
-                    head,
-                    MergeCall::Merge,
-                    merge(run.forge, request).await,
-                )
-                .await?,
-                lines: texts(&[ReportLine::LiftedNone(why)]),
-                left_lifted: false,
-                merge_failure: None,
-            });
-        }
+        Err(stop) => return stop.report(),
     };
     let mut lifting = match start(run, pr, head).await {
         Ok(lifting) => lifting,
-        Err(why) => return Ok(LiftReport::none(why)),
+        Err(why) => return LiftReport::none(why),
     };
     if let Err(why) = (request.still_authorized)().await {
         lifting.state.restored = true;
         let _ = lifting.save();
-        return Ok(LiftReport::none(format!("no longer authorized: {why}")));
+        return LiftReport::none(format!("no longer authorized: {why}"));
     }
     let first = match run.lift.approval_settings(pr).await {
         Ok(read) => chosen(&read, &names),
         Err(failure) => Err(format!("the settings can't be read: {failure}")),
     };
     let outcome = match first {
-        Err(why) => Err(why),
+        Err(why) => Err(Stop::from(why)),
         Ok(first) => match lifting.pause_covered(&first).await {
-            Err(why) => Err(why),
+            Err(why) => Err(why.into()),
             Ok(()) => lifting.lift_and_merge(request, &base, &first).await,
         },
     };
@@ -829,9 +843,10 @@ pub async fn merge_lifting_approval(
     if !lifting.state.paused_iids.is_empty() {
         lines.push(ReportLine::Paused(lifting.state.paused_iids.clone()));
     }
-    let answer = outcome.inspect_err(|why| {
-        lines.push(ReportLine::LiftedNone(why.clone()));
+    let answer = outcome.inspect_err(|stop| {
+        lines.push(ReportLine::LiftedNone(stop.why.clone()));
     });
+    let again = answer.as_ref().is_err_and(|stop| stop.again);
     let left = lifting.restore().await;
     lines.append(&mut lifting.lines);
     // Once the lift has started, a merge call that fails still returns the
@@ -840,7 +855,7 @@ pub async fn merge_lifting_approval(
     // lifted.
     let answer = match answer {
         Ok(sent) => Ok(settle_merge(run.forge, pr, head, MergeCall::Lifted, sent).await),
-        Err(why) => Err(why),
+        Err(stop) => Err(stop.why),
     };
     let (result, merge_failure) = match answer {
         Ok(Ok(answer)) => (answer, None),
@@ -856,12 +871,13 @@ pub async fn merge_lifting_approval(
             None,
         ),
     };
-    Ok(LiftReport {
+    LiftReport {
         result,
         lines: texts(&lines),
         left_lifted: left,
         merge_failure,
-    })
+        again,
+    }
 }
 
 /// What `approvals restore` did for one state file: its word and its lines.

@@ -21,7 +21,7 @@ use super::forge::{
     LiftReport, LiftRequest, MergeResult, Owed, Requirement, RunForge,
 };
 use super::landing::{MergeCall, settle_merge};
-use super::settings::ENV_PREFIX;
+use super::settings::{ENV_PREFIX, MergeMethod};
 use super::table::reference_parts;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -407,8 +407,9 @@ pub fn with_note(note: &str, added: &str) -> String {
 /// The lift changes no repository setting; the lift count is the only state
 /// it writes. In order: the PR read again ([`reread`]), the project's
 /// approvals lock, the count against the cap, the caller's
-/// `still_authorized`, the first note, the merges ([`send_merges`]), the lock
-/// released, and the second note.
+/// `still_authorized`, the first note, the merges ([`send_merges`], which asks
+/// both again before each further method), the lock released, and the second
+/// note.
 ///
 /// A forge read that fails before anything is sent is `lifted none`.
 ///
@@ -421,11 +422,18 @@ pub async fn admin_merge(
 ) -> Result<LiftReport, Failure> {
     let pr = request.change;
     let head = request.head;
-    let (change, owed) = match reread(forge, request).await {
-        Ok(Ok(read)) => read,
-        Ok(Err(report)) => return Ok(report),
-        Err(failure) => return Ok(LiftReport::none(format!("a read failed: {failure}"))),
+    let Some(first) = request.merge.methods.first().copied() else {
+        return Ok(LiftReport::none("no merge method"));
     };
+    let (change, owed) = match reread(forge, request, first).await {
+        Ok(read) => read,
+        Err(stop) => return Ok(stop.report()),
+    };
+    if !markable(&request.authorization.reference) {
+        return Ok(LiftReport::none(
+            "the authorization's reference is not one word",
+        ));
+    }
     let Some((_, number)) = reference_parts(pr, '#') else {
         return Ok(LiftReport::none(format!("{pr} is no PR reference")));
     };
@@ -466,10 +474,10 @@ pub async fn admin_merge(
     if let Err(failure) = forge.post_comment(pr, &note).await {
         return Ok(LiftReport::none(format!("note refused: {failure}")));
     }
-    let (stop, answer) = send_merges(forge, request, &count).await;
+    let (stop, answer) = send_merges(forge, request, &owed, &count).await;
     drop(lock);
     let report = match (stop, answer) {
-        (Some(why), _) => LiftReport::none(why),
+        (Some(stop), _) => stop.report(),
         (None, Err(failure)) => {
             let _ = forge
                 .post_comment(pr, &second_note(head, Err(&failure.to_string())))
@@ -496,81 +504,151 @@ fn cap(settings: &LiftSettings) -> String {
     format!("the lifts-per-PR cap ({}) is used", settings.lifts)
 }
 
-/// The PR read again before a lift: open, marked ready, at `head`, its
-/// requirement `lift`, and, read after the requirement, the same base branch
-/// and head. The PR as read first and what owes its approval, or the
-/// `lifted none` report.
+/// Why a lift stopped when the head no longer holds the target's tip: the
+/// landing brings the base in and starts over.
+const BASE_ADVANCED: &str = "the target advanced past the head's base";
+
+/// Why a lift stopped before a merge.
+#[derive(Debug)]
+struct Stop {
+    why: String,
+    /// The landing reads the PR again ([`LiftReport::again`]).
+    again: bool,
+}
+
+impl Stop {
+    fn again(why: impl Into<String>) -> Self {
+        Self {
+            why: why.into(),
+            again: true,
+        }
+    }
+
+    /// A `kept` requirement. The landing's own check meets the same one on
+    /// its next pass and ends with its line, except a rule on the merge
+    /// method: that check reads the first method alone.
+    fn kept(kept: &Kept) -> Self {
+        match kept {
+            Kept::Behind => Self::again(BASE_ADVANCED),
+            Kept::ProtectionRule { .. } | Kept::RulesetRule { .. } => Self::from(kept.to_string()),
+            _ => Self::again(kept.to_string()),
+        }
+    }
+
+    fn report(self) -> LiftReport {
+        LiftReport {
+            again: self.again,
+            ..LiftReport::none(self.why)
+        }
+    }
+}
+
+impl From<String> for Stop {
+    fn from(why: String) -> Self {
+        Self { why, again: false }
+    }
+}
+
+impl From<&str> for Stop {
+    fn from(why: &str) -> Self {
+        Self::from(why.to_owned())
+    }
+}
+
+fn read_failed(failure: &Failure) -> Stop {
+    Stop::from(format!("a read failed: {failure}"))
+}
+
+/// The PR read again before an admin merge by `method`: open, marked ready,
+/// at `head`, its requirement `lift`, and, read after the requirement, the
+/// same base branch and head, with the target's tip in the head. The PR as
+/// read first and what owes its approval.
 async fn reread(
     forge: &dyn RunForge,
     request: &LiftRequest<'_>,
-) -> Result<Result<(ChangeRequest, Vec<Owed>), LiftReport>, Failure> {
+    method: MergeMethod,
+) -> Result<(ChangeRequest, Vec<Owed>), Stop> {
     let (pr, head) = (request.change, request.head);
-    let change = forge.read_change(pr).await?;
-    let kept = if change.state != ChangeState::Open {
-        Some(Kept::NotOpen)
-    } else if change.draft {
-        Some(Kept::Draft)
-    } else if change.head != head {
-        Some(Kept::HeadMoved(change.head.clone()))
-    } else {
-        None
-    };
-    if let Some(kept) = kept {
-        return Ok(Err(LiftReport::none(kept.to_string())));
+    let change = forge
+        .read_change(pr)
+        .await
+        .map_err(|failure| read_failed(&failure))?;
+    if change.state != ChangeState::Open {
+        return Err(Stop::kept(&Kept::NotOpen));
     }
-    let Some(first) = request.merge.methods.first().copied() else {
-        return Ok(Err(LiftReport::none("no merge method")));
-    };
+    if change.draft {
+        return Err(Stop::kept(&Kept::Draft));
+    }
+    if change.head != head {
+        return Err(Stop::kept(&Kept::HeadMoved(change.head)));
+    }
     let target = ApprovalTarget::Change {
         change: pr,
         head,
-        methods: &[first],
+        methods: &[method],
     };
-    let owed = match forge.approval_requirement(target).await? {
+    let requirement = forge
+        .approval_requirement(target)
+        .await
+        .map_err(|failure| read_failed(&failure))?;
+    let owed = match requirement {
         Requirement::Lift(owed) => owed,
-        Requirement::Kept(kept) => return Ok(Err(LiftReport::none(kept.to_string()))),
-        Requirement::None => return Ok(Err(LiftReport::none("no approval is owed"))),
+        Requirement::Kept(kept) => return Err(Stop::kept(&kept)),
+        Requirement::None => return Err(Stop::again("no approval is owed")),
     };
-    let again = forge.read_change(pr).await?;
+    let again = forge
+        .read_change(pr)
+        .await
+        .map_err(|failure| read_failed(&failure))?;
     if again.base != change.base {
-        return Ok(Err(LiftReport::none(format!(
+        return Err(Stop::again(format!(
             "the base branch changed from {} to {}",
             change.base, again.base
-        ))));
+        )));
     }
     if again.head != head {
-        return Ok(Err(LiftReport::none(
-            Kept::HeadMoved(again.head).to_string(),
-        )));
+        return Err(Stop::kept(&Kept::HeadMoved(again.head)));
     }
-    if !markable(&request.authorization.reference) {
-        return Ok(Err(LiftReport::none(
-            "the authorization's reference is not one word",
-        )));
+    if again.behind {
+        return Err(Stop::again(BASE_ADVANCED));
     }
-    Ok(Ok((change, owed)))
+    Ok((change, owed))
 }
 
 /// Send the admin merge in the landing's method order, the next method only
 /// after a "not allowed" answer, each merge counted just before it is sent
-/// and only while the cap allows. Why it stopped before a merge, if it did,
-/// and the last answer.
+/// and only while the cap allows. The first call took time, so the PR and the
+/// authorization are asked again before each further method, and what owes the
+/// approval must still be `owed`, which the first note names. Why it stopped
+/// before a merge, if it did, and the last answer.
 async fn send_merges(
     forge: &dyn RunForge,
     request: &LiftRequest<'_>,
+    owed: &[Owed],
     count: &Path,
-) -> (Option<String>, Result<MergeResult, Failure>) {
+) -> (Option<Stop>, Result<MergeResult, Failure>) {
     let mut answer = Ok(MergeResult::MethodNotAllowed);
-    for method in &request.merge.methods {
+    for (index, method) in request.merge.methods.iter().enumerate() {
         match lifts_used(count) {
             Ok(used) if used >= request.settings.lifts => {
-                return (Some(cap(request.settings)), answer);
+                return (Some(cap(request.settings).into()), answer);
             }
             Ok(_) => {}
-            Err(why) => return (Some(why), answer),
+            Err(why) => return (Some(why.into()), answer),
+        }
+        if index > 0 {
+            match reread(forge, request, *method).await {
+                Ok((_, now)) if now == owed => {}
+                Ok(_) => return (Some(Stop::again("what owes the approval changed")), answer),
+                Err(stop) => return (Some(stop), answer),
+            }
+            if let Err(why) = (request.still_authorized)().await {
+                let why = format!("no longer authorized: {why}");
+                return (Some(why.into()), answer);
+            }
         }
         if let Err(why) = count_lift(count, request.head) {
-            return (Some(why), answer);
+            return (Some(why.into()), answer);
         }
         let sent = forge
             .merge(request.change, request.head, *method, request.merge.squash)
@@ -592,6 +670,7 @@ fn lift_outcome(result: MergeResult, what: &str, url: &str) -> LiftReport {
                 result,
                 left_lifted: false,
                 merge_failure: None,
+                again: false,
             };
         }
         MergeResult::ReviewRequired(review) => format!("GitHub refused the bypass: {}", review.why),
@@ -609,6 +688,7 @@ fn lift_outcome(result: MergeResult, what: &str, url: &str) -> LiftReport {
         result,
         left_lifted: false,
         merge_failure: None,
+        again: false,
     }
 }
 

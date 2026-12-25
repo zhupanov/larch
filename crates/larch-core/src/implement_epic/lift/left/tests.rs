@@ -9,6 +9,7 @@ mod left_tests {
             lines: lines.iter().map(|line| (*line).to_owned()).collect(),
             left_lifted,
             merge_failure: None,
+            again: false,
         }
     }
 
