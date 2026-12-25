@@ -23,6 +23,23 @@ mod panel_sessions_tests {
     }
 
     #[test]
+    fn a_session_file_holds_one_id_and_nothing_else() {
+        assert!(session_in_form("019ae1c2-session\n"));
+        assert!(session_in_form("3f2c9a1e-7d4b-4c1a-9e2f-0b6d8a5c4e21\n"));
+        for other in [
+            "",
+            "none\n",
+            "Reviewer session unavailable\n",
+            "Codex failed: timeout exceeded\n",
+            "error 019ae1c2-session\n",
+            "019ae1c2-session\nfree text\n",
+            "\n019ae1c2-session\n",
+        ] {
+            assert!(!session_in_form(other), "{other}");
+        }
+    }
+
+    #[test]
     fn the_last_session_file_is_the_reviewers_session() {
         let names = [
             "session-codex.md",

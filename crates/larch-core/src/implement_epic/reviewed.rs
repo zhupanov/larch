@@ -338,7 +338,7 @@ fn preamble(text: &str) -> impl Iterator<Item = &str> {
 }
 
 /// The round an `exhausted-<m>.md` names: its `exhausted: <n>` line.
-fn exhausted_of(text: &str) -> Option<u32> {
+pub(super) fn exhausted_of(text: &str) -> Option<u32> {
     preamble(text).find_map(|line| line.strip_prefix("exhausted:")?.trim().parse().ok())
 }
 

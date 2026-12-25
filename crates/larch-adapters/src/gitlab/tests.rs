@@ -3736,6 +3736,7 @@ mod gitlab_tests {
             seconds,
             project,
             notes,
+            unshown: _,
         } = harness
             .run(forge.gating_ci(change, HEAD))
             .expect("merged results")
@@ -3769,7 +3770,7 @@ mod gitlab_tests {
         );
         assert_eq!(
             harness.run(forge.gating_ci(change, HEAD)).expect("absent"),
-            Gate::Absent
+            Gate::Absent(larch_core::implement_epic::ci_absence::Unshown::default())
         );
         for (why, gate) in [
             ("neither head nor pipeline", Gate::NoHead),
@@ -3922,6 +3923,40 @@ mod gitlab_tests {
                 "up/project!8",
                 "group/sub/project!12"
             ]
+        );
+        read().expect_err("a list that can't be read");
+        harness.finish();
+    }
+
+    /// #9786: every MR from a branch is read, and none that targets it is asked
+    /// for: the harness answers no other request.
+    #[test]
+    fn the_mrs_from_a_branch_are_read_without_those_onto_it() {
+        use larch_core::implement_epic::forge::RunForge;
+        let from = format!("{P}/merge_requests?state=opened&source_branch=old&per_page=100");
+        let second = format!("{from}&page=2");
+        let request = |iid: u64| {
+            merge_request_json("abc", "mergeable", None)
+                .replace("\"iid\":7", &format!("\"iid\":{iid}"))
+        };
+        let harness = Harness::new(
+            vec![
+                Exchange::new("GET", &from, 200, &format!("[{}]", request(5)))
+                    .header("link", &format!(r#"<@BASE@{second}>; rel="next""#)),
+                Exchange::new("GET", &second, 200, &format!("[{}]", request(6))),
+                Exchange::new("GET", &from, 403, "{}"),
+            ],
+            &["glpat-one"],
+        );
+        let forge = GitLabRunForge::new(
+            &harness.client,
+            larch_core::gitlab::GitLabLifecycleConfig::default(),
+            &NeverCancelled,
+        );
+        let read = || harness.run(RunForge::changes_from(&forge, "group/sub/project", "old"));
+        assert_eq!(
+            read().expect("read"),
+            ["group/sub/project!5", "group/sub/project!6"]
         );
         read().expect_err("a list that can't be read");
         harness.finish();

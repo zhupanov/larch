@@ -129,6 +129,30 @@ pub fn answers_in_form(text: &str) -> bool {
     parse(text, false).1.is_empty()
 }
 
+/// Whether a decisions file is in its form: its decisions, or nothing at all.
+#[must_use]
+pub fn decisions_in_form(text: &str) -> bool {
+    let (decisions, faults) = parse(text, true);
+    faults.is_empty() && (!decisions.is_empty() || text.trim().is_empty())
+}
+
+/// Whether `text` answers each finding of `findings_text`, and no other, as
+/// the rules allow.
+#[must_use]
+pub fn answers_of(text: &str, findings_text: &str) -> bool {
+    let of = |kind| {
+        let (answers, _) = parse(text, false);
+        answers.values().filter(|given| **given == kind).count()
+    };
+    let claim = Counts {
+        fixed: of(Kind::Fixed),
+        disputed: of(Kind::Disputed),
+        later: of(Kind::Later),
+    };
+    check(text, claim, Some(findings_text), None).is_ok()
+        && (claim != Counts::default() || text.trim().is_empty())
+}
+
 /// The findings of a findings file by number.
 fn findings(text: &str) -> BTreeMap<u32, Finding> {
     let mut out = BTreeMap::new();

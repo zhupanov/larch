@@ -557,6 +557,113 @@ pub(super) mod gitlab_run_forge_tests {
         }
     }
 
+    /// #9793: a split's part is sought in the whole list or not at all, and
+    /// a parent is compared by the epic's work item.
+    #[tokio::test]
+    async fn open_issues_are_read_whole_and_a_parent_by_its_work_item() {
+        use larch_test_support::IssueServiceStub;
+        use serde_json::json;
+        let moved = std::sync::atomic::AtomicUsize::new(0);
+        let stub = IssueServiceStub::start_with_handler(move |request| {
+            let builder = larch_test_support::HttpResponseBuilder::new(200)
+                .header("content-type", "application/json")
+                .expect("content type");
+            let (builder, body) = if request.method == "GET" {
+                // Project `g/long` has a next page after each; `g/p` has two.
+                // `g/moved` has two, and its #1 closes between them.
+                let page = request
+                    .path
+                    .split(['?', '&'])
+                    .find_map(|pair| pair.strip_prefix("page="))
+                    .map_or(1, |page| page.parse::<u64>().expect("page"));
+                let long = request.path.contains("long");
+                let first = if long { page * 100 } else { page };
+                let iids: Vec<u64> = if request.path.contains("moved") {
+                    match moved.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+                        0 => vec![1, 2],
+                        2 => vec![2, 3],
+                        _ => vec![4],
+                    }
+                } else {
+                    (first..first + if long { 100 } else { 2 }).collect()
+                };
+                let rows: Vec<Value> = iids
+                    .into_iter()
+                    .map(|iid| {
+                        json!({"id": iid, "iid": iid, "project_id": 4, "title": "The verb",
+                            "state": "opened", "description": "B", "web_url": "u"})
+                    })
+                    .collect();
+                let builder = if long || page == 1 {
+                    builder
+                        .header("x-next-page", &(page + 1).to_string())
+                        .expect("next page")
+                } else {
+                    builder
+                };
+                (builder, json!(rows))
+            } else {
+                let asked: Value = serde_json::from_slice(&request.body).expect("graphql body");
+                let variables = &asked["variables"];
+                let iid = variables["iid"].as_str().expect("iid");
+                let id = if variables["path"] == "g" { "90" } else { iid };
+                let parent = match iid {
+                    "5" => json!({"id": "gid://gitlab/WorkItem/90"}),
+                    "6" => json!({"id": "gid://gitlab/WorkItem/91"}),
+                    _ => Value::Null,
+                };
+                let widgets = if iid == "8" {
+                    json!([])
+                } else {
+                    json!([{"type": "HIERARCHY", "parent": parent}])
+                };
+                (
+                    builder,
+                    json!({"data": {"namespace": {"workItem": {
+                        "id": format!("gid://gitlab/WorkItem/{id}"), "iid": iid, "title": "T",
+                        "state": "OPEN", "updatedAt": "2026-01-03T00:00:00Z",
+                        "workItemType": {"name": "Issue"},
+                        "widgets": widgets
+                    }}}}),
+                )
+            };
+            builder.body(body.to_string()).build().expect("response")
+        })
+        .expect("stub");
+        let client = stub_client(stub.base_url()).await;
+        let cancellation = crate::runtime::Cancellation::new();
+        let lifecycle = GitLabLifecycleConfig::from_lookup(|_| None).expect("lifecycle");
+        let forge = GitLabRunForge::new(&client, lifecycle, &cancellation);
+        let issues = forge.open_issues("g/p").await.expect("whole");
+        let references: Vec<&str> = issues
+            .iter()
+            .map(|issue| issue.reference.as_str())
+            .collect();
+        assert_eq!(references, ["g/p#1", "g/p#2", "g/p#3"]);
+        assert!(issues[0].open && issues[0].body == "B");
+        let cut = forge.open_issues("g/long").await.expect_err("cut");
+        assert!(
+            cut.detail.contains("more open issues than the 5000 read"),
+            "{}",
+            cut.detail
+        );
+        let skipped = forge.open_issues("g/moved").await.expect_err("skipped");
+        assert!(
+            skipped.detail.starts_with("g/moved#1 left the open issues"),
+            "{}",
+            skipped.detail
+        );
+        for (issue, parent) in [
+            ("g/p#5", Parent::This),
+            ("g/p#6", Parent::Other),
+            ("g/p#7", Parent::None),
+        ] {
+            assert_eq!(forge.parent_of(issue, "g&1").await.expect("read"), parent);
+        }
+        // No hierarchy widget is no answer, not "no parent".
+        assert!(forge.parent_of("g/p#8", "g&1").await.is_err());
+    }
+
     /// A note holds the text GitHub's adapter would send (#9784): the stub
     /// takes only a body without the token.
     #[tokio::test]

@@ -59,6 +59,13 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
             Self::at(kind, step_kind, by, &sha('a'), &sha('a'))
         }
 
+        pub(in crate::implement_epic_commands::tests) fn of_github(
+            step_kind: StepKind,
+            by: By,
+        ) -> Self {
+            Self::new(ForgeKind::GitHub, step_kind, by)
+        }
+
         /// The step agreed at `head`; an operator's lift given at `lifted`.
         pub(in crate::implement_epic_commands::tests) fn at(
             kind: ForgeKind,

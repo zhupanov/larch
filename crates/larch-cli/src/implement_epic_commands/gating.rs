@@ -5,10 +5,11 @@
 
 use super::{
     binding::Pace,
-    landing::{CiResult, CiStop, CiStopKind, fetch_related, patient},
+    landing::{CI_UNSTARTED, CiResult, CiStop, CiStopKind, fetch_related, patient},
 };
 use larch_core::implement_epic::{
     ci::{self, Check, CheckState, CiVerdict, Decision, Optional},
+    ci_absence::{Absence, Evidence, Unshown},
     forge::{
         ChangeRequest, ChangeState, FailureKind, ForgeKind, Gate, Mergeability, RepoSettings,
         RunForge, StartResult,
@@ -33,6 +34,15 @@ struct Waiter<'a> {
     retries: BTreeMap<String, u32>,
     rerun: Vec<Check>,
     configured: Option<bool>,
+    /// What showed no CI at a head before this wait (GitHub): at the same
+    /// head and target it needs no second look.
+    prior: Option<&'a Evidence>,
+    /// What this wait read of the CI to come (GitHub), and when the time it
+    /// gives began.
+    evidence: Option<Evidence>,
+    absent_since: i64,
+    /// The target the last poll saw.
+    target: Option<String>,
     /// The pipeline this wait started: id and URL.
     started: Option<(String, String)>,
     first_try: Option<i64>,
@@ -128,6 +138,11 @@ impl<'a> Waiter<'a> {
         if change.state == ChangeState::Closed {
             return Err(CiStop::new(CiStopKind::Closed, format!("{pr} is closed")));
         }
+        let last = self.target.replace(change.base.clone());
+        if last.is_some_and(|last| last != change.base) {
+            self.evidence = None;
+            self.absent_since = self.pace.now();
+        }
         self.last_notes.clear();
         // With no head given, nothing shows whether it moved.
         if change.state == ChangeState::Open && change.head.is_empty() && ci::full_sha(head).is_ok()
@@ -181,7 +196,7 @@ impl<'a> Waiter<'a> {
             // Nothing but requirements nobody answered yet.
             Gate::Ours { checks, .. } if !checks.is_empty() && !checked => {
                 self.name_missing(&checks);
-                self.absent(settings, open, &checks).await
+                self.absent(&change, open, None).await
             }
             Gate::Ours {
                 checks,
@@ -189,14 +204,20 @@ impl<'a> Waiter<'a> {
                 seconds,
                 project,
                 notes,
+                unshown,
             } => {
                 self.note(notes);
                 self.name_missing(&checks);
+                let present = ci::given(&checks);
                 let mut left_out = Vec::new();
                 let mut say = |note| left_out.push(note);
                 let checks = self.patience.judged(self.pace.now(), &checks, &mut say);
                 for note in left_out {
                     self.say(note);
+                }
+                // Only checks left out are there: the rest may still come.
+                if checks.is_empty() && self.forge.kind() == ForgeKind::GitHub {
+                    return self.unregistered(&change.base, &unshown, &present).await;
                 }
                 let url = url.unwrap_or_else(|| change.url.clone());
                 let runs_in = project.unwrap_or_else(|| self.project.clone());
@@ -204,7 +225,7 @@ impl<'a> Waiter<'a> {
                     .await
             }
             Gate::NotYet | Gate::NoHead => Ok(None),
-            Gate::Absent => self.absent(settings, open, &[]).await,
+            Gate::Absent(unshown) => self.absent(&change, open, Some(&unshown)).await,
         }
     }
 
@@ -234,7 +255,8 @@ impl<'a> Waiter<'a> {
         runs_in: &str,
     ) -> Result<Option<CiResult>, CiStop> {
         let elapsed = self.elapsed();
-        match ci::decide(checks, &self.retries, elapsed, settings.requires_checks) {
+        let requires_checks = !settings.merge_without_checks;
+        match ci::decide(checks, &self.retries, elapsed, requires_checks) {
             Decision::Final(verdict) => {
                 let base = if verdict == CiVerdict::Green {
                     self.forge
@@ -289,17 +311,80 @@ impl<'a> Waiter<'a> {
             verdict,
             lines,
             waived: self.patience.waived.clone(),
+            absence: None,
         }
     }
 
+    /// No check at the head (GitHub): what its target requires, the workflows
+    /// that apply and its earlier heads say how long one may still come.
+    /// `unshown` is what this poll's read of the requirements left out, and
+    /// `present` the checks at the head that the wait left out.
+    async fn unregistered(
+        &mut self,
+        target: &str,
+        unshown: &Unshown,
+        present: &BTreeSet<(String, bool)>,
+    ) -> Result<Option<CiResult>, CiStop> {
+        let (forge, pr, head) = (self.forge, self.pr, self.head);
+        let stands =
+            |evidence: &Evidence| evidence.is_of(head, target) && evidence.saw(unshown, present);
+        if let Some(prior) = self.prior.filter(|prior| stands(prior)) {
+            return Ok(Some(self.no_ci(prior.clone())));
+        }
+        self.evidence = self.evidence.take().filter(stands);
+        let seconds = u64::try_from(self.pace.now() - self.absent_since).unwrap_or(0);
+        if seconds < limits::CI_NONE_PROBE_SECONDS {
+            return Ok(None);
+        }
+        if self.evidence.is_none() {
+            let what = format!("what CI {pr} should have");
+            let read = self.read(&what, move || forge.ci_evidence(pr)).await?;
+            ci::head_check(head, pr, &read.head)
+                .map_err(|why| CiStop::new(CiStopKind::MovedHead, why))?;
+            self.evidence = Some(read);
+        }
+        // Read of another target, other requirements or other checks than
+        // this poll saw: the next one looks again.
+        let Some(evidence) = self.evidence.clone().filter(stands) else {
+            return Ok(None);
+        };
+        match evidence.decide(seconds, false) {
+            Absence::Wait => Ok(None),
+            Absence::NoCi(note) => {
+                if let Some(note) = note {
+                    self.say(note);
+                }
+                Ok(Some(self.no_ci(evidence)))
+            }
+            Absence::Late(what) => {
+                self.say(format!(
+                    "{what}, but no check registered at {head} within {} s",
+                    limits::CI_REGISTER_SECONDS
+                ));
+                let why = format!("{CI_UNSTARTED} {pr}");
+                let mut stop = CiStop::new(CiStopKind::Unstarted, why);
+                stop.shown = format!("{head} {target} {what}");
+                Err(stop)
+            }
+            Absence::Unread(what) => Err(CiStop::new(CiStopKind::Unread, format!("{what} {pr}"))),
+        }
+    }
+
+    fn no_ci(&self, evidence: Evidence) -> CiResult {
+        let mut result = self.result(CiVerdict::None, vec![none_line()]);
+        result.absence = Some(evidence);
+        result
+    }
+
     /// No gating pipeline on the change; `open` when this poll found it open
-    /// at the reviewed head, the only state a start is sent in, `missing` the
-    /// required checks nobody has given.
+    /// at the reviewed head, the only state a start is sent in, `unshown` what
+    /// the read of the target's requirements left out, or `None` when required
+    /// checks are what nobody has given.
     async fn absent(
         &mut self,
-        settings: &RepoSettings,
+        change: &ChangeRequest,
         open: bool,
-        missing: &[Check],
+        unshown: Option<&Unshown>,
     ) -> Result<Option<CiResult>, CiStop> {
         let elapsed = self.elapsed();
         let due =
@@ -308,11 +393,13 @@ impl<'a> Waiter<'a> {
             if due {
                 self.try_start().await?;
             }
-            let decision = ci::decide(missing, &self.retries, elapsed, settings.requires_checks);
-            return Ok(match decision {
-                Decision::Final(verdict) => Some(self.result(verdict, vec![none_line()])),
-                _ => None,
-            });
+            let Some(unshown) = unshown else {
+                self.evidence = None;
+                return Ok(None);
+            };
+            return self
+                .unregistered(&change.base, unshown, &BTreeSet::new())
+                .await;
         }
         if elapsed < limits::CI_NONE_PROBE_SECONDS {
             return Ok(None);
@@ -450,7 +537,9 @@ fn none_line() -> String {
 /// # Errors
 /// Fails when `head` is no full SHA or no longer the PR's head, the PR is
 /// closed, a read fails 5 times, the forge refuses a start or a retry for
-/// any other reason, or the limit passes.
+/// any other reason, or the limit passes; on GitHub also when checks that
+/// should come never register, or what the target requires can't be read
+/// (#9771).
 ///
 /// An external check shown not to be required holds the wait for at most
 /// [`limits::CI_OPTIONAL_SECONDS`]; the result names those it left out.
@@ -460,6 +549,22 @@ pub async fn gated_wait(
     pr: &str,
     head: &str,
     start: bool,
+    notes: &mut Vec<String>,
+) -> Result<CiResult, CiStop> {
+    gated_wait_after(forge, pace, (pr, head), start, None, notes).await
+}
+
+/// [`gated_wait`], with the evidence an earlier wait of the same landing found
+/// no CI by.
+///
+/// # Errors
+/// As [`gated_wait`].
+pub(super) async fn gated_wait_after(
+    forge: &dyn RunForge,
+    pace: &Pace,
+    (pr, head): (&str, &str),
+    start: bool,
+    prior: Option<&Evidence>,
     notes: &mut Vec<String>,
 ) -> Result<CiResult, CiStop> {
     let project = project_of(pr)
@@ -485,6 +590,10 @@ pub async fn gated_wait(
         retries: BTreeMap::new(),
         rerun: Vec::new(),
         configured: None,
+        prior,
+        evidence: None,
+        absent_since: pace.now(),
+        target: None,
         started: None,
         first_try: None,
         failed_starts: 0,

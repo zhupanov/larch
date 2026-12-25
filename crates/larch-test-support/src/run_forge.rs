@@ -21,14 +21,15 @@ use larch_core::implement_epic::{
         self, GitHubBranch, GitHubChange, GitLabBranch, GitLabChange, MergeStatus, PrState,
     },
     ci::{self, ChangedFile, Check, HeadPipeline},
+    ci_absence::{Evidence, Expected, Unshown},
     first_parents::FirstParents,
     forge::{
         AccessTier, Account, ApprovalTarget, Approvals, AuditItem, AuditPage, Branch, BranchCommit,
         ChangeRequest, ChangeSize, ChangeState, Closer, Comment, Commit, CommitRead, DefaultCi,
         EpicView, Failure, FailureKind, ForgeKind, Gate, Issue, IssueClosure, IssueText, Kept,
-        LastEditor, LiftReport, LiftRequest, MergeResult, Mergeability, OpenChanges, Pipeline,
-        RebaseResult, RebaseWait, RepoSettings, Requirement, Resolution, RunForge, RunFuture,
-        SourceClone, SquashPolicy, StartResult, UpdateResult,
+        LastEditor, LiftReport, LiftRequest, MergeResult, Mergeability, OpenChanges, Parent,
+        Pipeline, RebaseResult, RebaseWait, RepoSettings, Requirement, Resolution, RunForge,
+        RunFuture, SourceClone, SquashPolicy, StartResult, UpdateResult,
     },
     forge::{ApprovalLift, ApprovalSetting, AutoMerge, Review, ReviewKind},
     identity::{ObjectSource, TreeJudge},
@@ -257,6 +258,12 @@ pub struct FakeState {
     pub changes: BTreeMap<String, FakeChange>,
     /// CI snapshots per `project@sha`: each read pops one, the last repeats.
     pub checks: BTreeMap<String, VecDeque<Vec<Check>>>,
+    /// Whether a project requires checks (GitHub: of its default branch and
+    /// of any PR's target).
+    pub requires_checks: BTreeMap<String, bool>,
+    /// What a PR's evidence of CI to come says beside its head and target;
+    /// unset, nothing is expected (GitHub).
+    pub ci_evidence: BTreeMap<String, Evidence>,
     /// The default branch's own CI per `project@sha`: each read pops one,
     /// the last repeats; none scripted reads as `None`.
     pub default_ci: BTreeMap<String, VecDeque<Option<DefaultCi>>>,
@@ -550,12 +557,14 @@ impl FakeRunForge {
             ForgeKind::GitHub => vec![MergeMethod::Squash, MergeMethod::Merge, MergeMethod::Rebase],
             ForgeKind::GitLab => vec![MergeMethod::Merge],
         };
+        self.state()
+            .requires_checks
+            .insert(project.to_owned(), true);
         self.state().settings.insert(
             project.to_owned(),
             RepoSettings {
                 default_branch: "main".to_owned(),
                 methods,
-                requires_checks: true,
                 merge_without_checks: false,
                 clone_url: format!("https://forge.test/{project}.git"),
                 squash: SquashPolicy::DefaultOff,
@@ -1148,8 +1157,19 @@ impl FakeRunForge {
             .map_or(change, |(project, _)| project);
         let checks = Self::next_snapshot(&mut self.state(), &format!("{project}@{head}"))
             .unwrap_or_default();
+        let mut checks = checks;
+        let requires = self.state().requires_checks.get(project).copied();
+        let scripted = self.state().ci_evidence.get(change).cloned();
+        let unshown = scripted.map_or_else(Unshown::default, |evidence| evidence.unshown);
+        if checks.is_empty() && requires == Some(true) {
+            let any = ci::RequiredCheck {
+                context: "ci".to_owned(),
+                app: None,
+            };
+            ci::require(&mut checks, &[any]);
+        }
         if checks.is_empty() {
-            return Ok(Gate::Absent);
+            return Ok(Gate::Absent(unshown));
         }
         let seconds = Some(ci::wall_seconds(&checks));
         Ok(Gate::Ours {
@@ -1158,6 +1178,7 @@ impl FakeRunForge {
             seconds,
             project: None,
             notes: Vec::new(),
+            unshown,
         })
     }
 
@@ -1175,7 +1196,7 @@ impl FakeRunForge {
             return Ok(Gate::NotYet);
         }
         let Some(id) = id else {
-            return Ok(Gate::Absent);
+            return Ok(Gate::Absent(Unshown::default()));
         };
         let pipeline = self
             .state()
@@ -1214,6 +1235,7 @@ impl FakeRunForge {
             seconds: pipeline.seconds,
             project: Some(pipeline.project),
             notes: pipeline.notes,
+            unshown: Unshown::default(),
         })
     }
 
@@ -1542,6 +1564,36 @@ impl RunForge for FakeRunForge {
             .map(|(reference, _)| reference.clone())))
     }
 
+    fn open_issues<'a>(&'a self, project: &'a str) -> RunFuture<'a, Vec<Issue>> {
+        boxed(self.check("open_issues").map(|()| {
+            self.state()
+                .issues
+                .iter()
+                .filter(|(reference, issue)| {
+                    issue.open && reference.starts_with(&format!("{project}#"))
+                })
+                .map(|(reference, issue)| Self::issue_view(reference, issue))
+                .collect()
+        }))
+    }
+
+    fn parent_of<'a>(&'a self, issue: &'a str, epic: &'a str) -> RunFuture<'a, Parent> {
+        boxed(self.check("parent_of").and_then(|()| {
+            let parent = self
+                .state()
+                .issues
+                .get(issue)
+                .ok_or_else(|| not_found(issue))?
+                .parent
+                .clone();
+            Ok(match parent.as_deref() {
+                None => Parent::None,
+                Some(parent) if parent == epic => Parent::This,
+                Some(_) => Parent::Other,
+            })
+        }))
+    }
+
     fn comments<'a>(&'a self, target: &'a str) -> RunFuture<'a, Vec<Comment>> {
         if let Err(failure) = self.check("comments") {
             return boxed(Err(failure));
@@ -1679,6 +1731,21 @@ impl RunForge for FakeRunForge {
                 item.project == project && item.branch == branch && item.state == ChangeState::Open
             })
             .map(|(reference, item)| Self::change_view(reference, item))))
+    }
+
+    fn changes_from<'a>(&'a self, project: &'a str, branch: &'a str) -> RunFuture<'a, Vec<String>> {
+        boxed(self.check("changes_from").map(|()| {
+            self.state()
+                .changes
+                .iter()
+                .filter(|(_, item)| {
+                    item.project == project
+                        && item.branch == branch
+                        && item.state == ChangeState::Open
+                })
+                .map(|(reference, _)| reference.clone())
+                .collect()
+        }))
     }
 
     fn create_change<'a>(
@@ -1867,6 +1934,27 @@ impl RunForge for FakeRunForge {
         })
     }
 
+    fn ci_evidence<'a>(&'a self, change: &'a str) -> RunFuture<'a, Evidence> {
+        boxed(self.check("ci_evidence").and_then(|()| {
+            let state = self.state();
+            let item = state.changes.get(change).ok_or_else(|| not_found(change))?;
+            let scripted = state.ci_evidence.get(change);
+            let project = change.rsplit_once('#').map_or(change, |(own, _)| own);
+            // What the gate's next read gives, so what registers after its last.
+            let next = state.checks.get(&format!("{project}@{}", item.head));
+            let next = next.and_then(VecDeque::front);
+            let evidence = Evidence {
+                head: item.head.clone(),
+                present: next.map_or_else(BTreeSet::new, |checks| ci::given(checks)),
+                target: item.base.clone(),
+                unshown: scripted.map_or_else(Unshown::default, |own| own.unshown.clone()),
+                expected: scripted.map_or(Expected::Nothing, |own| own.expected.clone()),
+            };
+            drop(state);
+            Ok(evidence)
+        }))
+    }
+
     fn ci_configured<'a>(&'a self, project: &'a str, sha: &'a str) -> RunFuture<'a, bool> {
         boxed(self.check("ci_configured").map(|()| match self.kind {
             ForgeKind::GitHub => true,
@@ -1924,6 +2012,11 @@ impl RunForge for FakeRunForge {
                 .cloned()
                 .ok_or_else(|| not_found(project)),
         )
+    }
+
+    fn requires_checks<'a>(&'a self, project: &'a str) -> RunFuture<'a, bool> {
+        let required = self.state().requires_checks.get(project).copied();
+        boxed(required.ok_or_else(|| not_found(project)))
     }
 
     fn update_branch<'a>(

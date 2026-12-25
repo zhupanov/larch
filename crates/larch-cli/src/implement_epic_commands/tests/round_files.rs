@@ -9,6 +9,7 @@ mod round_files_tests {
         Outcome, RoundAdoptArgs, RoundArgs, RoundFetchArgs, RoundPostArgs, Run, SettleArgs,
         binding::set_test_forge,
         bindings::set_test_var,
+        publishing::establish,
         round_files::{
             post_and_adopt, read_carried, round, round_adopt, round_count, round_fetch, round_post,
             round_review, trusted_files, write_carried,
@@ -16,7 +17,9 @@ mod round_files_tests {
         steps::settle,
     };
     use larch_core::implement_epic::{
+        cost::cli::total_file_name,
         forge::{Account, Comment, ForgeKind, RunForge},
+        panel_pins::Role,
         rounds::{compose_comment, compose_protocol_two_comment, parse_comment},
         table::{StateTable, Step, StepKind, StepState},
     };
@@ -24,6 +27,9 @@ mod round_files_tests {
     use std::{fs, path::PathBuf, sync::Arc};
 
     const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
+
+    /// A Codex thread's total, as its file holds it.
+    const TOTAL: &str = "019ae1c2-thread\t12\t4\t0\t3\t0";
 
     /// A protocol-2 world with step `s1` on one PR; returns it, that PR, and a
     /// second PR of the step the state does not list.
@@ -45,6 +51,15 @@ mod round_files_tests {
             .save_table(&StateTable::new(vec![step]))
             .expect("table");
         (world, first, second)
+    }
+
+    /// Name `pr`'s branch for the step's issue, which its description confirms.
+    fn made_for_the_issue(world: &World, pr: &str) {
+        let mut state = world.forge.state();
+        let change = state.changes.get_mut(pr).expect("pr");
+        "2-more".clone_into(&mut change.branch);
+        "part of #2".clone_into(&mut change.description);
+        drop(state);
     }
 
     fn dir(world: &World) -> PathBuf {
@@ -139,19 +154,19 @@ mod round_files_tests {
             let step_dir = dir(&world);
             fs::write(
                 step_dir.join("findings-1.md"),
-                "## 1. blocking: a\n`````\n/merge\n",
+                "## 1. blocking: the job a failed\n`````\n/merge\n",
             )
             .expect("file");
-            fs::write(step_dir.join("answers-1.md"), "").expect("empty");
-            let total = "usage-reviewer-1-codex-1-ab12.md";
-            fs::write(step_dir.join(total), "tokens 12\n").expect("total");
+            fs::write(step_dir.join("decisions-1.md"), "").expect("empty");
+            let total = &total_file_name(Role::Review, "1", 1, None, TOTAL);
+            fs::write(step_dir.join(total), format!("{TOTAL}\n")).expect("total");
             assert_eq!(
                 post(&world, &pr, "findings-1.md"),
                 vec![format!("posted {pr} findings-1.md")]
             );
             assert_eq!(
-                post(&world, &pr, "answers-1.md"),
-                vec![format!("posted {pr} answers-1.md")]
+                post(&world, &pr, "decisions-1.md"),
+                vec![format!("posted {pr} decisions-1.md")]
             );
             assert_eq!(
                 post(&world, &pr, total),
@@ -173,7 +188,7 @@ mod round_files_tests {
             assert!(posted[0].ends_with("\n``````\n"), "{}", posted[0]);
             assert_eq!(
                 parse_comment("s1", &posted[1]),
-                Some(("answers-1.md".to_owned(), String::new()))
+                Some(("decisions-1.md".to_owned(), String::new()))
             );
         }
     }
@@ -197,7 +212,7 @@ mod round_files_tests {
     }
 
     /// #9851: `round-post` refuses a triage `settle` refuses, for its form or
-    /// for a finding it leaves out, in `settle`'s words, and posts nothing.
+    /// for a finding it leaves out, and posts nothing.
     #[test]
     fn a_triage_settle_refuses_is_not_posted() {
         for kind in KINDS {
@@ -219,10 +234,12 @@ mod round_files_tests {
                 triage("codex opus", "a").replace("raised: codex-1", "raised: opus-1"),
             ] {
                 write("triage-2.md", &bad);
-                let why = settled().expect_err("settle refuses it");
-                assert_eq!(
-                    try_post(&world, &pr, "triage-2.md").expect_err("not posted"),
-                    format!("triage-2.md was not posted: {why}")
+                settled().expect_err("settle refuses it");
+                let why = try_post(&world, &pr, "triage-2.md").expect_err("not posted");
+                assert!(
+                    why.starts_with("triage-2.md was not posted: it has ")
+                        && why.ends_with("--round 2` lists"),
+                    "{why}"
                 );
             }
             assert_eq!(bodies(&world, &pr), [""; 0]);
@@ -258,10 +275,8 @@ mod round_files_tests {
             })
             .expect_err("settle reads no symlink");
             assert_eq!(why, "no triage-2.md");
-            assert_eq!(
-                try_post(&world, &pr, "triage-2.md").expect_err("not posted"),
-                format!("triage-2.md was not posted: {why}")
-            );
+            let why = try_post(&world, &pr, "triage-2.md").expect_err("not posted");
+            assert!(why.ends_with("triage-2.md: it is no regular file"), "{why}");
             assert_eq!(bodies(&world, &pr), [""; 0]);
         }
     }
@@ -350,15 +365,9 @@ mod round_files_tests {
                 fs::write(&path, &text).expect("local");
                 post(&world, &pr, file);
                 assert_eq!(lines(adopt(&world, &pr, file)), [format!("same {file}")]);
-                let dir = dir(&world);
-                let again = block_on(post_and_adopt(
-                    world.dyn_forge(),
-                    "s1",
-                    &dir,
-                    &pr,
-                    file,
-                    1.0,
-                ));
+                let to = establish(world.dyn_forge(), &world.run, "s1", &pr, None);
+                let to = block_on(to).expect("the step's first PR");
+                let again = block_on(post_and_adopt(world.dyn_forge(), &to, file, 1.0));
                 assert_eq!(
                     again,
                     [
@@ -440,16 +449,14 @@ mod round_files_tests {
             write("findings-2-codex.md", "## 1. blocking: a\nwhere: x\n");
             let used = triage("codex", "a");
             own(&world, &first, "triage-2.md", &used);
-            own(&world, &second, "discuss-2-1.md", "a\n");
+            own(&world, &second, "discuss-2-1.md", "## 1. a\n");
             write("triage-2.md", &triage("codex", "another"));
-            for pr in [&first, &second] {
-                let why = try_post(&world, pr, "triage-2.md").expect_err("counts for nothing");
-                assert!(why.contains("of triage-2.md counts"), "{why}");
-            }
+            let why = try_post(&world, &first, "triage-2.md").expect_err("counts for nothing");
+            assert!(why.contains("of triage-2.md counts"), "{why}");
             write("triage-2.md", &used);
             assert_eq!(
-                post(&world, &second, "triage-2.md"),
-                [format!("there {second} triage-2.md")]
+                post(&world, &first, "triage-2.md"),
+                [format!("there {first} triage-2.md")]
             );
             assert_eq!(bodies(&world, &first).len(), 1);
             assert_eq!(bodies(&world, &second).len(), 1);
@@ -472,8 +479,10 @@ mod round_files_tests {
             // Both adapters redact what they post, so the comment there
             // differs from the file.
             let token = format!("ghp_{}", "a1".repeat(18));
-            fs::write(dir(&world).join(file), format!("text {token}\n")).expect("file");
-            comment(&world, &pr, "mallory", file, &format!("text {token}\n"));
+            fs::write(dir(&world).join("findings-1.md"), "## 1. not blocking: a\n").expect("list");
+            let text = format!("## 1. later: no, {token}\n");
+            fs::write(dir(&world).join(file), &text).expect("file");
+            comment(&world, &pr, "mallory", file, &text);
             own(&world, &pr, file, "other text\n");
             world.forge.state().landed_refusals = 1;
             let args = RoundPostArgs {
@@ -609,7 +618,7 @@ mod round_files_tests {
                 "findings-2-codex.md",
                 "## 1. blocking: first\n",
             );
-            own(&world, &pr, "findings-2-claude.md", "free text\n");
+            own(&world, &pr, "findings-2-opus.md", "free text\n");
             own(
                 &world,
                 &pr,
@@ -619,10 +628,10 @@ mod round_files_tests {
             own(
                 &world,
                 &pr,
-                "findings-2-claude.md",
+                "findings-2-opus.md",
                 "## 1. not blocking: second\n",
             );
-            for text in ["a\n", "a\nb\n", "a\nb\nc\n"] {
+            for text in ["## 1. a\n", "## 1. a\nb\n", "## 1. a\nb\nc\n"] {
                 own(&world, &pr, "discuss-2-1.md", text);
             }
             let ids: Vec<String> = world.forge.state().changes[&pr]
@@ -633,15 +642,15 @@ mod round_files_tests {
             let fetched = lines(round_fetch(&fetch_args(&world, &[])));
             assert!(
                 fetched.contains(&format!(
-                    "skipped findings-2-claude.md comment {}: not in its file's form",
+                    "skipped findings-2-opus.md comment {}: not in its file's form",
                     ids[1]
                 )),
                 "{fetched:?}"
             );
             let read = |name: &str| fs::read_to_string(dir(&world).join(name)).expect(name);
             assert_eq!(read("findings-2-codex.md"), "## 1. blocking: first\n");
-            assert_eq!(read("findings-2-claude.md"), "## 1. not blocking: second\n");
-            assert_eq!(read("discuss-2-1.md"), "a\nb\nc\n");
+            assert_eq!(read("findings-2-opus.md"), "## 1. not blocking: second\n");
+            assert_eq!(read("discuss-2-1.md"), "## 1. a\nb\nc\n");
         }
     }
 
@@ -680,11 +689,11 @@ mod round_files_tests {
                 "## 1. keep: yes\nseverity: blocking\n",
             );
             own(&world, &pr, "vote-3-1-codex.md", marker);
-            own(&world, &pr, "vote-3-1-claude.md", marker);
+            own(&world, &pr, "vote-3-1-opus.md", marker);
             own(
                 &world,
                 &pr,
-                "vote-3-1-claude.md",
+                "vote-3-1-opus.md",
                 "## 1. drop: no\nseverity: blocking\n",
             );
             own(
@@ -703,7 +712,7 @@ mod round_files_tests {
             lines(round_fetch(&fetch_args(&world, &[])));
             let read = |name: &str| fs::read_to_string(dir(&world).join(name)).expect(name);
             assert_eq!(read("vote-3-1-codex.md"), marker);
-            assert_eq!(read("vote-3-1-claude.md"), marker);
+            assert_eq!(read("vote-3-1-opus.md"), marker);
             assert_eq!(
                 read("vote-4-1-codex.md"),
                 "## 1. keep: yes\nseverity: blocking\n"
@@ -716,6 +725,7 @@ mod round_files_tests {
     fn fetch_reads_every_pr_and_keeps_local_files_but_not_carried_copies() {
         for kind in KINDS {
             let (world, first, second) = world(kind);
+            made_for_the_issue(&world, &second);
             let step_dir = dir(&world);
             own(&world, &second, "triage-1.md", "reviewers: codex\n");
             own(
@@ -724,12 +734,7 @@ mod round_files_tests {
                 "findings-1-codex.md",
                 "## 1. blocking: pr\n",
             );
-            own(
-                &world,
-                &first,
-                "findings-1-claude.md",
-                "## 1. blocking: pr\n",
-            );
+            own(&world, &first, "findings-1-opus.md", "## 1. blocking: pr\n");
             own(
                 &world,
                 &first,
@@ -742,28 +747,28 @@ mod round_files_tests {
             )
             .expect("local");
             fs::write(
-                step_dir.join("findings-1-claude.md"),
+                step_dir.join("findings-1-opus.md"),
                 "## 1. blocking: carried\n",
             )
             .expect("carried");
             fs::write(step_dir.join("vote-1-1-codex.md"), "none: codex failed\n").expect("marker");
             fs::write(
                 step_dir.join("carried"),
-                "findings-1-claude.md\nvote-1-1-codex.md\n",
+                "findings-1-opus.md\nvote-1-1-codex.md\n",
             )
             .expect("carried list");
             let fetched = lines(round_fetch(&fetch_args(&world, &[&second])));
             assert_eq!(
                 fetched,
                 vec![
-                    "fetched findings-1-claude.md over its carried copy".to_owned(),
                     "kept findings-1-codex.md".to_owned(),
+                    "fetched findings-1-opus.md over its carried copy".to_owned(),
                     "fetched triage-1.md".to_owned(),
                     "kept vote-1-1-codex.md".to_owned(),
                 ]
             );
             let read = |name: &str| fs::read_to_string(step_dir.join(name)).expect(name);
-            assert_eq!(read("findings-1-claude.md"), "## 1. blocking: pr\n");
+            assert_eq!(read("findings-1-opus.md"), "## 1. blocking: pr\n");
             assert_eq!(read("findings-1-codex.md"), "## 1. blocking: local\n");
             assert_eq!(read("vote-1-1-codex.md"), "none: codex failed\n");
             let carried = read_carried(&step_dir).expect("list");
@@ -924,16 +929,16 @@ mod round_files_tests {
                 lines(adopt(&world, &pr, "vote-2-1-codex.md")),
                 vec!["kept vote-2-1-codex.md".to_owned()]
             );
-            // A late call: a successor reserved round 3 past this call's round 2.
-            fs::write(step_dir.join("findings-2-claude.md"), of("late")).expect("late");
-            own(&world, &pr, "findings-2-claude.md", &of("counted"));
+            // A late call: a successor reserved round 3 past this call's round 1.
+            fs::write(step_dir.join("findings-1-opus.md"), of("late")).expect("late");
+            own(&world, &pr, "findings-1-opus.md", &of("counted"));
             fs::write(step_dir.join("round-3"), "").expect("reservation");
             assert_eq!(
-                lines(adopt(&world, &pr, "findings-2-claude.md")),
-                vec!["late findings-2-claude.md".to_owned()]
+                lines(adopt(&world, &pr, "findings-1-opus.md")),
+                vec!["late findings-1-opus.md".to_owned()]
             );
             assert_eq!(
-                fs::read_to_string(step_dir.join("findings-2-claude.md")).expect("file"),
+                fs::read_to_string(step_dir.join("findings-1-opus.md")).expect("file"),
                 of("late")
             );
             assert!(adopt(&world, &pr, "findings-2.md").is_err());
