@@ -43,6 +43,7 @@ use larch_core::implement_epic::{
         render_asked,
     },
     panel_pins::{Cli, ReviewerProbe},
+    read_optional,
     records::{gather, parse_costs, to_cents},
     settings::{ENV_PREFIX, dollars, parse_dollars, parse_protocol},
     table::{WaitingRow, one_line, parse_waiting_for},
@@ -1451,11 +1452,8 @@ fn trip_lines(run: Option<&Path>, n: u32, root: Option<&str>) -> Vec<String> {
     let Some(run) = run else {
         return vec![no_run_line(n)];
     };
-    let kept = match fs::read_to_string(run.join("tripped")) {
-        Ok(text) => Ok(Some(text)),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(format!("the kept trip can't be read: {error}")),
-    };
+    let kept = read_optional(&run.join("tripped"))
+        .map_err(|why| format!("the kept trip can't be read: {why}"));
     let kept = kept.as_ref().map(Option::as_deref).map_err(String::as_str);
     let mut explained = explain_trip(kept, &read(run, "trip-lines"));
     if explained.raise {
