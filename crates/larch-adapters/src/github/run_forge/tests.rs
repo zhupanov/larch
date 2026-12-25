@@ -3380,7 +3380,6 @@ mod github_run_forge_tests {
 
     /// The steps and annotations of zhupanov/larch's Actions job 159961998118.
     async fn time_limited_reads() {
-        use larch_core::implement_epic::ci::{CiVerdict, Decision, decide};
         let failure = |message: &str| json!({"annotation_level": "failure", "message": message});
         let limit = failure("The job has exceeded the maximum execution time of 15m0s");
         let stopped = failure("The operation was canceled.");
@@ -3470,34 +3469,40 @@ mod github_run_forge_tests {
             (hung, &ended, false, "the limit reached in a test step"),
             (hung_first, &ended, false, "the limit reached in a build"),
         ] {
-            let job = with(
-                job_of(10, "gitleaks", "cancelled"),
-                &json!({"steps": steps}),
-            );
-            let read = checks_behind_a_gate(&job, notes).await;
-            let reasons: Vec<Option<&str>> =
-                read.iter().map(|check| check.infra.as_deref()).collect();
-            let decision = decide(&read, &BTreeMap::new(), 100, false);
-            if infra {
-                assert_eq!(
-                    reasons,
-                    [Some("source-fetch"), Some("needs-failed")],
-                    "{why}"
-                );
-                assert_eq!(decision, Decision::Retry(vec![read[0].clone()]), "{why}");
-            } else {
-                assert_eq!(reasons, [None, None], "{why}");
-                assert_eq!(decision, Decision::Final(CiVerdict::Red), "{why}");
-            }
-            let messages: Vec<String> = notes
-                .as_array()
-                .expect("a list")
-                .iter()
-                .map(|note| text(note, "message"))
-                .collect();
-            let default = default_job_check("ci", &job, &messages);
-            assert_eq!(default.infra.is_some(), infra, "{why}");
+            assert_time_limited(steps, notes, infra, why).await;
         }
+    }
+
+    /// Reads a cancelled job of these steps, and the gate behind it, on a PR and
+    /// on the default branch.
+    async fn assert_time_limited(steps: Value, notes: &Value, infra: bool, why: &str) {
+        use larch_core::implement_epic::ci::{CiVerdict, Decision, decide};
+        let job = with(
+            job_of(10, "gitleaks", "cancelled"),
+            &json!({"steps": steps}),
+        );
+        let read = checks_behind_a_gate(&job, notes).await;
+        let reasons: Vec<Option<&str>> = read.iter().map(|check| check.infra.as_deref()).collect();
+        let decision = decide(&read, &BTreeMap::new(), 100, false);
+        if infra {
+            assert_eq!(
+                reasons,
+                [Some("source-fetch"), Some("needs-failed")],
+                "{why}"
+            );
+            assert_eq!(decision, Decision::Retry(vec![read[0].clone()]), "{why}");
+        } else {
+            assert_eq!(reasons, [None, None], "{why}");
+            assert_eq!(decision, Decision::Final(CiVerdict::Red), "{why}");
+        }
+        let messages: Vec<String> = notes
+            .as_array()
+            .expect("a list")
+            .iter()
+            .map(|note| text(note, "message"))
+            .collect();
+        let default = default_job_check("ci", &job, &messages);
+        assert_eq!(default.infra.is_some(), infra, "{why}");
     }
 
     #[test]
