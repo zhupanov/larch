@@ -45,10 +45,46 @@ struct Waiter<'a> {
     /// What the last poll could not read or left out: a head the forge didn't
     /// give, or the gate's notes on its downstream pipelines.
     last_notes: Vec<String>,
+    patience: Patience,
+}
+
+/// What a wait remembers of the checks that run, to stop waiting for an
+/// optional one in time (#9770).
+#[derive(Default)]
+pub(super) struct Patience {
     /// When a poll first saw each check running, by its id.
     first_seen: BTreeMap<String, i64>,
-    /// The optional checks this wait no longer waits for, by id.
+    /// The optional checks the wait no longer waits for, by id.
     waived: BTreeSet<String>,
+}
+
+impl Patience {
+    /// The `checks` to judge at `now`, each one newly left out told to
+    /// `say`: an external one shown to be optional counts no longer once it is
+    /// still pending [`limits::CI_OPTIONAL_SECONDS`] after the poll that first
+    /// saw it.
+    pub(super) fn judged(
+        &mut self,
+        now: i64,
+        checks: &[Check],
+        say: &mut dyn FnMut(String),
+    ) -> Vec<Check> {
+        for check in checks.iter().filter(|check| check.running()) {
+            let first = *self.first_seen.entry(check.job.clone()).or_insert(now);
+            if check.optional != Optional::No
+                && now - first >= limits::CI_OPTIONAL_SECONDS
+                && self.waived.insert(check.job.clone())
+            {
+                say(format!(
+                    "optional check {} is still pending after {} s, judged without it: {}",
+                    check.label(),
+                    now - first,
+                    check.url
+                ));
+            }
+        }
+        ci::waive(checks, &self.waived, false)
+    }
 }
 
 impl<'a> Waiter<'a> {
@@ -149,7 +185,12 @@ impl<'a> Waiter<'a> {
             } => {
                 self.note(notes);
                 self.name_missing(&checks);
-                let checks = self.patience(&checks);
+                let mut left_out = Vec::new();
+                let mut say = |note| left_out.push(note);
+                let checks = self.patience.judged(self.pace.now(), &checks, &mut say);
+                for note in left_out {
+                    self.say(note);
+                }
                 let url = url.unwrap_or_else(|| change.url.clone());
                 let runs_in = project.unwrap_or_else(|| self.project.clone());
                 self.decide(&change, settings, &checks, &url, seconds, &runs_in)
@@ -174,28 +215,6 @@ impl<'a> Waiter<'a> {
             .filter(|check| check.state == CheckState::Missing);
         self.last_notes
             .extend(missing.map(|check| format!("required check {} has no result", check.name)));
-    }
-
-    /// The `checks` to judge: an external one shown to be optional counts no
-    /// longer once it is still pending [`limits::CI_OPTIONAL_SECONDS`] after
-    /// the poll that first saw it.
-    fn patience(&mut self, checks: &[Check]) -> Vec<Check> {
-        let now = self.pace.now();
-        for check in checks.iter().filter(|check| check.running()) {
-            let first = *self.first_seen.entry(check.job.clone()).or_insert(now);
-            if check.optional != Optional::No
-                && now - first >= limits::CI_OPTIONAL_SECONDS
-                && self.waived.insert(check.job.clone())
-            {
-                self.say(format!(
-                    "optional check {} is still pending after {} s, judged without it: {}",
-                    check.label(),
-                    now - first,
-                    check.url
-                ));
-            }
-        }
-        ci::waive(checks, &self.waived, false)
     }
 
     async fn decide(
@@ -262,7 +281,7 @@ impl<'a> Waiter<'a> {
         CiResult {
             verdict,
             lines,
-            waived: self.waived.clone(),
+            waived: self.patience.waived.clone(),
         }
     }
 
@@ -466,8 +485,7 @@ pub async fn gated_wait(
         unanswered: false,
         conflicts: 0,
         last_notes: Vec::new(),
-        first_seen: BTreeMap::new(),
-        waived: BTreeSet::new(),
+        patience: Patience::default(),
     };
     let project = waiter.project.clone();
     let settings = waiter

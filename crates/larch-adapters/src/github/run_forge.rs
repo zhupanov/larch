@@ -60,7 +60,7 @@ use ci_pages::{
     job_entry, later_run_entry, run_entry, status_entry,
 };
 mod producers;
-use producers::{ACTIONS_APP, JudgedRuns, classic_checks, other_checks, ruleset_checks};
+use producers::{ACTIONS_APP, JudgedRuns, classic_checks, other_checks, ruleset_checks, unnamed};
 mod workflow_runs;
 use workflow_runs::{
     RunChecks, newer_push, newest_runs, only_pull, run_check, run_id, unlisted_head, unlisted_heads,
@@ -962,10 +962,8 @@ pub fn status_check(status: &Value) -> Check {
         _ => CheckState::Pending,
     };
     Check {
-        job: format!(
-            "status-{}",
-            status.get("id").and_then(Value::as_u64).unwrap_or(0)
-        ),
+        // By its context: a provider that posts it again posts a new id.
+        job: format!("status-{}", text(status, "context")),
         workflow: "status".to_owned(),
         name: text(status, "context"),
         state,
@@ -1646,7 +1644,16 @@ impl<'a> GitHubRunForge<'a> {
         }
         let mut read = self.observed(&repository, sha, Some(&base)).await?;
         let required = self.required_checks(&repository, &base).await?;
+        // No PR is left to ask about, and nothing privileged follows.
+        let shown = if required.refused {
+            Optional::Ordinary
+        } else {
+            Optional::Proven
+        };
         mark_required(&mut read.checks, &required.checks);
+        for check in unnamed(&mut read.checks, &required.checks) {
+            check.optional = shown;
+        }
         Ok(read)
     }
 

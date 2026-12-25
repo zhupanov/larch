@@ -11,10 +11,10 @@ mod gating_tests {
     };
     use larch_core::implement_epic::{
         agreement::RECHECK_FILE,
-        ci::{CheckState, CiVerdict, Conclusion},
+        ci::{CheckState, CiVerdict, Conclusion, Optional, RequiredCheck, require},
         forge::{AccessTier, ChangeState, Failure, FailureKind, ForgeKind, Mergeability},
         settings::limits,
-        table::{StateTable, Step, StepKind, StepState},
+        table::{StateTable, Step, StepKind, StepState, project_of},
     };
     use larch_test_support::{CallHook, FakePipeline, FakeRunForge, FakeStart};
 
@@ -906,6 +906,81 @@ mod gating_tests {
         let error = timed_out(result);
         assert!(error.ends_with(note), "{error}");
         assert_eq!(notes, [note]);
+    }
+
+    fn stuck(optional: Optional) -> larch_core::implement_epic::ci::Check {
+        larch_core::implement_epic::ci::Check {
+            optional,
+            ..running("scan")
+        }
+    }
+
+    #[test]
+    fn a_stuck_optional_check_holds_the_wait_for_ten_minutes_only() {
+        for optional in [Optional::Ordinary, Optional::Proven] {
+            let (world, pr, project) = world(ForgeKind::GitHub);
+            let checks = vec![check("build", Conclusion::Success), stuck(optional)];
+            world.forge.script_checks(&project, HEAD, vec![checks]);
+            let (result, notes) = wait(&world, &pr, HEAD, false);
+            let result = result.expect("green");
+            assert_eq!(result.verdict, CiVerdict::Green);
+            assert_eq!(waited(&world), limits::CI_OPTIONAL_SECONDS);
+            assert_eq!(notes.len(), 1, "{notes:?}");
+            assert!(notes[0].contains("scan is still pending after 600 s"));
+            assert_eq!(result.waived.len(), 1);
+        }
+        // One whose requirement is unknown, or that is required, holds it.
+        let (world, pr, project) = self::world(ForgeKind::GitHub);
+        let checks = vec![check("build", Conclusion::Success), stuck(Optional::No)];
+        world.forge.script_checks(&project, HEAD, vec![checks]);
+        timed_out(wait(&world, &pr, HEAD, false).0);
+
+        // One that fails after its time is a failure still.
+        let (world, pr, project) = self::world(ForgeKind::GitHub);
+        let build = running("build");
+        let mut polls = vec![vec![build.clone(), stuck(Optional::Proven)]; 25];
+        polls.push(vec![build, check("scan", Conclusion::Failure)]);
+        polls.push(vec![
+            check("build", Conclusion::Success),
+            check("scan", Conclusion::Failure),
+        ]);
+        world.forge.script_checks(&project, HEAD, polls);
+        let (result, _) = wait(&world, &pr, HEAD, false);
+        assert_eq!(result.expect("red").verdict, CiVerdict::Red);
+    }
+
+    #[test]
+    fn a_required_check_nobody_gave_is_waited_for_and_named_at_the_limit() {
+        for observed in [vec![], vec![check("build", Conclusion::Success)]] {
+            let (world, pr, project) = world(ForgeKind::GitHub);
+            let rule = RequiredCheck {
+                context: "ci".to_owned(),
+                app: Some(7),
+            };
+            let mut checks = observed;
+            require(&mut checks, &[rule]);
+            world.forge.script_checks(&project, HEAD, vec![checks]);
+            let error = timed_out(wait(&world, &pr, HEAD, false).0);
+            assert!(
+                error.contains("required check ci (app 7) has no result"),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_ordinary_landing_goes_past_a_stuck_optional_check() {
+        for (optional, lands) in [(Optional::Ordinary, true), (Optional::No, false)] {
+            let (world, pr) = owners(ForgeKind::GitHub, StepState::Review, &[]);
+            let project = project_of(&pr).expect("project");
+            let checks = vec![check("build", Conclusion::Success), stuck(optional)];
+            world.forge.script_checks(project, HEAD, vec![checks]);
+            let landed = owner_lands(&world, &[&pr], &[HEAD]);
+            let merged = landed
+                .as_ref()
+                .is_ok_and(|lines| lines.last().is_some_and(|line| line == "merged s1"));
+            assert_eq!(merged, lands, "{landed:?}");
+        }
     }
 
     /// A protocol-2 run whose step `s1` is a reformat step, its PR open at

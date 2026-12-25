@@ -1589,6 +1589,45 @@ mod tests {
     }
 
     #[test]
+    fn a_missing_required_result_waits_and_hides_no_failure() {
+        let none = BTreeMap::new();
+        let rule = RequiredCheck {
+            context: "lint".to_owned(),
+            app: None,
+        };
+        let mut checks = vec![done("a", Conclusion::Success)];
+        require(&mut checks, std::slice::from_ref(&rule));
+        assert_eq!(checks[1].state, CheckState::Missing);
+        assert_eq!(decide(&checks, &none, 7_000, false), Decision::Wait);
+        assert!(!unobserved(&checks) && unobserved(&checks[1..]));
+        checks[0] = done("a", Conclusion::Failure);
+        assert_eq!(
+            decide(&checks, &none, 0, true),
+            Decision::Final(CiVerdict::Red)
+        );
+        let mut answered = vec![done("lint", Conclusion::Success)];
+        require(&mut answered, &[rule]);
+        assert_eq!(answered.len(), 1);
+    }
+
+    #[test]
+    fn only_a_running_check_shown_optional_is_waived() {
+        let waived = BTreeSet::from(["scan-id".to_owned()]);
+        let left = |state: CheckState, optional: Optional, privileged: bool| {
+            let mut scan = check("scan", state);
+            scan.optional = optional;
+            waive(&[scan], &waived, privileged).len()
+        };
+        let running = CheckState::Running;
+        assert_eq!(left(running, Optional::Ordinary, false), 0);
+        assert_eq!(left(running, Optional::Ordinary, true), 1, "not enough");
+        assert_eq!(left(running, Optional::Proven, true), 0);
+        assert_eq!(left(running, Optional::No, false), 1);
+        let failed = CheckState::Done(Conclusion::Failure);
+        assert_eq!(left(failed, Optional::Proven, false), 1, "never a failure");
+    }
+
+    #[test]
     fn only_all_infrastructure_failures_are_retried_twice() {
         let mut infra = done("a", Conclusion::Failure);
         infra.infra = Some("runner lost".to_owned());

@@ -12,7 +12,7 @@ mod land_check_tests {
     };
     use larch_core::implement_epic::{
         approvals::{ClassicProtection, GitHubBranch, GitLabBranch, ProjectRule, RuleKind},
-        ci::Conclusion,
+        ci::{Conclusion, RequiredCheck, require},
         forge::{
             AccessTier, ChangeState, ForgeKind, Mergeability, Review, ReviewKind, RunForge as _,
             SquashPolicy,
@@ -283,6 +283,29 @@ mod land_check_tests {
                 checked(&world, &pr),
                 [format!("blocked pipeline failed {}", url(&world, &pr))],
                 "{kind:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_required_check_nobody_gave_blocks_the_check() {
+        for (observed, status) in [
+            (vec![], "missing"),
+            (vec![check("test", Conclusion::Success)], "running"),
+        ] {
+            let (world, pr) = agreed(ForgeKind::GitHub);
+            owe_approval(&world, ForgeKind::GitHub, &pr);
+            let rule = RequiredCheck {
+                context: "ci".to_owned(),
+                app: Some(7),
+            };
+            let mut checks = observed;
+            require(&mut checks, &[rule]);
+            let lib = names(ForgeKind::GitHub).lib;
+            world.forge.script_checks(lib, &head(), vec![checks]);
+            assert_eq!(
+                checked(&world, &pr),
+                [format!("blocked pipeline {status} {}", url(&world, &pr))]
             );
         }
     }

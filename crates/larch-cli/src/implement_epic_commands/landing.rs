@@ -2891,17 +2891,16 @@ pub async fn post_merge_v2(
     let mut new_jobs: Vec<RetriedJob> = Vec::new();
     // After a retry the wait follows the retried pipeline by its id (rule 2).
     let mut followed: Option<String> = None;
+    let mut patience = super::gating::Patience::default();
     let (verdict, read, retries) = loop {
-        let read = patient(pace, limit_at, "default-branch CI", &mut notes, || {
+        let mut read = patient(pace, limit_at, "default-branch CI", &mut notes, || {
             forge.default_ci(project, commit, &branch, followed.as_deref())
         })
         .await?
         .unwrap_or_default();
-        let mut retries = read.retries.clone();
-        for (label, count) in &own {
-            let listed = retries.entry(label.clone()).or_default();
-            *listed = (*listed).max(*count);
-        }
+        let mut say = |note: String| eprintln!("{note}");
+        read.checks = patience.judged(pace.now(), &read.checks, &mut say);
+        let retries = most_retries(&read.retries, &own);
         let after_retry = !own.is_empty() || retries.values().any(|count| *count > 0);
         let elapsed = u64::try_from(pace.now() - start).unwrap_or(0);
         // A retried job has ended once a newer push cancelled it, or a newer
@@ -2979,6 +2978,20 @@ pub async fn post_merge_v2(
     .await?;
     let lines = ci::post_merge_lines(verdict, status, url, &read.checks, &diagnosed);
     with_tags(forge, pace, limit_at, &mut notes, (project, commit), lines).await
+}
+
+/// Each label's retries: the forge's `listed` ones or this wait's `own`,
+/// whichever are more.
+fn most_retries(
+    listed: &BTreeMap<String, u32>,
+    own: &BTreeMap<String, u32>,
+) -> BTreeMap<String, u32> {
+    let mut retries = listed.clone();
+    for (label, count) in own {
+        let listed = retries.entry(label.clone()).or_default();
+        *listed = (*listed).max(*count);
+    }
+    retries
 }
 
 /// A settled post-merge's `lines`, then one `tag` line per tag on the commit.

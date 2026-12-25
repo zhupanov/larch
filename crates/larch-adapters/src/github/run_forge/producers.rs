@@ -169,6 +169,16 @@ fn external(check: &Check) -> bool {
         || check.producer == Producer::Unknown
 }
 
+/// The external checks still running whose context no requirement names.
+pub fn unnamed<'a>(checks: &'a mut [Check], required: &[RequiredCheck]) -> Vec<&'a mut Check> {
+    checks
+        .iter_mut()
+        .filter(|check| {
+            check.running() && external(check) && !required.iter().any(|rule| rule.names(check))
+        })
+        .collect()
+}
+
 impl GitHubRunForge<'_> {
     /// The status checks `branch` requires, by classic protection and by
     /// rulesets. An account refused the protection route reads the branch's
@@ -302,14 +312,7 @@ impl GitHubRunForge<'_> {
         required: &BranchRequired,
     ) -> Vec<String> {
         mark_required(checks, &required.checks);
-        let open: Vec<&mut Check> = checks
-            .iter_mut()
-            .filter(|check| {
-                check.running()
-                    && external(check)
-                    && !required.checks.iter().any(|rule| rule.names(check))
-            })
-            .collect();
+        let open = unnamed(checks, &required.checks);
         if !required.refused {
             for check in open {
                 check.optional = Optional::Proven;

@@ -13,7 +13,7 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
     };
     use larch_core::implement_epic::{
         approvals::{ClassicProtection, GitHubBranch, GitLabBranch, ProjectRule, RuleKind},
-        ci::{CheckState, Conclusion},
+        ci::{CheckState, Conclusion, Optional},
         forge::{
             AccessTier, Account, ApprovalSetting, ForgeKind, MergeResult, Mergeability,
             RebaseResult, Review, ReviewKind, RunForge as _, UpdateResult,
@@ -619,6 +619,24 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
                 ForgeKind::GitHub => "approvals bypassed protection on main: 1 approving review(s)",
             };
             assert_eq!(note, expected, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn a_lift_goes_past_a_stuck_check_only_when_the_whole_protection_shows_it_optional() {
+        for (optional, lifts) in [(Optional::Proven, true), (Optional::Ordinary, false)] {
+            let lifting = Lifting::new(ForgeKind::GitHub, StepKind::Issue, By::Answer);
+            let mut scan = check("scan", Conclusion::Success);
+            scan.state = CheckState::Running;
+            scan.optional = optional;
+            let checks = vec![check("test", Conclusion::Success), scan];
+            lifting
+                .world
+                .forge
+                .script_checks(lifting.lib(), &lifting.head, vec![checks]);
+            let lines = lifting.land();
+            assert_eq!(lifting.lifted(), lifts, "{lines:?}");
+            assert_eq!(last(&lines) == "merged s1", lifts, "{lines:?}");
         }
     }
 

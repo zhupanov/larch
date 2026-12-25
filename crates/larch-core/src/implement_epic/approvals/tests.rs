@@ -489,6 +489,71 @@ mod approvals_tests {
     }
 
     #[test]
+    fn github_lifts_only_past_checks_of_the_app_each_is_bound_to() {
+        let given = |app: Producer, state: CheckState| Check {
+            producer: app,
+            ..check("build", state)
+        };
+        let green = CheckState::Done(Conclusion::Success);
+        let (seven, eight) = (Producer::App(7), Producer::App(8));
+        let lifted = "lift protection on main: 1 approving review(s)";
+        for (apps, checks, expected) in [
+            (vec![Some(7)], vec![given(seven, green)], lifted),
+            (
+                vec![Some(7)],
+                vec![given(eight, green)],
+                "kept required check build (app 7) missing",
+            ),
+            (
+                vec![Some(7)],
+                vec![given(Producer::Unknown, green)],
+                "kept required check build (app 7) missing",
+            ),
+            (
+                vec![Some(7), Some(8)],
+                vec![given(seven, green)],
+                "kept required check build (app 8) missing",
+            ),
+            (vec![None], vec![given(Producer::Unknown, green)], lifted),
+            (
+                vec![None],
+                vec![given(Producer::Run, green)],
+                "kept required check build missing",
+            ),
+        ] {
+            let checks_of = |apps: &[Option<u64>]| -> Vec<RequiredCheck> {
+                let rule = |app: &Option<u64>| RequiredCheck {
+                    context: "build".to_owned(),
+                    app: *app,
+                };
+                apps.iter().map(rule).collect()
+            };
+            let mut change = gh_change();
+            change.checks = Some(checks);
+            let mut classic = gh_branch();
+            classic.protection = Some(Some(ClassicProtection {
+                reviews: 1,
+                checks: checks_of(&apps),
+                ..ClassicProtection::default()
+            }));
+            assert_eq!(gh(&classic, &change), expected, "{apps:?}");
+            let mut ruled = gh_branch();
+            ruled.protection = Some(Some(ClassicProtection {
+                reviews: 1,
+                ..ClassicProtection::default()
+            }));
+            ruled.rulesets = Some(vec![Ruleset {
+                checks: checks_of(&apps),
+                can_bypass: true,
+                ..Ruleset::default()
+            }]);
+            let read = gh(&ruled, &change);
+            assert_eq!(read.starts_with("lift "), expected == lifted, "{read}");
+            assert!(expected == lifted || read == expected, "{read}");
+        }
+    }
+
+    #[test]
     fn github_kept_cases() {
         let branch = gh_branch();
         let mut change = gh_change();
