@@ -478,6 +478,7 @@ mod post_merge_v2_tests {
         world.forge.add_project(names.lib);
         let run = Check {
             state: CheckState::Running,
+            required: false,
             ..check("run", Conclusion::Success)
         };
         let spent = infra("build", "source-fetch");
