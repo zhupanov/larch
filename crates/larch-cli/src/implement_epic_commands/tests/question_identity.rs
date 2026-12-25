@@ -153,6 +153,19 @@ mod question_identity_tests {
         )
     }
 
+    /// Ask `why` in the loop's first run, as `q1`, long before the next run
+    /// starts. When both fall in one second and an earlier larch's records are
+    /// left, either run may have asked it.
+    fn ask_earlier(looped: &Loop, first: &Run, why: &str) {
+        assert_eq!(ask_words(first, why), ["waiting q1 added"]);
+        let mut rows = first.waiting().expect("rows");
+        let since = std::mem::replace(&mut rows[0].since, "2026-01-01T00:00:00Z".to_owned());
+        first.save_waiting(&rows).expect("rows");
+        let issued = looped.dir().join("questions.tsv");
+        let text = fs::read_to_string(&issued).expect("issued");
+        fs::write(&issued, text.replace(&since, &rows[0].since)).expect("issued");
+    }
+
     /// #9870: a question whose words the epic shows redacted takes its answer
     /// in the next session, given between the sessions or in either of them,
     /// and the epic never shows its private words. So it does when only an
@@ -165,7 +178,7 @@ mod question_identity_tests {
                 let looped = epic(kind);
                 let (first, _) = session(&looped, 1);
                 let why = private("one");
-                assert_eq!(ask_words(&first, &why), ["waiting q1 added"]);
+                ask_earlier(&looped, &first, &why);
                 checkpoint(&first);
                 if when == 0 {
                     answer(&looped, "Yes.", None).expect("in the session that asked");
@@ -372,7 +385,7 @@ mod question_identity_tests {
                 let looped = epic(kind);
                 let (first, _) = session(&looped, 1);
                 let why = private("one");
-                ask_words(&first, &why);
+                ask_earlier(&looped, &first, &why);
                 checkpoint(&first);
                 looped.end();
                 let (second, _) = session(&looped, 2);
