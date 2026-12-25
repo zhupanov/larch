@@ -25,8 +25,9 @@ use larch_core::{
             github_action_build, github_cancelled_needs, github_checkout_error,
             github_checkout_step, github_default_infra, github_gate_step, github_infra,
             github_reported_needs, github_time_limit, inherit_infra, landed_change, mark_required,
-            require, unexplained, wall_seconds,
+            missing_check, require, unexplained, wall_seconds,
         },
+        ci_absence::Evidence,
         first_parents::FirstParents,
         forge::{
             AccessTier, Account, ApprovalTarget, Approvals, AuditItem, AuditPage, Branch,
@@ -55,6 +56,7 @@ use std::{
     time::Duration,
 };
 
+mod absence;
 mod ci_pages;
 use ci_pages::{
     CiList, EntryCheck, annotation_entry, check_run_entry, default_run_entry, first_entries,
@@ -197,6 +199,23 @@ fn repository(project: &str) -> Result<GitHubRepositoryRef, Failure> {
 
 fn route(repository: &GitHubRepositoryRef, rest: &str) -> String {
     format!("/repos/{}/{}/{rest}", repository.owner(), repository.name())
+}
+
+/// The file of the workflow of `run`, without the ref it was read at. One of
+/// another repository's has that before it.
+fn run_file(run: &Value) -> String {
+    let path = text(run, "path");
+    path.split('@').next().unwrap_or_default().to_owned()
+}
+
+/// The bytes of a blob's answer.
+fn blob_content(blob: &Value) -> Result<Vec<u8>, Failure> {
+    let content = text(blob, "content");
+    if text(blob, "encoding") != "base64" {
+        return Ok(content.into_bytes());
+    }
+    base64_content(&content)
+        .ok_or_else(|| failure(FailureKind::Other, "a GitHub blob is not base64"))
 }
 
 /// A ref name as a URL path: each part percent-encoded, `/` kept (#9755).
@@ -1759,7 +1778,10 @@ impl<'a> GitHubRunForge<'a> {
             });
         }
         self.name_pulls(repository, &mut runs).await;
-        let mut read = DefaultCi::default();
+        let mut read = DefaultCi {
+            workflows: runs.iter().map(run_file).collect(),
+            ..DefaultCi::default()
+        };
         let mut groups = Vec::new();
         let (newest, replaced) = newest_runs(runs);
         read.replaced = replaced.iter().filter_map(run_id).collect();
@@ -2963,13 +2985,7 @@ impl GitHubRunForge<'_> {
         let blob = self
             .get(&format!("/repos/{project}/git/blobs/{sha}"))
             .await?;
-        let content = text(&blob, "content");
-        if text(&blob, "encoding") != "base64" {
-            return Ok(Some(content.into_bytes()));
-        }
-        base64_content(&content)
-            .map(Some)
-            .ok_or_else(|| failure(FailureKind::Other, "a GitHub blob is not base64"))
+        blob_content(&blob).map(Some)
     }
 
     async fn checks(&self, project: &str, sha: &str) -> Result<Vec<Check>, Failure> {
@@ -3047,15 +3063,19 @@ impl GitHubRunForge<'_> {
             .filter(|base| !base.is_empty())
             .ok_or_else(|| failure(FailureKind::Other, format!("{change} names no base branch")))?;
         let required = self.required_checks(&repository, base).await?;
-        let mut checks = self.observed(&repository, head, None).await?.checks;
+        let read = self.observed(&repository, head, None).await?;
+        let (mut checks, ran) = (read.checks, read.workflows);
         self.name_producers(&repository, head, &mut checks, &required.checks)
             .await?;
         let notes = self
             .mark_optional((&repository, number, head), &mut checks, &required)
             .await;
         require(&mut checks, &required.checks);
+        // By its runs alone: another provider's check may have its name.
+        checks.extend(required.workflows_without(&ran).map(missing_check));
+        let unshown = required.unshown(base);
         if checks.is_empty() {
-            return Ok(Gate::Absent);
+            return Ok(Gate::Absent(unshown));
         }
         let seconds = Some(wall_seconds(&checks));
         Ok(Gate::Ours {
@@ -3064,10 +3084,15 @@ impl GitHubRunForge<'_> {
             seconds,
             project: None,
             notes,
+            unshown,
         })
     }
 
-    /// GitHub's `none` rule reads no configuration.
+    async fn ci_evidence(&self, change: &str) -> Result<Evidence, Failure> {
+        self.evidence(change).await
+    }
+
+    /// [`Self::ci_evidence`] decides on GitHub, not a configuration.
     #[allow(clippy::unused_self)] // `impl_run_forge!` calls each operation as a method.
     fn ci_configured(
         &self,
@@ -3118,7 +3143,7 @@ impl GitHubRunForge<'_> {
     }
 
     async fn settings(&self, project: &str) -> Result<RepoSettings, Failure> {
-        let (repository, value) = self.repo(project).await?;
+        let (_, value) = self.repo(project).await?;
         let default_branch = text(&value, "default_branch");
         let mut methods = Vec::new();
         for (key, method) in [
@@ -3130,11 +3155,6 @@ impl GitHubRunForge<'_> {
                 methods.push(method);
             }
         }
-        let requires_checks = !self
-            .required_checks(&repository, &default_branch)
-            .await?
-            .checks
-            .is_empty();
         let squash = squash_policy(
             methods.contains(&MergeMethod::Squash),
             methods.contains(&MergeMethod::Merge),
@@ -3143,11 +3163,19 @@ impl GitHubRunForge<'_> {
         Ok(RepoSettings {
             default_branch,
             methods,
-            requires_checks,
-            merge_without_checks: !requires_checks,
+            // No setting of a repository's says so: what a PR's own target
+            // requires does, as checks of its gate.
+            merge_without_checks: true,
             clone_url: text(&value, "clone_url"),
             squash,
         })
+    }
+
+    async fn requires_checks(&self, project: &str) -> Result<bool, Failure> {
+        let (repository, value) = self.repo(project).await?;
+        let base = text(&value, "default_branch");
+        let required = self.required_checks(&repository, &base).await?;
+        Ok(!required.checks.is_empty())
     }
 
     async fn update_branch(

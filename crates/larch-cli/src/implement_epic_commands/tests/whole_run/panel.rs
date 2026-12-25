@@ -268,6 +268,7 @@ impl FakePanel {
             },
             retry_limits: config.retry_limits,
             limits: &limits,
+            environment: &[],
         };
         let runner = OnFakePath {
             inner: TokioProcessRunner::new(Arc::new(NoopProcessObserver)),

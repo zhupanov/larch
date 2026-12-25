@@ -62,6 +62,11 @@ pub mod limits {
     pub const CI_LIMIT_SECONDS: u64 = 7_200;
     pub const CI_INFRA_RETRIES: u32 = 2;
     pub const CI_NONE_PROBE_SECONDS: u64 = 60;
+    /// How long a head with no check waits when whether a workflow applies
+    /// can't be told (GitHub, #9771).
+    pub const CI_UNSURE_SECONDS: u64 = 300;
+    /// How long checks that should come may take to register (GitHub, #9771).
+    pub const CI_REGISTER_SECONDS: u64 = 900;
     /// Protocol 2: a head with a CI configuration and no pipeline has its CI
     /// started once this long into the wait.
     pub const CI_START_SECONDS: u64 = 120;

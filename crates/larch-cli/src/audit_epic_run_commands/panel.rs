@@ -497,7 +497,7 @@ async fn call(request: &Request, tree: &Tree) -> Verb {
     }
     if *outcome != CallOutcome::Answered {
         let setting = format!("{ENV_PREFIX}{}", request.task.seconds_setting());
-        let why = transport_reason(outcome, request.cli, &setting);
+        let why = transport_reason(&called.result, request.cli, &setting);
         return request.failed(lines, &why);
     }
     let answer = &called.result.answer;

@@ -177,8 +177,8 @@ clone with a tracked-file change, and an ignored file at, under or above a path
 the reviewed head changes, compared byte by byte, because the checkout would
 overwrite it. The CLI's environment is
 cleared and given only `PATH`, `HOME`, `USER`, `LOGNAME`, `LANG`, `LC_ALL`,
-`TMPDIR`, `OPENAI_API_KEY`, and `CURSOR_API_KEY` when set, plus
-`NO_OPEN_BROWSER=1`.
+and `TMPDIR` when set, `NO_OPEN_BROWSER=1`, and at most the one key its own
+login takes. See [Reviewer panel credentials](supply-chain-credentials-and-services.md#reviewer-panel-credentials).
 
 The reviewer's answer is untrusted vendor output. `review-cli` keeps only the
 block between the answer markers, checks it against the staged heads and its
@@ -1480,6 +1480,8 @@ The pipeline runs with the operator's identity: the account of larch's GitLab to
 On GitHub, implement-epic's CI decision (#9770) reads the check runs of every app beside the Actions jobs and the commit statuses, so a check that failed outside Actions is not overlooked. A required check keeps the app that classic protection or a ruleset binds it to. Only that app's result satisfies it: a green result of the same name from another app, or from a producer larch can't name, does not, in a protocol-2 CI wait, in `land --check` or before a lift. A commit status carries no app, so its producer is the app of the bot account GitHub names as its creator. A requirement larch can't make out fails the read.
 
 An admin merge bypasses the forge's own enforcement, so a lift relies on this decision. Before one, a pending external check is left out only when the whole classic protection and the branch's rules were read and hold no requirement it could answer (for a producer larch can't name, none of its name), and only after this landing's own CI wait gave it ten minutes. What an ordinary account can read (the branch's summary, its rules and the check's `isRequired`) is enough for an ordinary landing alone, where GitHub still enforces the protection itself. A check seen to have failed is never left out. larch reruns only Actions jobs by its existing retry rules, never another app's check or a commit status.
+
+A head with no check at all is taken as having no CI only on evidence (#9771): what the PR's own target requires, the workflows that apply to it, and the PR's earlier heads. A failed or malformed read is never an empty rule set. An account refused the protection may make an ordinary merge, where GitHub enforces it, once the branch's summary and rules were read. Before a lift, which could bypass it, a refusal stops the landing with the fact that can't be read. [Late or no CI on GitHub](../implement-epic.md#late-or-no-ci-on-github) gives the evidence and the time bounds.
 
 ## Implement-epic operator input and agent reports
 
