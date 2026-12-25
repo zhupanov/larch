@@ -36,6 +36,7 @@ mod post_merge_v2_tests {
                 .iter()
                 .map(|(label, count)| ((*label).to_owned(), *count))
                 .collect::<BTreeMap<_, _>>(),
+            superseded: Vec::new(),
         }
     }
 
@@ -381,6 +382,82 @@ mod post_merge_v2_tests {
             .fail_times
             .insert("default_ci".to_owned(), 5);
         assert!(wait(&world, &project).0.is_err());
+    }
+
+    /// A read of GitHub, whose newer push cancelled the job `publish`.
+    fn superseded(checks: Vec<Check>, listed: &[(&str, u32)]) -> DefaultCi {
+        DefaultCi {
+            pipeline: String::new(),
+            url: String::new(),
+            superseded: vec![Check {
+                url: "https://ci/runs/1".to_owned(),
+                ..check("publish", Conclusion::Cancelled)
+            }],
+            ..read("", checks, listed)
+        }
+    }
+
+    #[test]
+    fn a_run_a_newer_push_cancelled_is_superseded_and_no_red() {
+        let names = names(ForgeKind::GitHub);
+        let line = "pipeline superseded cancelled https://ci/runs/1".to_owned();
+        let build = |state| Check {
+            state,
+            ..check("build", Conclusion::Success)
+        };
+        let passed = build(CheckState::Done(Conclusion::Success));
+        let code = build(CheckState::Done(Conclusion::Failure));
+        let running = build(CheckState::Running);
+        for (reads, code, first) in [
+            (vec![superseded(vec![], &[])], 0, Some(line.as_str())),
+            (
+                vec![
+                    superseded(vec![running.clone()], &[]),
+                    superseded(vec![passed], &[]),
+                ],
+                0,
+                Some(line.as_str()),
+            ),
+            (
+                vec![superseded(vec![code], &[])],
+                0,
+                Some("pipeline red failed https://ci/build"),
+            ),
+            (vec![superseded(vec![running], &[])], 3, None),
+        ] {
+            let world = World::new(ForgeKind::GitHub, names.epic);
+            world.forge.add_project(names.lib);
+            script(&world, names.lib, reads);
+            let outcome = wait(&world, names.lib).0.expect("post-merge");
+            assert_eq!(outcome.code, code);
+            assert_eq!(outcome.lines.first().map(String::as_str), first);
+        }
+    }
+
+    #[test]
+    fn a_retried_job_a_newer_push_cancels_is_superseded_and_never_retried_past_the_ceiling() {
+        let names = names(ForgeKind::GitHub);
+        let world = World::new(ForgeKind::GitHub, names.epic);
+        world.forge.add_project(names.lib);
+        let mut cancelled = superseded(vec![], &[("ci/publish", 1)]);
+        cancelled.superseded[0].job = "publish-1-retried".to_owned();
+        let failed = DefaultCi {
+            superseded: Vec::new(),
+            ..superseded(vec![infra("publish", "system-failure")], &[])
+        };
+        script(&world, names.lib, vec![failed, cancelled]);
+        let (result, emitted) = wait(&world, names.lib);
+        assert_eq!(emitted.len(), 1);
+        assert_eq!(
+            result.expect("post-merge").lines,
+            ["pipeline superseded cancelled https://ci/runs/1"]
+        );
+        // Asked again, the forge lists both retries: none is left.
+        let spent = superseded(vec![infra("build", "system-failure")], &[("ci/build", 2)]);
+        script(&world, names.lib, vec![spent]);
+        let (result, emitted) = wait(&world, names.lib);
+        assert_eq!(emitted, [""; 0]);
+        assert!(result.expect("post-merge").lines[0].starts_with("pipeline red failed "));
     }
 
     fn exhausted_fetch(world: &World, project: &str) {

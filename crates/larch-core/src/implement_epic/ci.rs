@@ -104,7 +104,9 @@ impl Check {
         word(&label)
     }
 
-    const fn failed(&self) -> bool {
+    /// Whether the check ended without passing.
+    #[must_use]
+    pub const fn failed(&self) -> bool {
         matches!(self.state, CheckState::Done(conclusion) if !conclusion.passed())
     }
 
@@ -409,6 +411,18 @@ pub fn github_gate_step(step: &str) -> bool {
 /// the exit code 1 GitHub adds. A name may hold spaces.
 #[must_use]
 pub fn github_reported_needs(failed_steps: &[String], messages: &[String]) -> Option<Vec<String>> {
+    needs_with(failed_steps, messages, " result=failure")
+}
+
+/// Whether a failed GitHub Actions job says only that jobs it needs were
+/// cancelled: [`github_reported_needs`] with `<name> result=cancelled`.
+#[must_use]
+pub fn github_cancelled_needs(failed_steps: &[String], messages: &[String]) -> bool {
+    needs_with(failed_steps, messages, " result=cancelled").is_some()
+}
+
+/// The jobs a gate's messages name, each with `result` behind it.
+fn needs_with(failed_steps: &[String], messages: &[String], result: &str) -> Option<Vec<String>> {
     let [step] = failed_steps else {
         return None;
     };
@@ -422,7 +436,7 @@ pub fn github_reported_needs(failed_steps: &[String], messages: &[String]) -> Op
     needs
         .into_iter()
         .map(|message| {
-            let name = message.strip_suffix(" result=failure")?.trim();
+            let name = message.strip_suffix(result)?.trim();
             (!name.is_empty()).then(|| name.to_owned())
         })
         .collect()
@@ -1205,6 +1219,28 @@ pub enum Look {
     Retry(Vec<Check>),
     /// The pipeline is settled.
     Final(CiVerdict),
+    /// All that is left unsettled is what a newer push cancelled.
+    Superseded,
+}
+
+impl Look {
+    /// This look at the `checks` that count, when a newer push cancelled
+    /// others of the commit's: they are the result only where nothing else is.
+    #[must_use]
+    pub fn beside_superseded(self, checks: &[Check]) -> Self {
+        match self {
+            Self::Final(CiVerdict::Green | CiVerdict::None) => Self::Superseded,
+            Self::Wait(Unsettled::Running) if checks.is_empty() => Self::Superseded,
+            look => look,
+        }
+    }
+}
+
+/// The `pipeline` line of a commit whose CI a newer push cancelled: `url` is
+/// the cancelled run's page.
+#[must_use]
+pub fn superseded_line(url: &str) -> String {
+    format!("pipeline superseded cancelled {}", word(url))
 }
 
 /// Decide one look at the default branch's pipeline under protocol 2.
@@ -1559,6 +1595,13 @@ mod tests {
         ] {
             assert_eq!(needs(steps, messages), None, "{steps:?} {messages:?}");
         }
+        let cancelled = |messages: &[&str]| {
+            let messages: Vec<String> = messages.iter().map(|text| (*text).to_owned()).collect();
+            github_cancelled_needs(&[gate.to_owned()], &messages)
+        };
+        assert!(cancelled(&[exit, "rust-deny result=cancelled"]));
+        assert!(!cancelled(&[exit, "rust-deny result=cancelled", need]));
+        assert!(!cancelled(&[exit]));
     }
 
     #[test]
@@ -2091,6 +2134,28 @@ mod tests {
             checkout_error(None, &long).map(|line| line.len()),
             Some(200)
         );
+    }
+
+    #[test]
+    fn a_supersession_is_the_result_only_where_nothing_else_is() {
+        let build = [done("build", Conclusion::Success)];
+        let beside = |look: Look, checks: &[Check]| look.beside_superseded(checks);
+        for verdict in [CiVerdict::Green, CiVerdict::None] {
+            assert_eq!(beside(Look::Final(verdict), &build), Look::Superseded);
+        }
+        let running = Look::Wait(Unsettled::Running);
+        assert_eq!(beside(running.clone(), &[]), Look::Superseded);
+        for look in [
+            running,
+            Look::Wait(Unsettled::RetriedOpen),
+            Look::Retry(build.to_vec()),
+            Look::Final(CiVerdict::Red),
+            Look::Final(CiVerdict::Manual),
+        ] {
+            assert_eq!(beside(look.clone(), &build), look);
+        }
+        assert_eq!(superseded_line("u/r"), "pipeline superseded cancelled u/r");
+        assert_eq!(superseded_line(""), "pipeline superseded cancelled -");
     }
 
     #[test]

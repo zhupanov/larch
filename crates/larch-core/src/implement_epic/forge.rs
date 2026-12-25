@@ -920,6 +920,9 @@ pub struct DefaultCi {
     pub checks: Vec<Check>,
     /// Each job label's retries the forge already lists.
     pub retries: BTreeMap<String, u32>,
+    /// The jobs a newer push of the same workflow cancelled (GitHub), kept
+    /// out of `checks`, each `url` its workflow run's page.
+    pub superseded: Vec<Check>,
 }
 
 /// A commit as read by a possibly short id: its full id and its parents,
@@ -1242,7 +1245,8 @@ pub trait RunForge: Send + Sync {
     /// The default branch's own CI of `commit` (protocol 2's `post-merge`):
     /// on GitLab the pipeline on `branch`, no tag's or merge request's; on
     /// GitHub the check runs of the runs pushed to the repository's default
-    /// branch, and the commit's statuses. `None` when there is none.
+    /// branch, the newest of each workflow, and the commit's statuses.
+    /// `None` when there is none.
     /// `pipeline`, the id an earlier read gave, reads that pipeline again by
     /// its id (GitLab, after a retry); GitHub has no such id and ignores it.
     fn default_ci<'a>(

@@ -305,6 +305,7 @@ pub fn default_green(harness: &Harness, project: &str, commit: &str) {
         url: format!("https://ci/{project}/pipelines/1"),
         checks: vec![check("test", Conclusion::Success)],
         retries: std::collections::BTreeMap::new(),
+        superseded: Vec::new(),
     };
     harness
         .world

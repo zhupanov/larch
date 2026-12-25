@@ -2886,8 +2886,14 @@ pub async fn post_merge_v2(
         }
         let after_retry = !own.is_empty() || retries.values().any(|count| *count > 0);
         let elapsed = u64::try_from(pace.now() - start).unwrap_or(0);
-        let latest: Vec<String> = new_jobs.values().cloned().collect();
-        let look = ci::post_merge_look(
+        // A retried job a newer push then cancelled has ended.
+        let ended = |job: &String| read.superseded.iter().any(|check| &check.job == job);
+        let latest: Vec<String> = new_jobs
+            .values()
+            .filter(|job| !ended(job))
+            .cloned()
+            .collect();
+        let mut look = ci::post_merge_look(
             &read.checks,
             &retries,
             &latest,
@@ -2896,8 +2902,17 @@ pub async fn post_merge_v2(
             elapsed,
             requires_checks,
         );
+        if !read.superseded.is_empty() {
+            look = look.beside_superseded(&read.checks);
+        }
         let unsettled = match look {
             ci::Look::Final(verdict) => break (verdict, read, retries),
+            ci::Look::Superseded => {
+                let url = read.superseded.first().map_or("", |check| &check.url);
+                let lines = vec![ci::superseded_line(url)];
+                return with_tags(forge, pace, limit_at, &mut notes, (project, commit), lines)
+                    .await;
+            }
             ci::Look::Wait(why) => why,
             ci::Look::Retry(jobs) => {
                 let mine = (&mut own, &mut new_jobs, &mut followed);
@@ -2929,8 +2944,20 @@ pub async fn post_merge_v2(
         &fetches,
     )
     .await?;
-    let mut lines = ci::post_merge_lines(verdict, status, url, &read.checks, &diagnosed);
-    let tags = patient(pace, limit_at, "tags", &mut notes, || {
+    let lines = ci::post_merge_lines(verdict, status, url, &read.checks, &diagnosed);
+    with_tags(forge, pace, limit_at, &mut notes, (project, commit), lines).await
+}
+
+/// A settled post-merge's `lines`, then one `tag` line per tag on the commit.
+async fn with_tags(
+    forge: &dyn RunForge,
+    pace: &Pace,
+    limit_at: i64,
+    notes: &mut Vec<String>,
+    (project, commit): (&str, &str),
+    mut lines: Vec<String>,
+) -> Result<Outcome, String> {
+    let tags = patient(pace, limit_at, "tags", notes, || {
         forge.commit_tags(project, commit)
     })
     .await?;
