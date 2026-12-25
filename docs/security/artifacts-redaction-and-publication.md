@@ -760,6 +760,10 @@ column, an operator's rule by `rule needs public wording`, and a note that
 instruction or identifier is never published. No refusal repeats the text that
 caused it.
 
+A waiting question's text is published redacted. The loop directory's
+`questions.tsv` keeps the text as asked, and only that private file ties the
+redacted question to its answer: nothing is published to make the match.
+
 The run directory stays private: `log.md`, the state tables and the round
 files keep their text as written. The timeline comment writes paths of the run
 directory, and of a sibling run's whose name begins with its name, relative to
