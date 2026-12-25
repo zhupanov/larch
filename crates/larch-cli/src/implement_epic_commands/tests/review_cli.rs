@@ -2721,11 +2721,11 @@ fi
                     names.iter().map(|name| read(&setup.dir(), name)).collect();
                 let kept = |text: &&String| text.contains("result: kept\n");
                 assert_eq!(records.iter().filter(kept).count(), 1, "{records:?}");
-                let state = setup.world.forge.state();
+                let pr = &setup.prs[0];
+                let comments = setup.world.forge.state().changes[pr].comments.clone();
                 for name in &names {
                     let marker = rounds::marker("s1", name);
                     let of = |comment: &&Comment| comment.body.starts_with(&marker);
-                    let comments = &state.changes[&setup.prs[0]].comments;
                     assert_eq!(comments.iter().filter(of).count(), 1, "{name}");
                 }
             }
