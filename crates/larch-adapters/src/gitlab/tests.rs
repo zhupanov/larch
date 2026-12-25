@@ -3831,20 +3831,6 @@ mod gitlab_tests {
                     200,
                     r#"{"id":"abc1234ff","parent_ids":["p1","p2"]}"#,
                 ),
-                Exchange::new("GET", &commit, 200, r#"{"id":"abc1234ff","parent_ids":[]}"#),
-                Exchange::new("GET", &commit, 200, r#"{"id":"abc1234ff"}"#),
-                Exchange::new(
-                    "GET",
-                    &commit,
-                    200,
-                    r#"{"id":"abc1234ff","parent_ids":null}"#,
-                ),
-                Exchange::new(
-                    "GET",
-                    &commit,
-                    200,
-                    r#"{"id":"abc1234ff","parent_ids":"p1"}"#,
-                ),
                 Exchange::new("GET", &commit, 200, r#"[{"id":"abc1234ff"}]"#),
                 Exchange::new(
                     "GET",
@@ -3889,12 +3875,6 @@ mod gitlab_tests {
                 parents: vec!["p1".to_owned(), "p2".to_owned()],
             }
         );
-        let root = harness.run(RunForge::commit(&forge, project, "abc1234"));
-        assert_eq!(root.expect("root").parents, Vec::<String>::new());
-        for parents in ["missing", "null", "text"] {
-            let read = harness.run(RunForge::commit(&forge, project, "abc1234"));
-            assert!(read.is_err(), "{parents}: no list of parents");
-        }
         assert!(
             harness
                 .run(RunForge::commit(&forge, project, "abc1234"))
@@ -3917,6 +3897,44 @@ mod gitlab_tests {
                 .is_err(),
             "a commit with no id"
         );
+        harness.finish();
+    }
+
+    #[test]
+    fn a_commit_read_needs_a_list_of_parents() {
+        use larch_core::implement_epic::forge::RunForge;
+        let commit = format!("{P}/repository/commits/abc1234");
+        let harness = Harness::new(
+            vec![
+                Exchange::new("GET", &commit, 200, r#"{"id":"abc1234ff","parent_ids":[]}"#),
+                Exchange::new("GET", &commit, 200, r#"{"id":"abc1234ff"}"#),
+                Exchange::new(
+                    "GET",
+                    &commit,
+                    200,
+                    r#"{"id":"abc1234ff","parent_ids":null}"#,
+                ),
+                Exchange::new(
+                    "GET",
+                    &commit,
+                    200,
+                    r#"{"id":"abc1234ff","parent_ids":"p1"}"#,
+                ),
+            ],
+            &["glpat-one"],
+        );
+        let forge = GitLabRunForge::new(
+            &harness.client,
+            larch_core::gitlab::GitLabLifecycleConfig::default(),
+            &NeverCancelled,
+        );
+        let project = "group/sub/project";
+        let root = harness.run(RunForge::commit(&forge, project, "abc1234"));
+        assert_eq!(root.expect("root").parents, Vec::<String>::new());
+        for parents in ["missing", "null", "text"] {
+            let read = harness.run(RunForge::commit(&forge, project, "abc1234"));
+            assert!(read.is_err(), "{parents}: no list of parents");
+        }
         harness.finish();
     }
 }

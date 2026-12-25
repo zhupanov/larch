@@ -456,12 +456,12 @@ mod real_trees_tests {
             let why = format!("fix {merge} of answers-5.md only merges the target");
             assert!(fault.starts_with(&why), "{kind:?}: {fault}");
             let found = last_fix(&step, &kept, &fix, &fix);
-            assert_eq!(found, Ok((fix.clone(), step.pr.clone())), "{kind:?}");
+            assert_eq!(found, Ok((fix.clone(), step.pr)), "{kind:?}");
 
             let step = moved(&repo, kind, &kept, &edited);
             history(&repo, &step, &[&kept, &edited]);
             let found = last_fix(&step, &kept, &edited, &edited);
-            assert_eq!(found, Ok((edited.clone(), step.pr.clone())), "{kind:?}");
+            assert_eq!(found, Ok((edited.clone(), step.pr)), "{kind:?}");
         }
     }
 
