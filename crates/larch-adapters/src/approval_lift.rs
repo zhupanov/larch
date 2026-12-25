@@ -3,8 +3,9 @@
 //! approvals lock.
 
 use crate::SystemProcessIdentityHost;
+use crate::process_identity::probe_system_process_birth_identity;
+use larch_core::ProcessBirthIdentityProbeOutput;
 use larch_core::implement_epic::{holder, lift::alive};
-use larch_core::{ProcessBirthIdentityProbeOutput, ProcessIdentityHost as _};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// HUP, INT and TERM, caught from a lift's start, so the lift stops and
@@ -69,7 +70,7 @@ impl Stops {
 #[must_use]
 pub fn process_start(pid: u32) -> Option<String> {
     let pid = i32::try_from(pid).ok()?;
-    match SystemProcessIdentityHost::new().probe_process_birth_identity(pid) {
+    match probe_system_process_birth_identity(pid) {
         ProcessBirthIdentityProbeOutput::Identity(identity) => Some(identity.wire_value()),
         _ => None,
     }

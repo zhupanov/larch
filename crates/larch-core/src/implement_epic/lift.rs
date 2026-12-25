@@ -288,13 +288,13 @@ fn take_at(
     if create(path, line)? {
         return Ok(true);
     }
-    let holder = match fs::read_to_string(path) {
-        Ok(holder) => holder,
+    let read = match fs::read_to_string(path) {
+        Ok(read) => read,
         // Released since: one more try, as a newcomer.
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return create(path, line),
         Err(error) => return Err(format!("{}: {error}", path.display())),
     };
-    if holds(&holder) {
+    if holder::pid(&read).is_some() && holds(&read) {
         return Ok(false);
     }
     let take = with_suffix(path, ".take");
@@ -304,7 +304,7 @@ fn take_at(
     // Holding the take-over lock, the lock is replaced only while it still
     // holds the dead line read above.
     let taken = match fs::read_to_string(path) {
-        Ok(now) if now == holder => replace(path, line).map(|()| true),
+        Ok(now) if now == read => replace(path, line).map(|()| true),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => create(path, line),
         Ok(_) => Ok(false),
         Err(error) => Err(format!("{}: {error}", path.display())),
