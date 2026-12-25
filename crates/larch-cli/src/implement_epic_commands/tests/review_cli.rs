@@ -2736,6 +2736,54 @@ fi
         }
     }
 
+    /// #9840: a check's file that says another CLI checked it is not the
+    /// reviewer's own answer: its call keeps the file and records nothing.
+    /// Without that line the same file is, and the call is recorded.
+    #[test]
+    fn a_kept_check_of_a_substitute_is_no_answer_of_the_reviewers() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let clone = setup.clone();
+            let mut args = setup.args(&clone, "check", "2");
+            args.findings = Some(setup.findings("## 1. blocking: one\n"));
+            args.before = Some(format!("{},{}", setup.head("low"), setup.head("up")));
+            let file = "findings-2-codex.md";
+            assert_eq!(last(&setup.outcome(&args)), format!("wrote {file}"));
+            let own = read(&setup.dir(), file);
+            let (name, text) = inputs::ended_call(
+                &read(&setup.dir(), "inputs-2.md"),
+                (2, "codex"),
+                ("codex", 2),
+                ("2099-01-01T00:00:00Z", "2099-01-01T00:00:01Z"),
+                "failed",
+            );
+            setup.step_file(&name, &text);
+            let ended = || {
+                let mut names = listed(&setup.dir());
+                names.retain(|name| name.starts_with("inputs-2-codex-codex-"));
+                names
+            };
+            let before = ended();
+            assert_eq!(before.len(), 2, "{before:?}");
+            let calls = setup.calls();
+
+            setup.step_file(
+                file,
+                &own.replace("settled:", "checked by: cursor\nsettled:"),
+            );
+            assert_eq!(last(&setup.outcome(&args)), format!("kept {file}"));
+            assert_eq!(ended(), before, "a substitute's file");
+
+            setup.step_file(file, &own);
+            assert_eq!(last(&setup.outcome(&args)), format!("kept {file}"));
+            let mut new = ended();
+            new.retain(|name| !before.contains(name));
+            assert_eq!(new.len(), 1, "{new:?}");
+            assert!(read(&setup.dir(), &new[0]).contains("result: kept\n"));
+            assert_eq!(setup.calls(), calls, "no CLI started");
+        }
+    }
+
     /// A check's record holds the panel the step was given, `--add` included,
     /// and each planned part, so a successor after one of three calls asks the
     /// others for theirs and nothing else.

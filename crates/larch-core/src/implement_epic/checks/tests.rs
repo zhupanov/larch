@@ -313,6 +313,23 @@ mod checks_tests {
                     .contains("failed its retry before that call")
             );
         }
+        // #9840: a kept answer is as early as the call that gave it.
+        let kept = |start| {
+            let calls = [
+                (("cursor", "codex", 1, "ok"), (start, 9)),
+                (("cursor", "codex", 2, "failed"), (10, 11)),
+                (("cursor", "codex", 1, "kept"), (12, 12)),
+            ];
+            merged("codex", "codex,cursor", &calls)
+        };
+        assert_eq!(kept(8), Ok(()));
+        for early in [3, 6] {
+            assert!(
+                kept(early)
+                    .expect_err("too early, kept or not")
+                    .contains("failed its retry before that call")
+            );
+        }
         // Cursor's part goes to codex, then opus.
         let two = |codex: (u8, u8), opus| {
             let calls = [
