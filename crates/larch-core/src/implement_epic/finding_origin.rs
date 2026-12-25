@@ -50,19 +50,23 @@ pub fn last_check(files: &Files, round: u32) -> Option<u32> {
 
 /// The rounds whose list the check of round `round` may have checked: the
 /// one its record or its mark names, else those its files leave possible, and
-/// of these the ones its checkers' files make its list of, where they tell.
-fn sources(files: &Files, round: u32) -> Vec<u32> {
+/// of these the ones its checkers' files make its list of. `None` where those
+/// files make it of no list: nothing else may name a source they rule out.
+fn sources(files: &Files, round: u32) -> Option<Vec<u32>> {
     let list = files.get(&format!("findings-{round}.md"));
     let mark = files.get(&format!("after-{round}.md"));
     let named = match inputs::of_round(files, round) {
-        Err(_) => return Vec::new(),
+        Err(_) => return Some(Vec::new()),
         Ok(record) => record.and_then(|record| record.source),
     }
     .or_else(|| mark.or(list).and_then(|text| rounds::after_of(text)));
     if let Some(source) = named {
-        return vec![source];
+        return Some(vec![source]);
     }
     let possible = checks::sources(files, round);
+    if possible.is_empty() || checks::present(files, round).is_empty() {
+        return Some(possible);
+    }
     let made: Vec<u32> = possible
         .iter()
         .copied()
@@ -70,7 +74,7 @@ fn sources(files: &Files, round: u32) -> Vec<u32> {
             list.is_some_and(|list| checks::made_of(files, *source, round, list).is_ok())
         })
         .collect();
-    if made.is_empty() { possible } else { made }
+    (!made.is_empty()).then_some(made)
 }
 
 /// The origins of finding `number` of `findings-<round>.md`.
@@ -79,8 +83,8 @@ fn sources(files: &Files, round: u32) -> Vec<u32> {
 /// item those of every finding it raises. A review's item, a check's new
 /// finding, and a failed job's or a conflict's arise in the round itself.
 /// A check whose source is lost is where its finding is first seen. `None` for
-/// no such finding, and for an old check that may have checked either of two
-/// findings of that number.
+/// no such finding, for an old check that may have checked either of two
+/// findings of that number, and for one its checkers' files make of no list.
 #[must_use]
 pub fn of(files: &Files, round: u32, number: u32) -> Option<Origins> {
     let heading = heading(files, round, number)?;
@@ -89,7 +93,7 @@ pub fn of(files: &Files, round: u32, number: u32) -> Option<Origins> {
         if is_new(heading) {
             return Some(Origins::from([(round, number)]));
         }
-        let holding: Vec<u32> = sources(files, round)
+        let holding: Vec<u32> = sources(files, round)?
             .into_iter()
             .filter(|source| *source < round && self::heading(files, *source, number).is_some())
             .collect();

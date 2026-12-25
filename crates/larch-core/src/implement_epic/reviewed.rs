@@ -1013,7 +1013,7 @@ impl<F: RunForge + ?Sized> Gate<'_, F> {
         }
         // Its change under another commit id was there as much.
         if self.within(&project, &id, before).await?
-            || self.holds(pr, &project, &of(before), &fix).await?
+            || self.repeats(pr, &project, before, &id).await?
         {
             return fault(&format!(
                 "was in {pr} at {before} already, where the finding was kept"
@@ -1216,14 +1216,45 @@ impl<F: RunForge + ?Sized> Gate<'_, F> {
             .forge
             .commits_between(project, &from, &later.id)
             .await?;
-        let mut pairs: Vec<(String, String)> = commits
+        let pairs = commits
             .into_iter()
             .map(|commit| (earlier.id.clone(), commit))
             .collect();
+        self.rebased(pr, project, pairs).await
+    }
+
+    /// Whether commit `id` is one of the PR's commits up to `head` rebased
+    /// unchanged. The comparison reads a rebase forward only, onto a newer
+    /// target, so each commit is compared both ways: either of the two may
+    /// stand on the newer one.
+    async fn repeats(
+        &mut self,
+        pr: &str,
+        project: &str,
+        head: &str,
+        id: &str,
+    ) -> Result<bool, Failure> {
+        let from = self.base_of(pr).await?;
+        let commits = self.forge.commits_between(project, &from, head).await?;
+        let id = id.to_owned();
+        let onto = commits.iter().map(|commit| (commit.clone(), id.clone()));
+        let back = commits.iter().map(|commit| (id.clone(), commit.clone()));
+        self.rebased(pr, project, onto.chain(back).collect()).await
+    }
+
+    /// Whether some pair's second commit is its first rebased unchanged: it
+    /// makes the first's change, on a parent that makes the change of the
+    /// first's parent.
+    async fn rebased(
+        &self,
+        pr: &str,
+        project: &str,
+        mut pairs: Vec<(String, String)>,
+    ) -> Result<bool, Failure> {
         while let Some(index) = first_same(self.forge, pr, &pairs).await? {
-            let commit = pairs[index].1.clone();
-            let under = self.forge.commit(project, &earlier.id).await?.parents;
-            let beneath = self.forge.commit(project, &commit).await?.parents;
+            let (first, second) = &pairs[index];
+            let under = self.forge.commit(project, first).await?.parents;
+            let beneath = self.forge.commit(project, second).await?.parents;
             if let (Some(under), Some(beneath)) = (under.first(), beneath.first())
                 && same_change(self.forge, pr, under, beneath).await?
             {

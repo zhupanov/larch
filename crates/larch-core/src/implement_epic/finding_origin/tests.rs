@@ -11,13 +11,12 @@ mod finding_origin_tests {
 
     const OPEN: &str = "settled: none\nlater: none\n## 1. blocking: a\n## 4. blocking: n (new)\n";
 
-    /// A review, a red round and a check of either, by an earlier larch.
+    /// A review, a red round and a check of either whose checkers' files are lost.
     fn step() -> Files {
         files(&[
             ("findings-1-codex.md", "## 1. blocking: a\n"),
             ("findings-1.md", "## 1. blocking: a\n## 2. blocking: b\n"),
             ("findings-2.md", "## 1. blocking: the job ci failed\n"),
-            ("findings-3-codex.md", OPEN),
             ("findings-3.md", OPEN),
         ])
     }
@@ -75,6 +74,29 @@ mod finding_origin_tests {
             );
             assert_eq!(checks::verify(3, &files), Ok(()));
             assert_eq!(of(&files, 3, 1), Some(Origins::from([(1, 1)])));
+        }
+    }
+
+    /// A list its checkers' files make of neither source has no origin,
+    /// whatever its heading says: only a check of the review settles 2.
+    #[test]
+    fn a_check_no_source_makes_has_no_origin() {
+        let review = "heads: x\n## 1. blocking: a\n## 2. blocking: b\n";
+        for ending in ["1", "2"] {
+            let open = format!("## 1. blocking: a (open after round {ending})");
+            let answer = format!("heads: y\nsettled: 2\nlater: none\n{open}\nshort\n");
+            let list =
+                format!("heads: y\nsettled: none\nlater: none\n{open}\nraised by: codex\nshort\n");
+            let files = files(&[
+                ("findings-1-codex.md", review),
+                ("findings-1.md", review),
+                ("findings-2.md", "## 1. blocking: the job ci failed\nu\n"),
+                ("findings-3-codex.md", &answer),
+                ("findings-3.md", &list),
+            ]);
+            assert!(checks::verify(3, &files).is_err());
+            assert_eq!(of(&files, 3, 1), None);
+            assert!(!held_open(&files, 3, &Origins::from([(2, 1)])));
         }
     }
 

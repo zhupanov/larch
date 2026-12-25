@@ -508,7 +508,7 @@ fn original(files: &Files, round: u32, into: u32) -> Result<Option<Vec<Share>>, 
 }
 
 /// The reviewers with a file of round `round`.
-fn present(files: &Files, round: u32) -> Vec<String> {
+pub(super) fn present(files: &Files, round: u32) -> Vec<String> {
     files
         .keys()
         .filter_map(|name| reviewed::reviewer_file(name))
