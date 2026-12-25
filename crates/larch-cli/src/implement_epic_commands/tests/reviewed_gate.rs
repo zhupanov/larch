@@ -476,6 +476,69 @@ mod reviewed_gate_tests {
         }
     }
 
+    /// #9766: a decision closes its own finding alone. A failed job or a
+    /// conflict with the same number stays open, a decision of an earlier
+    /// larch closes its finding with a note, and one with a `fix:` line is
+    /// held to that fix at the head to land.
+    #[test]
+    fn a_decision_closes_only_its_own_finding_on_both_forges() {
+        for kind in KINDS {
+            let (read, fix) = (sha('a'), sha('f'));
+            let gate = Gate::new(kind, StepState::Review, &fix);
+            gate.capped(&read, &fix);
+            gate.file("decided-4.md", "## 1. the issue rules it out\n");
+            assert_eq!(
+                lines(gate.verb(&fix, false)),
+                [
+                    "reviewed\ts1\tits 3 review rounds ran, the cap; finding 1 was decided in round 4 by an earlier larch, its last fix not verified"
+                ]
+            );
+            for heading in ["the job test failed", "a conflict with main"] {
+                gate.file(
+                    "findings-5.md",
+                    &format!("heads: {fix}\n## 1. blocking: {heading}\nx\n"),
+                );
+                let blocked = gate.verb(&fix, false).expect("blocked");
+                assert_eq!(blocked.code, 4, "{:?}", blocked.lines);
+                assert!(
+                    blocked.lines[0].contains("finding 1 of findings-5.md blocks"),
+                    "{:?}",
+                    blocked.lines
+                );
+            }
+            fs::remove_file(gate.dir().join("findings-5.md")).expect("remove");
+            gate.file(
+                "decided-4.md",
+                &format!("## 1. the issue rules it out\nfix: {fix} {}\n", gate.pr),
+            );
+            {
+                let mut state = gate.world.forge.state();
+                let base = state.changes[&gate.pr].base.clone();
+                let project = &gate.project;
+                state.histories.insert(
+                    format!("{project}:{base}...{fix}"),
+                    vec![read.clone(), fix.clone()],
+                );
+                state
+                    .merge_bases
+                    .insert(format!("{project}:{fix}:{read}"), read.clone());
+            }
+            assert_eq!(
+                lines(gate.verb(&fix, false)),
+                ["reviewed\ts1\tits 3 review rounds ran, the cap"]
+            );
+            // A reason alone never stands for the fix it named.
+            gate.file("answers-4.md", "## 1. disputed: no\n");
+            let blocked = gate.verb(&fix, false).expect("blocked");
+            assert_eq!(blocked.code, 4, "{:?}", blocked.lines);
+            assert!(
+                blocked.lines[0].contains("answers-4.md does not answer finding 1"),
+                "{:?}",
+                blocked.lines
+            );
+        }
+    }
+
     /// #9141, rule 10: a migrated step's version-58 round counts toward its
     /// cap, so its panel fix lands at the cap; unmigrated, the same files
     /// leave the step a review round and the fix unchecked.

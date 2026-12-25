@@ -13,9 +13,10 @@
 //! last fix instead of the head read.
 
 use super::calls::Calls;
-use super::caps::REVIEW_CAP;
+use super::caps::{self, LastFix, REVIEW_CAP};
 use super::checks::Files;
 use super::cost::cli::{UsageRow, parse_usage};
+use super::finding_origin;
 use super::forge::{ChangeRequest, ChangeState, Failure, FailureKind, RunForge};
 use super::identity::{StackResult, StepPr, first_same, same_change, stack_change};
 use super::inputs::{self, Inputs};
@@ -24,7 +25,7 @@ use super::panel_sessions::generation;
 use super::rounds::{after_of, cap_rounds, finding_heading, is_check, review_rounds};
 use super::staging::is_full_id;
 use super::table::{StepKind, project_of};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, fmt::Write as _};
 
 /// The shortest fix sha that names a commit.
 const SHORTEST_SHA: usize = 7;
@@ -92,14 +93,7 @@ pub async fn judge<F: RunForge + ?Sized>(forge: &F, step: &Step<'_>) -> Result<V
     if let Some(verdict) = kind_verdict(step.kind) {
         return Ok(verdict);
     }
-    let mut heads = Vec::with_capacity(step.heads.len());
-    for (pr, head) in step.prs.iter().zip(step.heads) {
-        if head == "-" {
-            heads.push(forge.read_change(pr).await?.head);
-        } else {
-            heads.push(head.clone());
-        }
-    }
+    let heads = landing_heads(forge, step).await?;
     let local = match stage(step, &heads) {
         Stage::Done(verdict) => return Ok(verdict),
         Stage::Forge(local) => *local,
@@ -111,6 +105,43 @@ pub async fn judge<F: RunForge + ?Sized>(forge: &F, step: &Step<'_>) -> Result<V
         changes: BTreeMap::new(),
     };
     gate.accept(&local).await
+}
+
+/// Verify a finding's last fix for `decide`: the PR it repairs, and its full id.
+///
+/// `step`'s heads are its PRs' current ones, each `-` read from the forge.
+///
+/// # Errors
+/// A forge read that failed. The inner error names why the fix is no evidence.
+pub async fn verify_fix<F: RunForge + ?Sized>(
+    forge: &F,
+    step: &Step<'_>,
+    fix: &LastFix,
+) -> Result<Result<(String, String), String>, Failure> {
+    let mut gate = Gate {
+        forge,
+        step,
+        heads: landing_heads(forge, step).await?,
+        changes: BTreeMap::new(),
+    };
+    let found = gate.repair(fix).await?;
+    Ok(found.map(|(index, id)| (id, step.prs[index].clone())))
+}
+
+/// `step`'s heads, a `-` read from the forge.
+async fn landing_heads<F: RunForge + ?Sized>(
+    forge: &F,
+    step: &Step<'_>,
+) -> Result<Vec<String>, Failure> {
+    let mut heads = Vec::with_capacity(step.heads.len());
+    for (pr, head) in step.prs.iter().zip(step.heads) {
+        if head == "-" {
+            heads.push(forge.read_change(pr).await?.head);
+        } else {
+            heads.push(head.clone());
+        }
+    }
+    Ok(heads)
 }
 
 /// The verdict when the step's files alone decide it, with no forge read.
@@ -169,8 +200,13 @@ fn stage(step: &Step<'_>, heads: &[String]) -> Stage {
             .iter()
             .zip(&local.read.2)
             .all(|(head, read)| head.eq_ignore_ascii_case(read));
-    if read && local.inputs.is_none() {
-        return Stage::Done(Verdict::Reviewed(READ.to_owned()));
+    let verified = local
+        .decisions
+        .iter()
+        .any(|decision| decision.fix.is_some());
+    if read && local.inputs.is_none() && !verified {
+        let note = Decision::note(&local.decisions);
+        return Stage::Done(Verdict::Reviewed(format!("{READ}{note}")));
     }
     Stage::Forge(Box::new(local))
 }
@@ -192,6 +228,68 @@ struct Local {
     /// What the newest round that read heads was asked, `None` for a round
     /// of an earlier larch.
     inputs: Option<Inputs>,
+    /// The owner's decisions that close a blocking finding of the last list.
+    decisions: Vec<Decision>,
+}
+
+/// A decision of the owner's alone, in `decided-<round>.md`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct Decision {
+    round: u32,
+    number: u32,
+    /// The fix its `fix:` line names, `None` for one of an earlier larch.
+    fix: Option<String>,
+}
+
+impl Decision {
+    /// The newest decision that closes finding `number` of round `last`'s
+    /// list: one made on that list, or on a finding of the same origins.
+    fn closing(files: &Files, last: u32, number: u32) -> Option<Self> {
+        let origins = finding_origin::of(files, last, number);
+        let mut rounds: Vec<(u32, &String)> = files
+            .iter()
+            .filter_map(|(name, text)| Some((numbered_file(name, "decided")?, text)))
+            .collect();
+        rounds.sort_unstable_by_key(|(round, _)| std::cmp::Reverse(*round));
+        rounds.into_iter().find_map(|(round, text)| {
+            let mut lines = text.lines();
+            while let Some(line) = lines.next() {
+                let Some((decided, _)) = numbered(line) else {
+                    continue;
+                };
+                let same = if round == last {
+                    decided == number
+                } else {
+                    let of = finding_origin::of(files, round, decided);
+                    matches!((&origins, of), (Some(open), Some(of)) if open.is_subset(&of))
+                };
+                if same {
+                    let fix = lines
+                        .take_while(|line| !line.starts_with("## "))
+                        .find_map(|line| line.strip_prefix("fix:"));
+                    return Some(Self {
+                        round,
+                        number: decided,
+                        fix: fix.map(|fix| fix.trim().to_owned()),
+                    });
+                }
+            }
+            None
+        })
+    }
+
+    /// What the verdict says of the decisions whose last fix nothing verified.
+    fn note(decisions: &[Self]) -> String {
+        let mut note = String::new();
+        for decision in decisions.iter().filter(|decision| decision.fix.is_none()) {
+            let _ = write!(
+                note,
+                "; finding {} was decided in round {} by an earlier larch, its last fix not verified",
+                decision.number, decision.round
+            );
+        }
+        note
+    }
 }
 
 /// A round number written in digits alone.
@@ -327,11 +425,16 @@ fn numbered(line: &str) -> Option<(u32, &str)> {
 }
 
 /// The sha of a `fixed in <sha>` answer: its first word.
-fn first_word(text: &str) -> String {
+pub(super) fn first_word(text: &str) -> String {
     text.split(|character: char| character.is_whitespace() || character == ':')
         .next()
         .unwrap_or("")
         .to_owned()
+}
+
+/// Whether a sha is long enough, and hex, to name a commit.
+pub(super) fn names_commit(sha: &str) -> bool {
+    sha.len() >= SHORTEST_SHA && sha.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 fn answer(text: &str, number: u32) -> Option<Answer> {
@@ -395,7 +498,7 @@ impl Local {
             .filter_map(|name| list_round(name))
             .max()
             .unwrap_or(newest);
-        let unread_fix = Self::dispositions(files, &names, last, capped, past_after)?;
+        let (unread_fix, decisions) = Self::dispositions(files, &names, last, capped, past_after)?;
         let unread = exhausted.or_else(|| {
             unread_fix
                 .then(|| format!("findings-{last}.md"))
@@ -431,6 +534,7 @@ impl Local {
             unread,
             read,
             inputs,
+            decisions,
         })
     }
 
@@ -528,31 +632,23 @@ impl Local {
     }
 
     /// Rule 6 on `findings-<last>.md`. Whether a blocking finding was left
-    /// to a fix with no check after it.
+    /// to a fix with no check after it, and the decisions that close one.
     fn dispositions(
         files: &Files,
         names: &[String],
         last: u32,
         capped: bool,
         past_after: bool,
-    ) -> Result<bool, String> {
+    ) -> Result<(bool, Vec<Decision>), String> {
         let name = format!("findings-{last}.md");
+        let mut decisions = Vec::new();
         let Some(text) = files.get(&name) else {
-            return Ok(false);
+            return Ok((false, decisions));
         };
         let after = after_of(text);
         let ordinary_check = is_check(text) && after.is_none();
         let conflict = Self::conflict_unchecked(files, names, last);
         let at_cap = (capped && !ordinary_check) || past_after || conflict;
-        let newest_decided = names
-            .iter()
-            .filter_map(|name| numbered_file(name, "decided"))
-            .max();
-        let decided: Vec<&String> = [Some(last), newest_decided]
-            .into_iter()
-            .flatten()
-            .filter_map(|round| files.get(&format!("decided-{round}.md")))
-            .collect();
         // A check after agreement holds its round's fix open: only a new
         // fix, in its own answers file, answers it.
         let answers_name = format!("answers-{last}.md");
@@ -562,10 +658,8 @@ impl Local {
             if !blocking {
                 continue;
             }
-            if decided.iter().any(|text| {
-                text.lines()
-                    .any(|line| numbered(line).is_some_and(|(m, _)| m == number))
-            }) {
+            if let Some(decision) = Decision::closing(files, last, number) {
+                decisions.push(decision);
                 continue;
             }
             let given = answers.and_then(|text| answer(text, number));
@@ -603,7 +697,7 @@ impl Local {
                 }
             }
         }
-        Ok(unread)
+        Ok((unread, decisions))
     }
 
     /// The newest round whose reviewer or check file has a `heads:` line of
@@ -739,6 +833,11 @@ impl<F: RunForge + ?Sized> Gate<'_, F> {
         if let Some(verdict) = self.unread_target(local).await? {
             return Ok(verdict);
         }
+        for decision in &local.decisions {
+            if let Err(why) = self.decided(decision).await? {
+                return Ok(self.blocked(why));
+            }
+        }
         let mut targets: Vec<(String, String, bool)> = read_heads
             .iter()
             .map(|head| (head.clone(), read_file.clone(), false))
@@ -815,14 +914,128 @@ impl<F: RunForge + ?Sized> Gate<'_, F> {
                 return Ok(Verdict::Blocked { head: landed, why });
             }
         }
-        Ok(Verdict::Reviewed(match &local.unread {
+        let how = match &local.unread {
             Some(record) => {
                 format!("past its review rounds after agreement ({record}): its last fix unchecked")
             }
             None if local.capped => format!("its {REVIEW_CAP} review rounds ran, the cap"),
             None if moved => format!("its heads make the change of those {read_file} read"),
             None => READ.to_owned(),
-        }))
+        };
+        let note = Decision::note(&local.decisions);
+        Ok(Verdict::Reviewed(format!("{how}{note}")))
+    }
+
+    /// Hold a decision to its last fix: the one its files still give, in the
+    /// repair of its PR, and in the head to land.
+    async fn decided(&mut self, decision: &Decision) -> Result<Result<(), String>, Failure> {
+        let Some(recorded) = &decision.fix else {
+            return Ok(Ok(()));
+        };
+        let (round, number) = (decision.round, decision.number);
+        let name = format!("decided-{round}.md");
+        let step = self.step;
+        let fix = match caps::last_fix(step.files, round, number, step.migrated) {
+            Ok(fix) => fix,
+            Err(why) => return Ok(Err(format!("{name} decides finding {number}, and {why}"))),
+        };
+        let (index, id) = match self.repair(&fix).await? {
+            Ok(found) => found,
+            Err(why) => return Ok(Err(format!("{name} decides finding {number}, and {why}"))),
+        };
+        if *recorded != format!("{id} {}", step.prs[index]) {
+            return Ok(Err(format!(
+                "{name} decides finding {number} by the fix {recorded}, and answers-{}.md gives {id}",
+                fix.round
+            )));
+        }
+        Ok(Ok(()))
+    }
+
+    /// The PR and full id of a finding's last fix: a commit of that PR past
+    /// the head the finding was kept at, in the head to land and in the one
+    /// its check read.
+    async fn repair(&mut self, last: &LastFix) -> Result<Result<(usize, String), String>, Failure> {
+        let prs = self.step.prs;
+        let file = format!("answers-{}.md", last.round);
+        let checked = last.checked.as_ref();
+        if last.before.len() != prs.len() || checked.is_some_and(|heads| heads.len() != prs.len()) {
+            return Ok(Err(format!(
+                "the rounds of the fix of {file} read other PRs than the step's"
+            )));
+        }
+        let fix = Fix {
+            round: last.round,
+            file: file.clone(),
+            id: String::new(),
+        };
+        let (index, id) = match self.bind(&fix, &last.sha).await? {
+            Ok(found) => found,
+            Err(why) => return Ok(Err(why)),
+        };
+        let pr = &prs[index];
+        let project = project_of(pr).unwrap_or_default().to_owned();
+        let fault = |why: &str| Ok(Err(format!("fix {id} of {file} {why}")));
+        let landed = self.heads[index].clone();
+        // A merged PR's commits may be in its target: its head's history tells.
+        let its = if self.change(pr).await?.state == ChangeState::Merged {
+            self.within(&project, &id, &landed).await?
+        } else {
+            let from = self.base_of(pr).await?;
+            let commits = self.forge.commits_between(&project, &from, &landed).await?;
+            commits.contains(&id)
+        };
+        if !its {
+            let landed = Fix {
+                round: last.round,
+                file: file.clone(),
+                id: landed,
+            };
+            let fix = Fix {
+                id: id.clone(),
+                ..fix
+            };
+            if !self.holds(pr, &project, &landed, &fix).await? {
+                return fault(&format!("is no commit of {pr} at {}", landed.id));
+            }
+        }
+        let before = &last.before[index];
+        if before == "-" {
+            return fault(&format!("is of {pr}, merged before the finding was kept"));
+        }
+        if self.within(&project, &id, before).await? {
+            return fault(&format!(
+                "was in {pr} at {before} already, where the finding was kept"
+            ));
+        }
+        if let Some(checked) = checked.map(|heads| &heads[index])
+            && checked != "-"
+            && !self.within(&project, &id, checked).await?
+        {
+            return fault(&format!("was not in {checked}, which its check read"));
+        }
+        Ok(Ok((index, id)))
+    }
+
+    /// Whether commit `id` is `head` or in its history.
+    async fn within(&self, project: &str, id: &str, head: &str) -> Result<bool, Failure> {
+        let base = self.forge.merge_base(project, id, head).await?;
+        Ok(id == head || base.as_deref() == Some(id))
+    }
+
+    /// What a PR's commits are counted from: its target, or a merged one's
+    /// recorded base.
+    async fn base_of(&mut self, pr: &str) -> Result<String, Failure> {
+        let change = self.change(pr).await?;
+        if change.state == ChangeState::Merged {
+            return change.base_commit.ok_or_else(|| {
+                Failure::new(
+                    FailureKind::Other,
+                    format!("merged {pr} has no recorded base commit"),
+                )
+            });
+        }
+        Ok(change.base)
     }
 
     /// Rule 10's fixes: each `fixed in <sha>` of every `answers-<k>.md` with
@@ -846,7 +1059,7 @@ impl<F: RunForge + ?Sized> Gate<'_, F> {
                 if seen.contains(&sha) {
                     continue;
                 }
-                if sha.len() < SHORTEST_SHA || !sha.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                if !names_commit(&sha) {
                     return Err(format!(
                         "fix {sha} of {file} is no sha of {SHORTEST_SHA} or more hex characters: its commit can't be told"
                     ));
@@ -986,17 +1199,7 @@ impl<F: RunForge + ?Sized> Gate<'_, F> {
         later: &Fix,
         earlier: &Fix,
     ) -> Result<bool, Failure> {
-        let change = self.change(pr).await?;
-        let from = if change.state == ChangeState::Merged {
-            change.base_commit.clone().ok_or_else(|| {
-                Failure::new(
-                    FailureKind::Other,
-                    format!("merged {pr} has no recorded base commit"),
-                )
-            })?
-        } else {
-            change.base.clone()
-        };
+        let from = self.base_of(pr).await?;
         let commits = self
             .forge
             .commits_between(project, &from, &later.id)

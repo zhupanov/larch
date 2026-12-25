@@ -7,8 +7,13 @@
 //! into `decided-<q>.md`. Everything here reads only the step directory's
 //! files it is given, by name.
 
-use super::{checks::Files, rounds};
-use std::collections::BTreeMap;
+use super::{
+    answers,
+    checks::Files,
+    finding_origin::{self, Origins},
+    reviewed, rounds,
+};
+use std::{collections::BTreeMap, fmt::Write as _};
 
 /// The review rounds a step may have, across all its owners.
 pub const REVIEW_CAP: usize = 3;
@@ -35,66 +40,43 @@ fn holds(text: &str, number: u32) -> bool {
         .any(|line| rounds::finding_heading(line).is_some_and(|(n, _)| n == number))
 }
 
-/// Whether a check's findings file holds finding `number` open: under its
-/// heading, which is no new finding's (`(new)`).
-fn held_open(text: &str, number: u32) -> bool {
-    text.lines().any(|line| {
-        rounds::finding_heading(line).is_some_and(|(n, _)| n == number)
-            && !line.trim_end().ends_with("(new)")
-    })
-}
-
-/// The check rounds before `before` that finding `number` has been open in.
+/// The check rounds before `before` that a finding of `origins` was open in.
 ///
 /// Each review round `m` whose `findings-<m>.md` is a check's and holds the
-/// finding open. A new finding starts at none, and a red pipeline's round,
-/// a conflict's and the check after agreement are no review rounds.
+/// finding open, under whatever number. A new finding starts at none, and a
+/// red pipeline's round, a conflict's and the check after agreement are no
+/// review rounds.
 #[must_use]
-pub fn check_rounds(files: &Files, number: u32, before: u32) -> Vec<u32> {
+pub fn check_rounds(files: &Files, origins: &Origins, before: u32) -> Vec<u32> {
     review_rounds(files)
         .into_iter()
-        .filter(|m| *m < before)
-        .filter(|m| {
-            files
-                .get(&format!("findings-{m}.md"))
-                .is_some_and(|text| rounds::is_check(text) && held_open(text, number))
-        })
+        .filter(|m| *m < before && finding_origin::held_open(files, *m, origins))
         .collect()
 }
 
-/// The panel rounds before `before` that finding `number` went to: each
-/// `triage-<p>.md` with an item `number` raised by `check-<number>` alone.
+/// The panel rounds before `before` that a finding of `origins` went to, each
+/// with the number of the item that raised it.
 #[must_use]
-pub fn panel_rounds(files: &Files, number: u32, before: u32) -> Vec<u32> {
-    let id = format!("check-{number}");
-    files
-        .iter()
-        .filter_map(|(name, text)| {
+pub fn panel_rounds(files: &Files, origins: &Origins, before: u32) -> Vec<(u32, u32)> {
+    let mut rounds: Vec<(u32, u32)> = files
+        .keys()
+        .filter_map(|name| {
             let p: u32 = name
                 .strip_prefix("triage-")?
                 .strip_suffix(".md")?
                 .parse()
                 .ok()?;
-            (p < before && raises_alone(text, number, &id)).then_some(p)
+            (p < before && is_panel(files, p)).then_some(p)
         })
-        .collect()
-}
-
-/// Whether a triage's item `number` is raised by `id` alone.
-fn raises_alone(text: &str, number: u32, id: &str) -> bool {
-    let mut current = None;
-    for line in text.lines() {
-        if let Some(rest) = line.strip_prefix("## ") {
-            current = rest
-                .split_once(". ")
-                .and_then(|(m, _)| m.parse::<u32>().ok());
-        } else if current == Some(number)
-            && let Some(ids) = line.strip_prefix("raised:")
-        {
-            return ids.trim() == id;
-        }
-    }
-    false
+        .flat_map(|p| {
+            finding_origin::panel_items(files, p)
+                .into_iter()
+                .filter(|(_, of)| of.as_ref().is_some_and(|of| !of.is_disjoint(origins)))
+                .map(move |(m, _)| (p, m))
+        })
+        .collect();
+    rounds.sort_unstable();
+    rounds
 }
 
 /// Rules 5 and 9: the faults of a panel round's items raised by the last
@@ -119,6 +101,7 @@ pub fn panel_faults(
         .filter(|ran| *ran < round)
         .count()
         >= REVIEW_CAP;
+    let last = finding_origin::last_check(files, round);
     let mut faults = Vec::new();
     for (m, ids) in raised {
         for id in ids {
@@ -134,13 +117,19 @@ pub fn panel_faults(
                 ));
                 continue;
             }
-            let had = check_rounds(files, i, round).len();
+            // A finding whose origin is lost is at least the last check's own.
+            let origins = last
+                .and_then(|last| {
+                    finding_origin::of(files, last, i).or_else(|| Some(Origins::from([(last, i)])))
+                })
+                .unwrap_or_default();
+            let had = check_rounds(files, &origins, round).len();
             if !capped && had < FINDING_CAP {
                 faults.push(format!(
                     "item {m} raises `{id}`, open in {had} check rounds of {FINDING_CAP} while the step has a review round left: it gets another fix, not the panel"
                 ));
             }
-            if let Some(p) = panel_rounds(files, i, round).first() {
+            if let Some((p, _)) = panel_rounds(files, &origins, round).first() {
                 faults.push(format!(
                     "item {m} raises `{id}`, which went to the panel in round {p}: the panel's word is final"
                 ));
@@ -201,30 +190,70 @@ pub fn is_after(files: &Files, round: u32) -> bool {
         })
 }
 
-/// Rule 7: finding `number` decided alone at round `round` for `why`.
+/// The last fix a decision alone rests on, as the step's files give it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LastFix {
+    /// The round whose `answers-<round>.md` answers the finding `fixed`.
+    pub round: u32,
+    /// The sha of that answer.
+    pub sha: String,
+    /// The heads the finding was kept at: the fix is none of their commits.
+    pub before: Vec<String>,
+    /// The heads of the check that holds the fix short, where one was due.
+    pub checked: Option<Vec<String>>,
+}
+
+/// The fix `answers-<round>.md` gives finding `number`, for the heads the
+/// finding stood at and those of the check that read the fix.
+fn fix_of(
+    files: &Files,
+    (round, number): (u32, u32),
+    before: Option<Vec<String>>,
+    checked: Option<Vec<String>>,
+) -> Result<LastFix, String> {
+    let name = format!("answers-{round}.md");
+    let sha = files
+        .get(&name)
+        .and_then(|text| {
+            let line = text.lines().filter_map(answers::numbered);
+            let mut given = line.filter(|(n, _)| *n == number);
+            given.next()?.1.strip_prefix("fixed in ")
+        })
+        .map(reviewed::first_word)
+        .filter(|sha| reviewed::names_commit(sha))
+        .ok_or_else(|| {
+            format!(
+                "{name} does not answer finding {number} `fixed in <sha>`: a finding is decided alone only once its last fix is made; if it can't be made, escalate"
+            )
+        })?;
+    let before = before.ok_or_else(|| {
+        format!("round {round}'s files give no heads finding {number} was kept at, so its last fix can't be told from what was there")
+    })?;
+    Ok(LastFix {
+        round,
+        sha: sha.to_ascii_lowercase(),
+        before,
+        checked,
+    })
+}
+
+/// Rule 7: the last fix that lets finding `number` be decided alone at round
+/// `round`.
 ///
-/// `round` is a panel round `p` that kept the finding (its triage raises it
-/// by `check-<number>` alone and its list holds it), with no check left, or
-/// a check round after such a panel whose `findings-<round>.md` holds the
-/// finding open (one of its [`check_rounds`]), or the check after agreement
-/// ([`is_after`]) whose `findings-<round>.md` holds the finding blocking,
-/// open or new: its last fix has no check, so what the owner finds short of
-/// it is decided alone (#9190). A red pipeline's round, a conflict's and
-/// any other list are refused. The decision is a heading
-/// `## <number>. <why>` added to `decided-<round>.md`; the same finding and
-/// words again change nothing.
+/// `round` is a panel round that kept the finding, with no review round left
+/// for a check of its fix; or a check round after such a panel that holds the
+/// finding open; or the check after agreement ([`is_after`]) whose
+/// `findings-<round>.md` holds the finding blocking, open or new: its last fix
+/// has no check (#9190). A red pipeline's round, a conflict's and any other
+/// list are refused. Findings are followed by their origins, never by their
+/// numbers. `migrated` counts a step's version-58 rounds toward its cap.
 ///
 /// # Errors
-/// An empty or many-line `why`; a findings file missing or without the
-/// finding; a check after agreement's finding that does not block; outside
-/// the check after agreement, a finding no panel kept, or a round that is
-/// neither such a panel's list nor a check after it holding the finding
-/// open; the finding decided already with other words.
-pub fn decide(files: &Files, round: u32, number: u32, why: &str) -> Result<Decision, String> {
-    let why = why.trim();
-    if why.is_empty() || why.chars().any(char::is_control) {
-        return Err("--why must be one line of text".to_owned());
-    }
+/// A findings file missing or without the finding; a check after agreement's
+/// finding that does not block; outside it, a finding no panel kept, a round
+/// of another kind, or a check still due; and a last fix not answered
+/// `fixed in <sha>`, or whose files give no heads.
+pub fn last_fix(files: &Files, round: u32, number: u32, migrated: bool) -> Result<LastFix, String> {
     let findings = format!("findings-{round}.md");
     let text = files
         .get(&findings)
@@ -241,30 +270,91 @@ pub fn decide(files: &Files, round: u32, number: u32, why: &str) -> Result<Decis
                 "finding {number} of the check after agreement in round {round} does not block: it is a `found` line, not decided alone"
             ));
         }
-        return record(files, round, number, why);
+        return fix_of(files, (round, number), reviewed::heads_line(text), None);
     }
-    let kept: Vec<u32> = panel_rounds(files, number, round.saturating_add(1))
+    let origins = finding_origin::of(files, round, number).ok_or_else(|| {
+        format!("the step's files do not tell which finding {number} of {findings} is: its round is recorded by none")
+    })?;
+    let kept: Vec<(u32, u32)> = panel_rounds(files, &origins, round.saturating_add(1))
         .into_iter()
-        .filter(|p| {
+        .filter(|(p, m)| {
             files
                 .get(&format!("findings-{p}.md"))
-                .is_some_and(|list| holds(list, number))
+                .is_some_and(|list| holds(list, *m))
         })
         .collect();
-    if kept.is_empty() {
+    let Some(&(panel, item)) = kept.last() else {
         return Err(format!(
             "finding {number} was kept by no panel round up to round {round}: only a panel's kept finding is decided alone"
         ));
-    }
-    let its_panel = kept.contains(&round);
-    let its_check = kept.iter().any(|p| *p < round)
-        && check_rounds(files, number, round.saturating_add(1)).contains(&round);
-    if !its_panel && !its_check {
+    };
+    // Only a check after the panel carries the finding past it.
+    let its_check = panel < round;
+    if panel == round && cap_rounds(files, migrated).len() < REVIEW_CAP {
         return Err(format!(
-            "round {round} is neither the list of a panel round that kept finding {number}, nor a check after it holding the finding open, nor the check after agreement: a red pipeline's round, a conflict's and any other list take no decision"
+            "the step has a review round left, so finding {number}'s last fix is due a check: decide it in the round of the check that holds the fix short"
         ));
     }
-    record(files, round, number, why)
+    let heads = |name: String| files.get(&name).and_then(|text| reviewed::heads_line(text));
+    let before = heads(format!("triage-{panel}.md")).or_else(|| {
+        finding_origin::last_check(files, panel)
+            .and_then(|check| heads(format!("findings-{check}.md")))
+    });
+    let checked = if its_check {
+        Some(reviewed::heads_line(text).ok_or_else(|| {
+            format!("{findings} gives no heads its check read, so it does not show that it read the last fix")
+        })?)
+    } else {
+        None
+    };
+    fix_of(files, (panel, item), before, checked)
+}
+
+/// Whether `decided-<round>.md` decides finding `number` for `why` already.
+#[must_use]
+pub fn decided(files: &Files, round: u32, number: u32, why: &str) -> bool {
+    let line = format!("## {number}. {}", why.trim());
+    files
+        .get(&format!("decided-{round}.md"))
+        .is_some_and(|text| text.lines().any(|there| there == line))
+}
+
+/// Refuse words [`decide`] can't record, before its last fix is read.
+///
+/// # Errors
+/// An empty or many-line `why`; the finding decided already with other words.
+pub fn decidable(files: &Files, round: u32, number: u32, why: &str) -> Result<(), String> {
+    let why = why.trim();
+    if why.is_empty() || why.chars().any(char::is_control) {
+        return Err("--why must be one line of text".to_owned());
+    }
+    record(files, round, number, why).map(|_| ())
+}
+
+/// Finding `number` decided alone at round `round` for `why`.
+///
+/// It rests on its verified `fix`, the full id and the PR of [`last_fix`]'s commit: a heading
+/// `## <number>. <why>` and a line `fix: <id> <PR>` added to
+/// `decided-<round>.md`. The same finding and words again change nothing.
+///
+/// # Errors
+/// An empty or many-line `why`; the finding decided already with other words;
+/// a new decision with no fix.
+pub fn decide(
+    files: &Files,
+    round: u32,
+    number: u32,
+    why: &str,
+    fix: Option<(&str, &str)>,
+) -> Result<Decision, String> {
+    let why = why.trim();
+    decidable(files, round, number, why)?;
+    let mut decision = record(files, round, number, why)?;
+    if !decision.kept {
+        let (id, pr) = fix.ok_or("a new decision needs its last fix")?;
+        let _ = writeln!(decision.text, "fix: {id} {pr}");
+    }
+    Ok(decision)
 }
 
 /// [`decide`]'s heading `## <number>. <why>` added to `decided-<round>.md`,

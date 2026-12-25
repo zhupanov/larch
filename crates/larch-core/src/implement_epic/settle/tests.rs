@@ -81,6 +81,55 @@ mod settle_tests {
 
     // Acceptance 1 and 2.
 
+    /// #9766: a raiser's blocker is lowered by a vote, never by the owner,
+    /// however many raised it; a triage completed before stays as it is.
+    #[test]
+    fn only_a_vote_lowers_a_raisers_blocker() {
+        let lowered = |kind: &str, raised: &str| {
+            Files::from([
+                (
+                    "triage-1.md".to_owned(),
+                    format!(
+                        "reviewers: codex cursor\n## 1. {kind}: one\nraised: {raised}\nseverity: not blocking\nfix 1a (codex-1): a\n"
+                    ),
+                ),
+                (
+                    "findings-1-codex.md".to_owned(),
+                    "## 1. blocking: x\n".to_owned(),
+                ),
+                (
+                    "findings-1-cursor.md".to_owned(),
+                    if raised.contains("cursor") {
+                        "## 1. not blocking: x\n"
+                    } else {
+                        "result: none\n"
+                    }
+                    .to_owned(),
+                ),
+            ])
+        };
+        let want = "item 1 is accepted as not blocking, and `codex-1` is blocking";
+        for raised in ["codex-1", "cursor-1, codex-1"] {
+            refused(&lowered("accepted", raised), 1, want);
+            let mut files = lowered("contested", raised);
+            for party in ["owner", "codex", "cursor"] {
+                files.insert(
+                    format!("vote-1-1-{party}.md"),
+                    "## 1. keep: real\nseverity: not blocking\n".to_owned(),
+                );
+            }
+            assert_eq!(lines(&files)[0], "item\t1\tfix\t1a\tnot blocking\tagreed 1");
+        }
+        let mut files = lowered("accepted", "codex-1");
+        files.insert(
+            "findings-1.md".to_owned(),
+            "## 1. not blocking: x\n".to_owned(),
+        );
+        refused(&files, 1, want);
+        files.insert("answers-1.md".to_owned(), "## 1. later\n".to_owned());
+        assert!(settle(1, &files, false).is_ok());
+    }
+
     #[test]
     fn accepted_items_alone_are_fixed_with_their_first_fix() {
         let mut files = Files::new();
@@ -90,7 +139,7 @@ mod settle_tests {
         );
         files.insert(
             "findings-1-codex.md".to_owned(),
-            "## 1. blocking: x\n## 2. blocking: y\n".to_owned(),
+            "## 1. not blocking: x\n## 2. blocking: y\n".to_owned(),
         );
         files.insert(
             "findings-1-cursor.md".to_owned(),

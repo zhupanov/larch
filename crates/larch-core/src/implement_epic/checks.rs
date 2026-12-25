@@ -12,7 +12,7 @@
 //! a red pipeline's round of its failed jobs. All are pure: they read only the
 //! step directory's files, or the CI wait's output, they are given.
 
-use super::{calls::Calls, inputs, panel_answer, reviewed, rounds};
+use super::{calls::Calls, finding_origin, inputs, panel_answer, reviewed, rounds};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write as _,
@@ -30,7 +30,7 @@ fn plain(text: &str) -> Option<u32> {
 }
 
 /// `## <k>. …`: its number.
-fn numbered(line: &str) -> Option<u32> {
+pub(super) fn numbered(line: &str) -> Option<u32> {
     plain(line.strip_prefix("## ")?.split_once(". ")?.0)
 }
 
@@ -72,8 +72,7 @@ fn add_all(into: &mut Vec<String>, names: Vec<String>) {
 /// Who raised finding `k` of `findings-<round>.md`, in order: its own
 /// `raised by:` line (a merged check's file); else its triage item's
 /// `raised:` ids in `triage-<round>.md`, a panel item's `check-<i>` read as
-/// the raisers of finding `i` in the latest earlier `findings-<x>.md` that
-/// has it; else none.
+/// the raisers of finding `i` of the last check before it; else none.
 fn raisers(files: &Files, round: u32, k: u32) -> Vec<String> {
     if let Some(line) = files
         .get(&format!("findings-{round}.md"))
@@ -106,13 +105,7 @@ fn raisers(files: &Files, round: u32, k: u32) -> Vec<String> {
             continue;
         };
         if who == "check" {
-            let earlier = files
-                .iter()
-                .filter_map(|(name, text)| {
-                    let x = plain(name.strip_prefix("findings-")?.strip_suffix(".md")?)?;
-                    (x < round && section(text, i).is_some()).then_some(x)
-                })
-                .max();
+            let earlier = finding_origin::last_check(files, round);
             if let Some(x) = earlier {
                 add_all(&mut raised, raisers(files, x, i));
             }
@@ -449,7 +442,7 @@ pub(super) fn generated(text: &str) -> bool {
 /// The lists the check in round `into`, whose source nothing records, may be
 /// of: the newest before it that a review, a panel or a check made, and each
 /// [`generated`] one after that. The newest is first.
-fn sources(files: &Files, into: u32) -> Vec<u32> {
+pub(super) fn sources(files: &Files, into: u32) -> Vec<u32> {
     let mut sources = Vec::new();
     for round in (1..into).rev() {
         let Some(text) = files.get(&format!("findings-{round}.md")) else {
