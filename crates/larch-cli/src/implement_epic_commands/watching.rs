@@ -19,7 +19,9 @@ use larch_core::implement_epic::{
     is_token,
     origins::text_of,
     records::{CostRow, parse_costs},
-    settings::{Settings, context_tiers, dollars, parse_dollars},
+    settings::{
+        Settings, TRIPWIRE_CENTS, V58_TRIPWIRE_CENTS, context_tiers, dollars, parse_dollars,
+    },
     table::{StepKind, one_line, parse_list},
     timeline::{self, Context},
     utc_now,
@@ -1097,16 +1099,16 @@ pub fn judge(
 }
 
 /// The run's limit in cents: under protocol 2 the run's own `tripwire`
-/// file when it holds one, else the setting.
+/// file when it holds one, else the setting, else the protocol's default.
 #[must_use]
 pub fn limit_cents(run: &Run, settings: &Settings) -> u64 {
-    if run.protocol() == Ok(2)
-        && let Some(cents) =
-            parse_dollars(&run.read(super::ledger::TRIPWIRE)).filter(|cents| *cents > 0)
-    {
-        return cents;
+    if run.protocol() != Ok(2) {
+        return settings.tripwire_cents.unwrap_or(V58_TRIPWIRE_CENTS);
     }
-    settings.tripwire_cents
+    parse_dollars(&run.read(super::ledger::TRIPWIRE))
+        .filter(|cents| *cents > 0)
+        .or(settings.tripwire_cents)
+        .unwrap_or(TRIPWIRE_CENTS)
 }
 
 /// Protocol 2: keep the session's last tripwire lines, for `tripwire` and

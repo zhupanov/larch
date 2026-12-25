@@ -7,7 +7,7 @@ mod tripwire_v2_tests {
     use super::super::{World, block_on, names};
     use crate::implement_epic_commands::{
         Outcome, Run, StartRunArgs, TripwireArgs,
-        bindings::{env, from_process},
+        bindings::{env, from_process, set_test_var},
         checkpoint::{carry_costs, checkpoint, start_run},
         cost_table::table_lines,
         ledger::{RUN_TSV, render_pairs},
@@ -28,11 +28,13 @@ mod tripwire_v2_tests {
 
     const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
     const STEPS: [&str; 3] = ["s1", "s2", "s3"];
+    const TRIPWIRE: &str = "LARCH_IMPLEMENT_EPIC_TRIPWIRE";
     /// Output tokens of Opus that cost 25 dollars.
     const DOLLARS_25: u64 = 1_250_000;
 
     /// A protocol-`protocol` session of three issue steps, started and
-    /// finished, each owner costing `output` Opus output tokens.
+    /// finished, each owner costing `output` Opus output tokens. Under
+    /// protocol 2 its `TRIPWIRE` is 20 dollars.
     struct Session {
         world: World,
         transcripts: PathBuf,
@@ -59,6 +61,7 @@ mod tripwire_v2_tests {
                     .run
                     .write("protocol", &format!("{protocol}\n"))
                     .expect("protocol");
+                set_test_var(TRIPWIRE, "20");
             }
             let steps = STEPS
                 .iter()
@@ -260,7 +263,7 @@ mod tripwire_v2_tests {
             await_seconds,
             await_poll: 5,
             watch_seconds: 60,
-            ..Settings::default()
+            ..Run::settings().expect("settings")
         }
     }
 
@@ -270,6 +273,44 @@ mod tripwire_v2_tests {
 
     fn last(outcome: &Outcome) -> Option<&str> {
         outcome.lines.last().map(String::as_str)
+    }
+
+    /// #9845: with `TRIPWIRE` unset (blank is unset) a step at 100 dollars
+    /// passes and one above trips, at a checkpoint and a wait; a lower and a
+    /// higher setting win over the default, and the run's own limit over both.
+    #[test]
+    fn the_default_limit_is_a_hundred_dollars_and_every_setting_wins_over_it() {
+        for kind in KINDS {
+            let session = Session::new(kind, Some(2), DOLLARS_25 * 4);
+            let judged = |setting: &str, line: &str| {
+                set_test_var(TRIPWIRE, setting);
+                let code = if line.ends_with(" ok") {
+                    0
+                } else {
+                    EXIT_TRIPWIRE
+                };
+                let _ = fs::remove_file(session.run().dir.join("tripped"));
+                for priced in [session.wait(&settings(150), false), session.checkpoint()] {
+                    assert_eq!(priced.code, code, "{setting}: {:?}", priced.lines);
+                    assert!(
+                        session.last_lines().contains(&format!("\n{line}\n")),
+                        "{setting}: {}",
+                        session.last_lines()
+                    );
+                }
+            };
+            judged("", "tripwire 100.00 ok");
+            judged("99.99", "tripwire 99.99 tripped s1 100.00");
+            session.owner("s1", DOLLARS_25 * 4 + 500);
+            judged("", "tripwire 100.00 tripped s1 100.01");
+            judged("100.01", "tripwire 100.01 ok");
+            session.run().write("tripwire", "150.00\n").expect("limit");
+            judged("", "tripwire 150.00 ok");
+            judged("50", "tripwire 150.00 ok");
+            session.run().write("tripwire", "30.00\n").expect("limit");
+            judged("", "tripwire 30.00 tripped s1 100.01");
+            judged("200", "tripwire 30.00 tripped s1 100.01");
+        }
     }
 
     /// The first trip kept; a later wait over it by another figure and an
@@ -877,20 +918,17 @@ mod tripwire_v2_tests {
     /// these tests on the default limit; other variables still pass through.
     #[test]
     fn the_process_environment_sets_no_setting_under_test() {
-        assert_eq!(
-            from_process("LARCH_IMPLEMENT_EPIC_TRIPWIRE", || Some("50")),
-            None
-        );
+        assert_eq!(from_process(TRIPWIRE, || Some("50")), None);
         // #9491: nor the installed larch, which a test run as its job is given.
         assert_eq!(
             from_process("CLAUDE_PLUGIN_ROOT", || Some("/x/larch/58.1.2")),
             None
         );
         assert_eq!(from_process("HOME", || Some("/home/x")), Some("/home/x"));
-        assert_eq!(env("LARCH_IMPLEMENT_EPIC_TRIPWIRE"), None);
+        assert_eq!(env(TRIPWIRE), None);
         assert_eq!(
             Run::settings().map(|settings| settings.tripwire_cents),
-            Ok(2000)
+            Ok(None)
         );
     }
 }

@@ -5,7 +5,7 @@
 /// One `/implement-epic` setting: its name and its default, as the docs list them.
 pub const SETTINGS: [(&str, &str); 25] = [
     ("AGENTS", "12"),
-    ("TRIPWIRE", "20"),
+    ("TRIPWIRE", "100"),
     ("TRIPWIRE_STEPS", "3"),
     ("DRIVER_CONTEXT", "200000"),
     ("CONTEXT", "150000"),
@@ -36,6 +36,11 @@ pub const SETTINGS: [(&str, &str); 25] = [
 
 /// The environment prefix of every setting.
 pub const ENV_PREFIX: &str = "LARCH_IMPLEMENT_EPIC_";
+
+/// Protocol 2's limit per step, in cents, with `TRIPWIRE` unset (#9845).
+pub const TRIPWIRE_CENTS: u64 = 10_000;
+/// Protocol 1's, as version 58 had it.
+pub const V58_TRIPWIRE_CENTS: u64 = 2_000;
 
 /// Fixed limits the spec names but does not make configurable.
 pub mod limits {
@@ -100,8 +105,9 @@ pub mod limits {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Settings {
     pub agents: usize,
-    /// Dollars per step, in cents, for any tripwire average.
-    pub tripwire_cents: u64,
+    /// The tripwire's limit in cents; `None` keeps the default of the run's
+    /// protocol.
+    pub tripwire_cents: Option<u64>,
     pub tripwire_steps: u64,
     pub driver_context: u64,
     pub context: u64,
@@ -152,7 +158,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             agents: 12,
-            tripwire_cents: 2_000,
+            tripwire_cents: None,
             tripwire_steps: 3,
             driver_context: 200_000,
             context: 150_000,
@@ -185,6 +191,7 @@ impl Settings {
             None => defaults.tripwire_cents,
             Some(text) => parse_dollars(&text)
                 .filter(|cents| *cents > 0)
+                .map(Some)
                 .ok_or_else(|| format!("{ENV_PREFIX}TRIPWIRE must be a positive dollar amount"))?,
         };
         let merge_method = match value("MERGE_METHOD") {
@@ -521,6 +528,9 @@ mod tests {
     fn defaults_hold_without_settings() {
         assert_eq!(Settings::from_lookup(lookup(&[])), Ok(Settings::default()));
         assert_eq!(SETTINGS.len(), 25);
+        let listed = SETTINGS.iter().find(|(name, _)| *name == "TRIPWIRE");
+        let cents = listed.and_then(|(_, default)| parse_dollars(default));
+        assert_eq!(cents, Some(TRIPWIRE_CENTS));
     }
 
     #[test]
@@ -535,7 +545,7 @@ mod tests {
         ]))
         .expect("settings");
         assert_eq!(settings.agents, 3);
-        assert_eq!(settings.tripwire_cents, 750);
+        assert_eq!(settings.tripwire_cents, Some(750));
         assert_eq!(
             settings.merge_method,
             [MergeMethod::Merge, MergeMethod::Squash]

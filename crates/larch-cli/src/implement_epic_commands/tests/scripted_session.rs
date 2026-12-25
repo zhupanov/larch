@@ -1047,9 +1047,9 @@ mod scripted_session_tests {
         assert_eq!(session.start_owner("s4", None), "s4 own");
         assert_eq!(session.review_owner("s5", "other"), "s5 own");
 
-        // s3's owner has cost 25 dollars, over the 20-dollar tripwire.
+        // s3's owner has cost 125 dollars, over the 100-dollar tripwire.
         let transcripts = session.world.scratch().join("transcripts");
-        costly_owner(&transcripts, "s3", 1_250_000);
+        costly_owner(&transcripts, "s3", 6_250_000);
         let transcripts = transcripts.display().to_string();
         let tripped = verb(&[
             "checkpoint",
