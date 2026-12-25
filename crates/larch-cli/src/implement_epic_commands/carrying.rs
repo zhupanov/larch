@@ -426,7 +426,10 @@ fn ahead_line(
     if replayed(recorded, &digest, written) {
         return Ok(None);
     }
-    if last_checkpoint(run).is_some_and(|time| written < time) {
+    // A recording begun and not ended is of no checkpointed state (#9790).
+    let begun = file.parent().map_or(Ok(None), super::unfinished::read)?;
+    let begun = begun.is_some_and(|kept| kept.digest == digest);
+    if !begun && last_checkpoint(run).is_some_and(|time| written < time) {
         return Ok(None);
     }
     outstanding(run, step, file, bytes)

@@ -29,7 +29,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 /// Everything the scheduler reads.
 #[derive(Clone, Copy, Debug)]
 pub struct Inputs<'a> {
-    /// The steps held while a broken session's work may still act (#9777).
+    /// The steps held while a broken session's work may still act (#9777), or
+    /// while their hand-back is recorded only in part (#9790).
     pub recovering: &'a [String],
     pub table: &'a StateTable,
     pub waiting: &'a [WaitingRow],

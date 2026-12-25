@@ -57,6 +57,7 @@ mod same;
 mod scripted;
 mod splitting;
 mod steps;
+mod unfinished;
 pub mod version;
 mod waitlist;
 pub mod watching;
@@ -1532,6 +1533,7 @@ fn dispatch(command: ImplementEpicCommand) -> Verb {
         return Err(installation::hand_over(&root));
     }
     recovering::admit(&command)?;
+    unfinished::admit(&command)?;
     dispatch_verb(command)
 }
 
@@ -1812,15 +1814,41 @@ impl Run {
         (number, words.next().unwrap_or("session").to_owned())
     }
 
+    /// The state, each step whose hand-back's recording is unfinished as it
+    /// was before it (#9790).
+    ///
+    /// # Errors
+    /// Refuses a malformed table, and an unfinished recording it can't read.
+    pub fn table(&self) -> Result<StateTable, String> {
+        let mut table = self.saved_table()?;
+        unfinished::hide(self, &mut table)?;
+        Ok(table)
+    }
+
+    /// The state as `state.tsv` has it, unfinished recordings too.
+    ///
     /// # Errors
     /// Refuses a malformed table.
-    pub fn table(&self) -> Result<StateTable, String> {
+    fn saved_table(&self) -> Result<StateTable, String> {
         StateTable::parse_for(&self.read("state.tsv"), self.protocol()?)
     }
 
+    /// Save a state [`Self::table`] gave, keeping what an unfinished
+    /// recording saved of a step this caller did not move.
+    ///
     /// # Errors
     /// Refuses an invalid table, writing nothing.
     pub fn save_table(&self, table: &StateTable) -> Result<(), String> {
+        let mut table = table.clone();
+        unfinished::keep(self, &mut table)?;
+        self.save_table_whole(&table)
+    }
+
+    /// Save a state as it is: a recording's own save.
+    ///
+    /// # Errors
+    /// Refuses an invalid table, writing nothing.
+    fn save_table_whole(&self, table: &StateTable) -> Result<(), String> {
         let protocol = self.protocol()?;
         table.validate_for(protocol)?;
         self.write("state.tsv", &table.render_for(protocol))

@@ -596,7 +596,10 @@ pub fn next(run: &Run) -> Verb {
         Ok(kept) => (kept.map(|kept| (kept.limit.n, kept.counted)), None),
         Err(why) => (Some((0, Vec::new())), Some(why)),
     };
-    let (recovering, held) = super::recovering::held(run)?;
+    let (mut recovering, mut held) = super::recovering::held(run)?;
+    let (unfinished, lines) = super::unfinished::held(run)?;
+    recovering.extend(unfinished);
+    held.extend(lines);
     let recovering: Vec<String> = recovering.into_iter().collect();
     let mut lines = scheduler::next(scheduler::Inputs {
         recovering: &recovering,
@@ -2424,6 +2427,16 @@ fn held_to_run(
         if under_way(&step.name) && dir.is_dir() && !is_named(&step.name, true) {
             faults.push(format!(
                 "{} is under way and its directory {} is not named",
+                step.name,
+                dir.display()
+            ));
+        }
+        if !under_way(&step.name)
+            && super::unfinished::own(run, &step.name)?.is_some()
+            && !is_named(&step.name, true)
+        {
+            faults.push(format!(
+                "{}'s hand-back is recorded only in part and its directory {} is not named",
                 step.name,
                 dir.display()
             ));
