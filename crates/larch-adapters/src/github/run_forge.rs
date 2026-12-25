@@ -27,6 +27,7 @@ use larch_core::{
             github_reported_needs, github_time_limit, inherit_infra, landed_change, mark_required,
             require, unexplained, wall_seconds,
         },
+        ci_absence::Evidence,
         first_parents::FirstParents,
         forge::{
             AccessTier, Account, ApprovalTarget, Approvals, AuditItem, AuditPage, Branch,
@@ -55,6 +56,7 @@ use std::{
     time::Duration,
 };
 
+mod absence;
 mod ci_pages;
 use ci_pages::{
     CiList, EntryCheck, annotation_entry, check_run_entry, default_run_entry, first_entries,
@@ -193,6 +195,16 @@ fn repository(project: &str) -> Result<GitHubRepositoryRef, Failure> {
 
 fn route(repository: &GitHubRepositoryRef, rest: &str) -> String {
     format!("/repos/{}/{}/{rest}", repository.owner(), repository.name())
+}
+
+/// The bytes of a blob's answer.
+fn blob_content(blob: &Value) -> Result<Vec<u8>, Failure> {
+    let content = text(blob, "content");
+    if text(blob, "encoding") != "base64" {
+        return Ok(content.into_bytes());
+    }
+    base64_content(&content)
+        .ok_or_else(|| failure(FailureKind::Other, "a GitHub blob is not base64"))
 }
 
 /// A ref name as a URL path: each part percent-encoded, `/` kept (#9755).
@@ -2887,13 +2899,7 @@ impl GitHubRunForge<'_> {
         let blob = self
             .get(&format!("/repos/{project}/git/blobs/{sha}"))
             .await?;
-        let content = text(&blob, "content");
-        if text(&blob, "encoding") != "base64" {
-            return Ok(Some(content.into_bytes()));
-        }
-        base64_content(&content)
-            .map(Some)
-            .ok_or_else(|| failure(FailureKind::Other, "a GitHub blob is not base64"))
+        blob_content(&blob).map(Some)
     }
 
     async fn checks(&self, project: &str, sha: &str) -> Result<Vec<Check>, Failure> {
@@ -2979,6 +2985,9 @@ impl GitHubRunForge<'_> {
             .await;
         require(&mut checks, &required.checks);
         if checks.is_empty() {
+            require(&mut checks, &required.workflows);
+        }
+        if checks.is_empty() {
             return Ok(Gate::Absent);
         }
         let seconds = Some(wall_seconds(&checks));
@@ -2991,7 +3000,11 @@ impl GitHubRunForge<'_> {
         })
     }
 
-    /// GitHub's `none` rule reads no configuration.
+    async fn ci_evidence(&self, change: &str, head: &str) -> Result<Evidence, Failure> {
+        self.evidence(change, head).await
+    }
+
+    /// [`Self::ci_evidence`] decides on GitHub, not a configuration.
     #[allow(clippy::unused_self)] // `impl_run_forge!` calls each operation as a method.
     fn ci_configured(
         &self,
@@ -3068,7 +3081,9 @@ impl GitHubRunForge<'_> {
             default_branch,
             methods,
             requires_checks,
-            merge_without_checks: !requires_checks,
+            // No setting of a repository's says so: what a PR's own target
+            // requires does, as checks of its gate.
+            merge_without_checks: true,
             clone_url: text(&value, "clone_url"),
             squash,
         })

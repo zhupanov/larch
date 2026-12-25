@@ -8,10 +8,10 @@
 //! for a GitLab merge request, `group&iid` for a GitLab epic.
 
 pub use super::ci::{ChangedFile, Check};
-use super::identity::ObjectSource;
 pub use super::landing::Change;
 pub use super::ops::ChildStatus;
 pub use super::settings::MergeMethod;
+use super::{ci_absence::Evidence, identity::ObjectSource};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
@@ -1307,9 +1307,13 @@ pub trait RunForge: Send + Sync {
     /// bridges and its own state; on
     /// GitHub the check runs and statuses on `head`.
     fn gating_ci<'a>(&'a self, change: &'a str, head: &'a str) -> RunFuture<'a, Gate>;
+    /// What shows whether checks will come at `head` of `change`, which has
+    /// none (GitHub, #9771): what its target requires, the workflows that
+    /// apply, and its earlier heads.
+    fn ci_evidence<'a>(&'a self, change: &'a str, head: &'a str) -> RunFuture<'a, Evidence>;
     /// Whether `project` has a CI configuration at `sha` (GitLab: its
     /// `ci_config_path`, another project's or a URL counting as one, or Auto
-    /// DevOps). GitHub reads none and answers `true`.
+    /// DevOps). On GitHub [`Self::ci_evidence`] decides instead.
     fn ci_configured<'a>(&'a self, project: &'a str, sha: &'a str) -> RunFuture<'a, bool>;
     /// The change's CI pipelines (GitLab); none on GitHub.
     fn ci_pipelines<'a>(&'a self, change: &'a str) -> RunFuture<'a, Vec<Pipeline>>;
@@ -1626,6 +1630,10 @@ macro_rules! impl_run_forge {
 
             fn gating_ci<'a>(&'a self, change: &'a str, head: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, $crate::implement_epic::forge::Gate> {
                 Box::pin(self.gating_ci(change, head))
+            }
+
+            fn ci_evidence<'a>(&'a self, change: &'a str, head: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, $crate::implement_epic::ci_absence::Evidence> {
+                Box::pin(self.ci_evidence(change, head))
             }
 
             fn ci_configured<'a>(&'a self, project: &'a str, sha: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, bool> {

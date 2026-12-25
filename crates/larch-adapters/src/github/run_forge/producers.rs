@@ -18,8 +18,12 @@ use std::collections::{BTreeMap, BTreeSet};
 /// GitHub Actions' app id on github.com.
 pub const ACTIONS_APP: u64 = 15_368;
 
+/// What GitHub answers a protection or rules read of a private repository
+/// whose plan has neither: nothing is required there.
+const NOT_OFFERED: &str = "Upgrade to GitHub";
+
 /// Whether a failed read is GitHub's refusal, not a read to ask again.
-const fn refused(error: &Failure) -> bool {
+pub(super) const fn refused(error: &Failure) -> bool {
     matches!(error.kind, FailureKind::Denied | FailureKind::NotFound)
 }
 
@@ -104,6 +108,8 @@ pub fn ruleset_checks(rule: &Value) -> Option<Vec<RequiredCheck>> {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct BranchRequired {
     pub checks: Vec<RequiredCheck>,
+    /// The workflows a ruleset requires, as checks no result answers.
+    pub workflows: Vec<RequiredCheck>,
     /// GitHub refused a route that says it, so more may be required.
     pub refused: bool,
     /// The protection, or the branch's own summary of it, and the rules were
@@ -235,7 +241,10 @@ impl GitHubRunForge<'_> {
         );
         let (status, value) = self.exchange(Method::Get, &classic, None).await?;
         let none = ["Branch not protected", "Required status checks not enabled"];
-        if status != 404 || !none.contains(&text(&value, "message").as_str()) {
+        let message = text(&value, "message");
+        let none = (status == 404 && none.contains(&message.as_str()))
+            || (status == 403 && message.starts_with(NOT_OFFERED));
+        if !none {
             match success(status, value, &classic) {
                 Ok(value) => {
                     required.checks = status_checks(&value).ok_or_else(|| unusable(&classic))?;
@@ -258,6 +267,16 @@ impl GitHubRunForge<'_> {
         let rules = route(repository, &format!("rules/branches/{branch}"));
         match self.pages_complete(&rules, None).await {
             Ok(rows) => {
+                for rule in rows.iter().filter(|rule| text(rule, "type") == "workflows") {
+                    let listed = rule.pointer("/parameters/workflows");
+                    let listed = listed.and_then(Value::as_array);
+                    for workflow in listed.ok_or_else(|| unusable(&rules))? {
+                        required.workflows.push(RequiredCheck {
+                            context: format!("workflow {}", text(workflow, "path")),
+                            app: None,
+                        });
+                    }
+                }
                 for rule in rows.iter().filter(|rule| text(rule, "type") == CLASSIC) {
                     for check in ruleset_checks(rule).ok_or_else(|| unusable(&rules))? {
                         if !required.checks.contains(&check) {
@@ -266,6 +285,7 @@ impl GitHubRunForge<'_> {
                     }
                 }
             }
+            Err(error) if error.detail.contains(NOT_OFFERED) => {}
             Err(error) if refused(&error) => {
                 required.refused = true;
                 required.outlined = false;

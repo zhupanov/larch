@@ -39,6 +39,7 @@ use larch_core::{
             gitlab_fetch_failed, head_pipeline, hold_created, landed_change, listed_retries,
             merge_commit_of, only_created_move, reconcile, unexplained,
         },
+        ci_absence::Evidence,
         forge::{
             AccessTier, Account, ApprovalTarget, Approvals, AuditItem, AuditPage, Branch,
             BranchCommit, ChangeRequest, ChangeSize, ChangeState, Closer, Comment, Commit,
@@ -2753,6 +2754,19 @@ impl GitLabRunForge<'_> {
 
     async fn gating_ci(&self, change: &str, head: &str) -> Result<Gate, Failure> {
         self.gate(change, head).await
+    }
+
+    /// GitLab's CI configuration decides ([`Self::ci_configured`]).
+    #[allow(clippy::unused_self)] // `impl_run_forge!` calls each operation as a method.
+    fn ci_evidence(
+        &self,
+        _change: &str,
+        _head: &str,
+    ) -> std::future::Ready<Result<Evidence, Failure>> {
+        std::future::ready(Err(Failure::new(
+            FailureKind::Rejected,
+            "GitLab's CI configuration decides whether a head has CI",
+        )))
     }
 
     async fn ci_configured(&self, project_path: &str, sha: &str) -> Result<bool, Failure> {

@@ -15,6 +15,7 @@ use super::{
 };
 use larch_core::implement_epic::{
     ci::{self, CiVerdict, Decision},
+    ci_absence::{Absence, Evidence, Expected},
     forge::{
         ApprovalTarget, ChangeRequest, ChangeState, Failure, ForgeKind, Gate, Kept, Mergeability,
         RepoSettings, Requirement, Review, ReviewKind, RunForge,
@@ -71,13 +72,14 @@ pub(super) async fn check_one(
     pace: &Pace,
     run: &Run,
     step: &Step,
-    pr: &str,
-    agreed: &str,
+    (pr, agreed): (&str, &str),
     waived: &BTreeSet<String>,
+    absence: Option<&Evidence>,
 ) -> Result<String, String> {
     let mut checker = Checker::new(forge, pace, run, step).await?;
     checker.landing = true;
     checker.waived.clone_from(waived);
+    checker.absence = absence.cloned();
     checker.line(pr, agreed).await
 }
 
@@ -92,7 +94,8 @@ async fn reviewed(forge: &dyn RunForge, run: &Run, step: &Step) -> Option<String
 
 /// The gating CI of `pr` at `head`, read once before a privileged merge:
 /// `Some` is the line that ends the check. `waived` are the optional checks
-/// the landing's own wait stopped waiting for.
+/// the landing's own wait stopped waiting for, and `absence` what showed that
+/// wait no CI at this head and target.
 ///
 /// # Errors
 /// A forge error.
@@ -101,21 +104,26 @@ pub(super) async fn ci_line(
     repo: &RepoSettings,
     (pr, head, url): (&str, &str, &str),
     waived: &BTreeSet<String>,
+    absence: Option<&Evidence>,
 ) -> Result<Option<String>, String> {
     let gate = forge
         .gating_ci(pr, head)
         .await
         .map_err(|error| error.to_string())?;
-    gate_line(forge, repo, (pr, head, url), gate, waived).await
+    let absence = absence.map(|evidence| (evidence, true));
+    gate_line(forge, repo, (pr, head, url), gate, waived, absence).await
 }
 
 /// The line that `gate`, the gating CI of `pr` at `head`, ends the check with.
+/// `absence` is what showed a wait no CI there, and whether a privileged merge
+/// follows (GitHub).
 async fn gate_line(
     forge: &dyn RunForge,
     repo: &RepoSettings,
     (pr, head, url): (&str, &str, &str),
     gate: Gate,
     waived: &BTreeSet<String>,
+    absence: Option<(&Evidence, bool)>,
 ) -> Result<Option<String>, String> {
     let gate = match gate {
         Gate::Ours { checks, .. } if !checks.is_empty() && ci::unobserved(&checks) => {
@@ -136,6 +144,22 @@ async fn gate_line(
         },
         gate => gate,
     };
+    let none = match &gate {
+        Gate::Absent => true,
+        Gate::Ours { checks, .. } => checks.is_empty(),
+        _ => false,
+    };
+    if none && forge.kind() == ForgeKind::GitHub {
+        let bound = limits::CI_REGISTER_SECONDS;
+        let shown = absence.filter(|(evidence, _)| evidence.head.eq_ignore_ascii_case(head));
+        return Ok(
+            match shown.map(|(evidence, all)| evidence.decide(bound, all)) {
+                Some(Absence::NoCi(_)) => None,
+                Some(Absence::Unread(what)) => Some(format!("blocked {what} {url}")),
+                _ => Some(format!("blocked pipeline missing {url}")),
+            },
+        );
+    }
     let status = match gate {
         Gate::NotYet | Gate::NoHead => Some("pending"),
         // The landing would start the CI a configured head lacks.
@@ -184,6 +208,8 @@ struct Checker<'a> {
     landing: bool,
     /// The optional checks that landing's wait stopped waiting for, by id.
     waived: BTreeSet<String>,
+    /// What showed that wait no CI (GitHub).
+    absence: Option<Evidence>,
 }
 
 impl<'a> Checker<'a> {
@@ -220,6 +246,7 @@ impl<'a> Checker<'a> {
             gate,
             landing: false,
             waived: BTreeSet::new(),
+            absence: None,
         })
     }
 
@@ -289,7 +316,7 @@ impl<'a> Checker<'a> {
                 }
                 Mergeability::Behind if !change.queue => Ok(blocked("behind")),
                 mergeable => {
-                    if let Some(line) = self.ci_line(pr, &head, &url).await? {
+                    if let Some(line) = self.ci_line(pr, &head, &change, false).await? {
                         return Ok(line);
                     }
                     let pending = *mergeable == Mergeability::Pending;
@@ -313,17 +340,48 @@ impl<'a> Checker<'a> {
     }
 
     /// [`ci_line`], a gating CI that can't be read asked again as a CI wait
-    /// does ([`patient`]).
-    async fn ci_line(&self, pr: &str, head: &str, url: &str) -> Result<Option<String>, String> {
+    /// does ([`patient`]). A check with no landing's wait before it watches a
+    /// GitHub head with no check itself, as long as that wait would to find no
+    /// CI; checks that should come are missing at once.
+    async fn ci_line(
+        &self,
+        pr: &str,
+        head: &str,
+        change: &ChangeRequest,
+        privileged: bool,
+    ) -> Result<Option<String>, String> {
         let limit_at =
             self.pace.now() + i64::try_from(limits::CI_LIMIT_SECONDS).unwrap_or(i64::MAX);
         let what = format!("{pr}'s gating CI");
-        let gate = patient(self.pace, limit_at, &what, &mut Vec::new(), || {
-            self.forge.gating_ci(pr, head)
-        })
-        .await?;
-        let at = (pr, head, url);
-        gate_line(self.forge, &self.repo, at, gate, &self.waived).await
+        let expects = format!("what CI {pr} should have");
+        let began = self.pace.now();
+        let mut absence = self.absence.clone();
+        absence = absence.filter(|evidence| evidence.is_of(head, &change.base));
+        let gate = loop {
+            let gate = patient(self.pace, limit_at, &what, &mut Vec::new(), || {
+                self.forge.gating_ci(pr, head)
+            })
+            .await?;
+            if self.landing || self.forge.kind() != ForgeKind::GitHub || gate != Gate::Absent {
+                break gate;
+            }
+            let evidence = patient(self.pace, limit_at, &expects, &mut Vec::new(), || {
+                self.forge.ci_evidence(pr, head)
+            })
+            .await?;
+            let seconds = u64::try_from(self.pace.now() - began).unwrap_or(0);
+            let waits = evidence.decide(seconds, privileged) == Absence::Wait;
+            let comes = matches!(evidence.expected, Expected::Checks(_));
+            let moved = !evidence.is_of(head, &change.base);
+            absence = (!moved).then_some(evidence);
+            if !waits || comes || moved {
+                break gate;
+            }
+            self.pace.sleep(limits::CI_POLL_SECONDS).await;
+        };
+        let at = (pr, head, change.url.as_str());
+        let absence = absence.as_ref().map(|evidence| (evidence, privileged));
+        gate_line(self.forge, &self.repo, at, gate, &self.waived, absence).await
     }
 
     /// Whether a moved head is one rule 11 would take: the reviewed change,
@@ -373,7 +431,7 @@ impl<'a> Checker<'a> {
         }
         Ok(match requirement {
             Ok(Requirement::Lift(_)) if review.kind == ReviewKind::Approval => {
-                if let Some(line) = self.ci_line(pr, head, url).await? {
+                if let Some(line) = self.ci_line(pr, head, change, true).await? {
                     return Ok(line);
                 }
                 if let Err(why) = self.methods(pr, change) {
