@@ -69,7 +69,7 @@ pub fn newest_runs(runs: Vec<Value>) -> Vec<Value> {
 pub fn run_check(workflow: &str, run: &Value) -> Option<Check> {
     let status = text(run, "status");
     let conclusion = text(run, "conclusion");
-    if status.is_empty() || (status == "completed" && conclusion.is_empty()) {
+    if let ("", _) | ("completed", "") = (status.as_str(), conclusion.as_str()) {
         return None;
     }
     // Such as `startup_failure`, which no job has.
