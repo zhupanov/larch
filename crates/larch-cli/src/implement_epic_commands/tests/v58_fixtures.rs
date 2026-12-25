@@ -16,14 +16,14 @@
 //! arguments), so it compiles on both trees.
 #[cfg(test)]
 pub(in crate::implement_epic_commands::tests) mod v58_fixture_tests {
-    use super::super::{FakeWorkspace, World, block_on, check, lines, names};
+    use super::super::{FakeWorkspace, World, block_on, check, lines, names, rechecked};
     use crate::audit_epic_run_commands::audited::audited;
     use crate::implement_epic_commands::{
         DraftArgs, FileArgs, FoundArgs, Outcome, Run, RunArgs, StartRunArgs, StepArgs,
         StepOnlyArgs, WaitingAddArgs,
         checkpoint::{check_waiting, checkpoint, finish_epic, start_run, sync_verb},
         landing::{land, record_landing},
-        scripted::{Formatted, reformat_make, reformat_recheck, reformat_settle},
+        scripted::{Formatted, reformat_make, reformat_settle},
         steps,
     };
     use clap::{FromArgMatches as _, Parser};
@@ -381,6 +381,7 @@ pub(in crate::implement_epic_commands::tests) mod v58_fixture_tests {
                 changed: true,
                 files: 3,
                 lines: 40,
+                head: "c0ffee1".to_owned(),
             },
             ..FakeWorkspace::default()
         };
@@ -404,14 +405,7 @@ pub(in crate::implement_epic_commands::tests) mod v58_fixture_tests {
             &made.join("\n"),
         ))
         .expect("settle make");
-        let checked = block_on(reformat_recheck(
-            world.dyn_forge(),
-            &world.pace,
-            run,
-            &workspace,
-            "r1",
-        ))
-        .expect("recheck");
+        let checked = rechecked(world, &workspace, "r1").expect("recheck");
         let agreed = block_on(reformat_settle(
             world.dyn_forge(),
             run,

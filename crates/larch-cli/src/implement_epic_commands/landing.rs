@@ -9,9 +9,9 @@ use super::{
     land_check::{check_one, ci_line},
     locks::{self, Taken, lock_dir, started, take, try_lock, unlock},
     read_file,
-    recording::StateLock,
+    recording::{CheckedResult, StateLock},
     scripted::{GitWorkspace, MergeInFailure, Workspace, await_head, merge_target_in},
-    steps::{question_reads, step_op},
+    steps::{question_reads, step_local, step_status},
 };
 use larch_core::hex_lower;
 use larch_core::implement_epic::{
@@ -33,6 +33,7 @@ use larch_core::implement_epic::{
         may_lift, merge_methods, printed_lift_lines, same_change, settle, settle_merge,
         ticket_holder, ticket_line, tickets_name, wants_approvals,
     },
+    last_line,
     lift::{self, left, lift_settings},
     ops::{Op, write_heads},
     reviewed::Verdict,
@@ -2326,6 +2327,29 @@ impl Lander<'_> {
         }
     }
 
+    /// Judge the head of a change that merged at another head than expected
+    /// with no merge of this landing's or a known earlier one's: an earlier
+    /// landing can have brought the base in, merged and died. The head is
+    /// adopted as an unexpected one, or `Some` ends the landing.
+    async fn merged_before(
+        &self,
+        attempt: &mut Attempt,
+        change: &ChangeRequest,
+    ) -> Option<Landing> {
+        if change.state != ChangeState::Merged || attempt.sent || change.head == attempt.expected {
+            return None;
+        }
+        let project = project_of(&attempt.pr).unwrap_or_default().to_owned();
+        match self.unexpected(attempt, &project, change).await? {
+            Landing::Conflict { .. } => Some(Landing::Blocked(merged_at(
+                &attempt.pr,
+                &change.head,
+                &attempt.expected,
+            ))),
+            end => Some(end),
+        }
+    }
+
     /// What each pass on an open PR checks first: the table, and under
     /// protocol 2 the `reviewed` gate again for a target it hasn't passed.
     async fn may_go_on(
@@ -2367,6 +2391,9 @@ impl Lander<'_> {
             Ok(change) => change,
             Err(end) => return Ok(Next::Done(Some(end))),
         };
+        if let Some(end) = self.merged_before(attempt, &change).await {
+            return Ok(Next::Done(Some(end)));
+        }
         match change.state {
             ChangeState::Merged if attempt.sent && change.head != attempt.expected => {
                 return self.elsewhere(attempt, &change.head);
@@ -2490,6 +2517,9 @@ pub async fn land(
     land_given(forge, pace, run, workspace, name, None).await
 }
 
+/// The PRs and heads an owner gives a landing, or `None` for the table's.
+pub type Given = Option<(Vec<String>, Vec<String>)>;
+
 /// Land a step, under protocol 2 with the PRs and heads its owner gives
 /// (`--prs`, `--heads`) when `given`: then the step may be `doing`, `review`
 /// or `agreed`, and no table is written. A refused `given` is an error.
@@ -2502,7 +2532,7 @@ pub async fn land_given(
     run: &Run,
     workspace: &dyn Workspace,
     name: &str,
-    given: Option<(Vec<String>, Vec<String>)>,
+    given: Given,
 ) -> Result<Vec<String>, String> {
     let table = run.table()?;
     let row = table
@@ -2825,7 +2855,8 @@ pub fn land_verb(args: &LandArgs) -> Verb {
     let given = (!args.prs.is_empty() || !args.heads.is_empty())
         .then(|| (args.prs.clone(), args.heads.clone()));
     with_forge(&run.epic(), async |forge, pace| {
-        let lines = land_given(forge, pace, &run, &GitWorkspace, &args.step, given).await?;
+        let lines =
+            super::attempts::land(forge, pace, &run, &GitWorkspace, &args.step, given).await?;
         Ok(Outcome::ok(lines))
     })
 }
@@ -2833,11 +2864,17 @@ pub fn land_verb(args: &LandArgs) -> Verb {
 /// Put `pr` on the waiting list as an approval row holding `name`. Under
 /// protocol 2 a listed row gains the step, so a step owed the approval again
 /// is held once more; under protocol 1 a listed row is kept.
-fn hold_for_approval(run: &Run, name: &str, pr: &str, why: &str) -> Result<(), String> {
+fn hold_for_approval(
+    run: &Run,
+    lock: &StateLock,
+    name: &str,
+    pr: &str,
+    why: &str,
+) -> Result<(), String> {
     let kind = larch_core::implement_epic::table::WaitingKind::Approval;
     let holds = [name.to_owned()];
     if run.protocol()? == 2 {
-        return super::waitlist::add_row(run, kind, pr, &holds, why).map(drop);
+        return super::waitlist::add_row_locked(run, lock, kind, pr, &holds, why).map(drop);
     }
     let mut rows = run.waiting()?;
     waiting::add(&mut rows, kind, pr, &holds, why, &utc_now(), 0)?;
@@ -2897,28 +2934,25 @@ async fn same_change_heads(
 /// Record a landing's output (section 6, The landing's course): write each PR's last head when it
 /// makes the same change, then act on the last line.
 ///
+/// The step changes under one hold of the run's state lock, once it is still as checked and
+/// `accept` kept that the result was taken.
+///
 /// # Errors
-/// Refuses a landing output without a last line.
-pub async fn record_landing(
+/// Refuses a landing output without a last line, and a step that changed since it was checked.
+pub async fn record_landing_checked(
     forge: &dyn RunForge,
     run: &Run,
-    name: &str,
-    output: &str,
+    checked: CheckedResult<'_>,
 ) -> Result<Vec<String>, String> {
-    let last = last_line(output);
+    let last = last_line(checked.output);
     let landing = Landing::parse(last).ok_or_else(|| format!("`{last}` is no landing line"))?;
+    let (name, output) = (checked.step.name.as_str(), checked.output);
     // The approval row is written after the heads.
     if matches!(landing, Landing::ReviewRequired { .. }) {
         question_reads(run)?;
     }
-    let step = run
-        .table()?
-        .get(name)
-        .ok_or_else(|| format!("no step `{name}`"))?
-        .clone();
-    let heads = same_change_heads(forge, run.protocol()?, &step, output).await?;
-    let lock = StateLock::take(run, name)?;
-    let mut table = run.table()?;
+    let heads = same_change_heads(forge, run.protocol()?, checked.step, output).await?;
+    let (lock, mut table) = checked.take(run)?;
     if let Ok(step) = table.get_mut(name) {
         write_heads(step, &heads)?;
         // A lift that bypassed the review rules says so in the note (#9199),
@@ -2933,7 +2967,6 @@ pub async fn record_landing(
         }
     }
     run.save_table(&table)?;
-    drop(lock);
     let mut lines = Vec::new();
     // The MRs that merged while a project's approval rules were down go
     // into the session's report (#9200).
@@ -2942,7 +2975,10 @@ pub async fn record_landing(
     }
     match &landing {
         Landing::Merged | Landing::AlreadyMerged => {
-            lines.extend(step_op(forge, run, name, &Op::Merged).await?.lines);
+            let (line, effect) = step_local(run, &lock, name, &Op::Merged)?;
+            drop(lock);
+            lines.push(line);
+            lines.extend(step_status(forge, effect).await);
             for line in output.lines().filter_map(|line| line.strip_prefix("head ")) {
                 let words: Vec<&str> = line.split(' ').collect();
                 if let [pr, _, commit] = words.as_slice()
@@ -2953,11 +2989,10 @@ pub async fn record_landing(
             }
         }
         Landing::ReviewRequired { pr, why } => {
-            hold_for_approval(run, name, pr, why)?;
+            hold_for_approval(run, &lock, name, pr, why)?;
             lines.push(format!("approval {pr}"));
         }
         Landing::Conflict { .. } | Landing::Red { .. } => {
-            let lock = StateLock::take(run, name)?;
             let mut table = run.table()?;
             if let Ok(step) = table.get_mut(name) {
                 if matches!(landing, Landing::Red { .. }) {
@@ -2971,15 +3006,17 @@ pub async fn record_landing(
                 }
             }
             run.save_table(&table)?;
+            let (line, effect) = step_local(run, &lock, name, &Op::Review)?;
             drop(lock);
-            lines.extend(step_op(forge, run, name, &Op::Review).await?.lines);
+            lines.push(line);
+            lines.extend(step_status(forge, effect).await);
             let why = if matches!(landing, Landing::Conflict { .. }) {
                 "conflict"
             } else {
                 "red"
             };
             let text = if run.protocol()? == 2 {
-                landing_findings_v2(forge, &step.head, &landing, output).await?
+                landing_findings_v2(forge, &checked.step.head, &landing, output).await?
             } else {
                 landing_findings_v1(&landing, output)
             };
@@ -2989,10 +3026,28 @@ pub async fn record_landing(
         }
         Landing::Blocked(why) => {
             lines.push(format!("blocked {name} {why}"));
-            lines.extend(never_started(forge, run, name, output, why).await?);
+            lines.extend(never_started(forge, run, lock, name, output, why).await?);
         }
     }
     Ok(lines)
+}
+
+/// [`record_landing_checked`] on the step as it is.
+#[cfg(test)]
+pub async fn record_landing(
+    forge: &dyn RunForge,
+    run: &Run,
+    name: &str,
+    output: &str,
+) -> Result<Vec<String>, String> {
+    let table = run.table()?;
+    let step = table.get(name).ok_or("no such step")?;
+    let checked = CheckedResult {
+        step,
+        output,
+        accept: &|| Ok(()),
+    };
+    record_landing_checked(forge, run, checked).await
 }
 
 /// What a landing blocked by `CI never started <PR>` asks for (#9771): a review
@@ -3002,6 +3057,7 @@ pub async fn record_landing(
 async fn never_started(
     forge: &dyn RunForge,
     run: &Run,
+    lock: StateLock,
     name: &str,
     output: &str,
     why: &str,
@@ -3013,19 +3069,19 @@ async fn never_started(
     // Its names are the PR's own, and the note holds instructions.
     let digest = hex_lower(&Sha256::digest(shown));
     let asked = format!("owner asked: CI {digest}");
-    let lock = StateLock::take(run, name)?;
     let mut table = run.table()?;
     let step = table.get_mut(name)?;
     if step.note.split("; ").any(|part| part == asked) {
-        drop(lock);
         let why = format!("{why}: nothing changed since an owner was asked to correct it");
-        let question = super::waitlist::ask_once(run, &[name.to_owned()], &why)?;
+        let question = super::waitlist::ask_once_locked(run, &lock, &[name.to_owned()], &why)?;
         return Ok(vec![format!("question {name} {question}")]);
     }
     step.note = lift::with_note(&step.note, &asked);
     run.save_table(&table)?;
+    let (line, effect) = step_local(run, &lock, name, &Op::Review)?;
     drop(lock);
-    let mut lines = step_op(forge, run, name, &Op::Review).await?.lines;
+    let mut lines = vec![line];
+    lines.extend(step_status(forge, effect).await);
     lines.push(format!("owner {name} why=other"));
     Ok(lines)
 }
@@ -3142,40 +3198,14 @@ pub fn write_round_findings(run: &Run, name: &str, text: &str) -> Result<u32, St
     Ok(round)
 }
 
-/// The output files the driver records.
-#[derive(Clone, Copy)]
-pub enum Recorded {
-    Landing,
-    Reformat,
-}
-
-/// Record one output file of a landing or a reformat step.
-pub fn record_file(run: &Path, step: &str, file: &Path, kind: Recorded) -> Verb {
-    let run = Run::open(run)?;
-    let output = read_file(file)?;
-    with_forge(&run.epic(), async |forge, _| {
-        let lines = match kind {
-            Recorded::Landing => record_landing(forge, &run, step, &output).await?,
-            Recorded::Reformat => {
-                super::scripted::reformat_settle(forge, &run, step, &output).await?
-            }
-        };
-        Ok(Outcome::ok(lines))
-    })
-}
-
-/// The last non-blank line of an output.
-#[must_use]
-pub fn last_line(output: &str) -> &str {
-    output
-        .lines()
-        .rev()
-        .find(|line| !line.trim().is_empty())
-        .unwrap_or("")
-}
-
 pub fn land_record(args: &LandRecordArgs) -> Verb {
-    record_file(&args.run, &args.step, &args.file, Recorded::Landing)
+    let run = Run::open(&args.run)?;
+    let output = read_file(&args.file)?;
+    with_forge(&run.epic(), async |forge, pace| {
+        super::attempts::record_landing(forge, pace, &run, &args.step, &output)
+            .await
+            .map(Outcome::ok)
+    })
 }
 
 /// Wait for the default branch's CI on a merge commit (section 6, Post-merge).

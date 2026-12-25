@@ -5,9 +5,9 @@ use super::{
     Outcome, ReformatRecordArgs, Run, StepOnlyArgs, Verb,
     binding::{Pace, with_forge},
     landing::ci_wait_for,
-    recording::StateLock,
+    recording::CheckedResult,
     round_files::write_durable,
-    steps::{add_question, step_op},
+    steps::{add_question, step_local, step_op, step_status},
 };
 use crate::child_process::bounded_request_in;
 use larch_adapters::{
@@ -24,7 +24,10 @@ use larch_core::{
         authority,
         chore::{self, Action, Attempt, BranchFact, Fact},
         ci::CiVerdict,
-        forge::{AccessTier, Account, ChangeState, Comment, Failure, IssueText, RunForge},
+        forge::{
+            AccessTier, Account, ChangeRequest, ChangeState, Comment, Failure, IssueText, RunForge,
+        },
+        last_line,
         ops::{ChildStatus, Op},
         read_optional,
         reformat::{self, Command, Verdict},
@@ -44,6 +47,8 @@ pub struct Formatted {
     pub changed: bool,
     pub files: usize,
     pub lines: usize,
+    /// The commit pushed, empty when nothing changed.
+    pub head: String,
 }
 
 /// What merging the target into a PR's branch did in its clone.
@@ -618,6 +623,7 @@ impl Workspace for GitWorkspace {
                 changed: true,
                 files,
                 lines,
+                head: clone.head()?,
             })
         })
     }
@@ -766,10 +772,11 @@ pub fn claim_script(run: &Run, name: &str) -> Result<Option<ScriptClaim>, String
 /// The per-step lock file of a running scripted job.
 pub const SCRIPT_LOCK: &str = "script.lock";
 
-/// A held scripted-job claim, released on every exit path when dropped.
+/// A held lock file of a step, a scripted job's or its attempts', released on
+/// every exit path when dropped.
 pub struct ScriptClaim {
-    path: PathBuf,
-    line: String,
+    pub(super) path: PathBuf,
+    pub(super) line: String,
 }
 
 impl Drop for ScriptClaim {
@@ -804,6 +811,51 @@ async fn reformat_ci(
     )
 }
 
+/// The branch `reformat-do` makes for `issue`.
+pub(super) fn reformat_branch(issue: &str) -> String {
+    let number = reference_parts(issue, '#').map_or(0, |(_, number)| number);
+    format!("{number}-reformat")
+}
+
+/// Whether the change's branch is one of `project`'s own, not a fork's or one
+/// whose project the forge can't name.
+pub(super) fn from_project(change: &ChangeRequest, project: &str) -> bool {
+    let source = change.source_project.as_deref();
+    source.is_some_and(|source| source.eq_ignore_ascii_case(project))
+}
+
+/// The merge base the forge gives for the change's own head.
+pub(super) fn merge_base(change: &ChangeRequest) -> Option<&str> {
+    let base = change.merge_base.as_deref();
+    base.filter(|_| change.merge_base_head.as_ref() == Some(&change.head))
+}
+
+/// A new PR once the forge shows it at the commit `pushed`: it can show a
+/// push late.
+///
+/// # Errors
+/// A failed read, or another head.
+async fn shown_at(
+    forge: &dyn RunForge,
+    pace: &Pace,
+    change: ChangeRequest,
+    pushed: &str,
+) -> Result<ChangeRequest, String> {
+    if change.head == pushed {
+        return Ok(change);
+    }
+    let head = await_head(forge, pace, &change.reference, pushed)
+        .await
+        .map_err(|error| error.to_string())?;
+    if head != pushed {
+        return Err(format!(
+            "{} is at {head}, not at the commit pushed, {pushed}: run the command again",
+            change.reference
+        ));
+    }
+    Ok(ChangeRequest { head, ..change })
+}
+
 /// Make a reformat step's PR (section 3, Reformat steps, `do`).
 ///
 /// # Errors
@@ -833,8 +885,7 @@ pub async fn reformat_make(
         Ok(commands) => commands,
         Err(why) => return Ok(vec![Verdict::Full(why).line()]),
     };
-    let number = reference_parts(&issue, '#').map_or(0, |(_, number)| number);
-    let branch = format!("{number}-reformat");
+    let branch = reformat_branch(&issue);
     let settings = forge
         .settings(&project)
         .await
@@ -845,6 +896,11 @@ pub async fn reformat_make(
         .await
         .map_err(|error| error.to_string())?
     {
+        if !from_project(&change, &project) {
+            // A fork's branch can have the same name.
+            let why = "its open PR is from a branch of another project";
+            return Ok(vec![Verdict::Full(why.to_owned()).line()]);
+        }
         change
     } else {
         if forge
@@ -888,10 +944,11 @@ pub async fn reformat_make(
             "Formatter output only, made by script.\n\n{}\n",
             closing_line(&issue)
         );
-        forge
+        let change = forge
             .create_change(&project, &branch, &title, &body, true, &item.labels)
             .await
-            .map_err(|error| error.to_string())?
+            .map_err(|error| error.to_string())?;
+        shown_at(forge, pace, change, &formatted.head).await?
     };
     lines.insert(
         0,
@@ -910,8 +967,9 @@ pub async fn reformat_make(
     Ok(lines)
 }
 
-/// Check a reformat PR (section 3, Reformat steps, `check`): re-run the formatters on the
-/// merge base and compare the result with the head's tree. Other paths changed
+/// Check a reformat step's PR, read once as `change` (section 3, Reformat steps, `check`):
+/// re-run the formatters on that read's merge base and compare the result
+/// with its head's tree. Other paths changed
 /// go into the step's [`RECHECK_FILE`], which nothing else writes.
 ///
 /// # Errors
@@ -922,7 +980,11 @@ pub async fn reformat_recheck(
     run: &Run,
     workspace: &dyn Workspace,
     name: &str,
+    change: ChangeRequest,
 ) -> Result<Vec<String>, String> {
+    let merge_base = merge_base(&change)
+        .ok_or("the forge reports no merge base for the PR's head")?
+        .to_owned();
     let Some(_claim) = claim_script(run, name)? else {
         return Ok(vec!["held running".to_owned()]);
     };
@@ -930,9 +992,7 @@ pub async fn reformat_recheck(
         Ok(found) => found,
         Err(held) => return Ok(vec![held]),
     };
-    let table = run.table()?;
-    let step = table.get(name).ok_or_else(|| format!("no step `{name}`"))?;
-    let pr = step.mr.first().cloned().ok_or("the step has no PR")?;
+    let pr = change.reference.clone();
     let project = project_of(&pr).ok_or("the PR has no project")?.to_owned();
     // The formatters run in the PR's project.
     let mut projects = vec![source];
@@ -949,18 +1009,10 @@ pub async fn reformat_recheck(
         Ok(commands) => commands,
         Err(why) => return Ok(vec![Verdict::Full(why).line()]),
     };
-    let change = forge
-        .read_change(&pr)
-        .await
-        .map_err(|error| error.to_string())?;
     let settings = forge
         .settings(&project)
         .await
         .map_err(|error| error.to_string())?;
-    let merge_base = change
-        .merge_base
-        .clone()
-        .ok_or("the forge reports no merge base")?;
     let diff = forge
         .diff(&project, &change.base, &change.head)
         .await
@@ -1027,17 +1079,19 @@ fn keep_recheck(run: &Run, name: &str, line: &str) -> Result<(), String> {
 }
 
 /// Record a reformat verdict (section 3, Reformat steps): a match with green CI is agreed
-/// with zero rounds and findings; anything else falls back to the full path.
+/// with zero rounds and findings; anything else falls back to the full path. The step changes
+/// under one hold of the run's state lock, once it is still as checked and `accept` kept that the
+/// result was taken.
 ///
 /// # Errors
-/// Refuses output with no verdict line.
-pub async fn reformat_settle(
+/// Refuses output with no verdict line, and a step that changed since it was checked.
+pub async fn reformat_settle_checked(
     forge: &dyn RunForge,
     run: &Run,
-    name: &str,
-    output: &str,
+    checked: CheckedResult<'_>,
 ) -> Result<Vec<String>, String> {
-    let last = super::landing::last_line(output);
+    let CheckedResult { step, output, .. } = checked;
+    let (last, name) = (last_line(output), step.name.as_str());
     if last.starts_with("held ") {
         // A held job recorded nothing: a question or a running job holds it.
         return Ok(vec![format!("held {name}")]);
@@ -1050,8 +1104,7 @@ pub async fn reformat_settle(
         .lines()
         .find_map(|line| line.strip_prefix("mr "))
         .map(|rest| rest.split(' ').collect::<Vec<_>>());
-    let lock = StateLock::take(run, name)?;
-    let mut table = run.table()?;
+    let (lock, mut table) = checked.take(run)?;
     let step = table.get_mut(name)?;
     if let Some([pr, _, head]) = mr.as_deref() {
         step.mr = vec![(*pr).to_owned()];
@@ -1060,17 +1113,19 @@ pub async fn reformat_settle(
     match verdict {
         Verdict::Match { .. } if green => {
             run.save_table(&table)?;
+            let (_, started) = step_local(run, &lock, name, &Op::Start)?;
+            step_local(run, &lock, name, &Op::Review)?;
+            let (line, effect) = step_local(run, &lock, name, &Op::Agreed)?;
             drop(lock);
-            let mut lines = Vec::new();
-            for op in [Op::Start, Op::Review, Op::Agreed] {
-                lines = step_op(forge, run, name, &op).await?.lines;
-            }
+            // The child's status is written; only the last move is printed.
+            step_status(forge, started).await;
+            let mut lines = vec![line];
+            lines.extend(step_status(forge, effect).await);
             lines.push(format!("next land {name}"));
             Ok(lines)
         }
         Verdict::Agreed { .. } => {
             run.save_table(&table)?;
-            drop(lock);
             Ok(vec![format!("next check {name}")])
         }
         other => {
@@ -1083,11 +1138,17 @@ pub async fn reformat_settle(
             step.note = reformat::fallback_note(&why);
             let has_pr = !step.mr.is_empty();
             run.save_table(&table)?;
-            drop(lock);
             let mut lines = Vec::new();
+            let mut effects = Vec::new();
             if has_pr {
-                lines.extend(step_op(forge, run, name, &Op::Start).await?.lines);
-                lines.extend(step_op(forge, run, name, &Op::Review).await?.lines);
+                for op in [Op::Start, Op::Review] {
+                    effects.push(step_local(run, &lock, name, &op)?);
+                }
+            }
+            drop(lock);
+            for (line, effect) in effects {
+                lines.push(line);
+                lines.extend(step_status(forge, effect).await);
             }
             lines.push(format!("fallback {name} {why}"));
             Ok(lines)
@@ -1095,31 +1156,50 @@ pub async fn reformat_settle(
     }
 }
 
+/// [`reformat_settle_checked`] on the step as it is.
+#[cfg(test)]
+pub async fn reformat_settle(
+    forge: &dyn RunForge,
+    run: &Run,
+    name: &str,
+    output: &str,
+) -> Result<Vec<String>, String> {
+    let table = run.table()?;
+    let step = table.get(name).ok_or("no such step")?;
+    let checked = CheckedResult {
+        step,
+        output,
+        accept: &|| Ok(()),
+    };
+    reformat_settle_checked(forge, run, checked).await
+}
+
 pub fn reformat_do(args: &StepOnlyArgs) -> Verb {
     let run = Run::open(&args.run)?;
     with_forge(&run.epic(), async |forge, pace| {
-        Ok(Outcome::ok(
-            reformat_make(forge, pace, &run, &GitWorkspace, &args.step).await?,
-        ))
+        super::attempts::reformat_do(forge, pace, &run, &GitWorkspace, &args.step)
+            .await
+            .map(Outcome::ok)
     })
 }
 
 pub fn reformat_check(args: &StepOnlyArgs) -> Verb {
     let run = Run::open(&args.run)?;
     with_forge(&run.epic(), async |forge, pace| {
-        Ok(Outcome::ok(
-            reformat_recheck(forge, pace, &run, &GitWorkspace, &args.step).await?,
-        ))
+        super::attempts::reformat_check(forge, pace, &run, &GitWorkspace, &args.step)
+            .await
+            .map(Outcome::ok)
     })
 }
 
 pub fn reformat_record(args: &ReformatRecordArgs) -> Verb {
-    super::landing::record_file(
-        &args.run,
-        &args.step,
-        &args.file,
-        super::landing::Recorded::Reformat,
-    )
+    let run = Run::open(&args.run)?;
+    let output = super::read_file(&args.file)?;
+    with_forge(&run.epic(), async |forge, pace| {
+        super::attempts::record_reformat(forge, pace, &run, &args.step, &output)
+            .await
+            .map(Outcome::ok)
+    })
 }
 
 async fn fact(forge: &dyn RunForge, action: &Action) -> Result<Fact, String> {

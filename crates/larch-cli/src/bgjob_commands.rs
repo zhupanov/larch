@@ -70,6 +70,8 @@ const ENV_WORKER_ROLE: &str = "LARCH_BGJOB_WORKER_ROLE";
 const ENV_WORKER_TMPDIR: &str = "LARCH_BGJOB_WORKER_TMPDIR";
 /// Stable workflow step passed only to the internal worker.
 const ENV_WORKER_STEP: &str = "LARCH_BGJOB_WORKER_STEP";
+/// Names the job to the command it runs, as `<tmpdir>/<step>` (#9780).
+pub const ENV_JOB: &str = "LARCH_BGJOB_JOB";
 /// Session temporary directory consulted when `--tmpdir` is omitted.
 const ENV_IMPLEMENT_TMPDIR: &str = "IMPLEMENT_TMPDIR";
 const CAFFEINATE_PATH: &str = "/usr/bin/caffeinate";
@@ -1460,6 +1462,7 @@ fn worker_body(arguments: &[OsString]) -> Result<String, String> {
         .stdin(Stdio::null())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit())
+        .env(ENV_JOB, tmpdir.join(&step))
         .env_remove(ENV_DAEMON_ROLE)
         .env_remove(ENV_DAEMON_MONITOR_ROLE)
         .env_remove(ENV_DAEMON_OWNER)

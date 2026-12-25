@@ -28,15 +28,13 @@ use larch_core::implement_epic::{
         Answered, Bound, Carry, Lift, RUN_BOUND, lift_suffix, not_carried_suffix, run_binds,
         run_bound_line, says_not_carried,
     },
+    read_dir_optional,
     table::{StateTable, StepState, WaitingKind, WaitingRow, list, one_line, project_of},
     timeline::{Answer, Form, is_full_sha},
     utc_now,
     waiting::{self, Change},
 };
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 /// A step's (or the run's) timeline file.
 const TIMELINE_FILE: &str = "log.md";
@@ -89,10 +87,8 @@ pub(super) fn newest_carry(
     pr: &str,
 ) -> Result<Option<(Carry, PathBuf)>, String> {
     let dir = run.dir.join("steps").join(step);
-    let entries = match fs::read_dir(&dir) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(format!("{}: {error}", dir.display())),
+    let Some(entries) = read_dir_optional(&dir)? else {
+        return Ok(None);
     };
     let mut records: Vec<(u32, PathBuf)> = entries
         .flatten()
