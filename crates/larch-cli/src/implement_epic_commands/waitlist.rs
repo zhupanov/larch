@@ -5,7 +5,7 @@
 use super::{
     Outcome, Run, RunArgs, Verb, WaitingAddArgs,
     binding::Pace,
-    issuing::Numbering,
+    issuing::{Numbering, occurrence},
     lifting::loop_dir,
     operator_answers::{consume, drop_marks, hold_run_ledger, settling},
     recording::StateLock,
@@ -14,7 +14,7 @@ use super::{
 use larch_core::implement_epic::{
     evidence::Evidence,
     forge::{ChangeState, Mergeability, RunForge},
-    operator_answers::Answered,
+    operator_answers::{Answered, shown_as},
     ops::Op,
     scheduler::waiting_line,
     table::{
@@ -119,10 +119,22 @@ pub fn add_row(
 pub fn ask_once(run: &Run, holds: &[String], why: &str) -> Result<String, String> {
     let lock = StateLock::take(run, "waiting-add")?;
     let asked = one_line(why);
-    let listed = run
-        .waiting()?
-        .into_iter()
-        .find(|row| row.kind == WaitingKind::Question && row.why == asked);
+    let dir = loop_dir(run);
+    let mut listed = None;
+    for row in run.waiting()? {
+        if row.kind != WaitingKind::Question || !shown_as(&asked, &row.why) {
+            continue;
+        }
+        // The epic may show another question in these words, redacted.
+        let same = match &dir {
+            Some(dir) => occurrence(dir, Some(&run.dir), &row)?.worded(&asked),
+            None => row.why == asked,
+        };
+        if same {
+            listed = Some(row);
+            break;
+        }
+    }
     let (reference, holds) = listed.as_ref().map_or(("", holds), |row| {
         (row.reference.as_str(), row.holds.as_slice())
     });

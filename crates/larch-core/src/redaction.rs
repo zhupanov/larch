@@ -1,7 +1,7 @@
 //! Deterministic redaction for text crossing an observability or error boundary.
 
 use crate::review::{BoundaryMode, ItemKind, parse_blocks};
-use regex::Regex;
+use regex::{Captures, Regex};
 use std::{collections::BTreeMap, fmt, sync::LazyLock};
 
 pub const REDACTED_TOKEN: &str = "<REDACTED-TOKEN>";
@@ -152,6 +152,27 @@ static OPERATOR_PATH_PATTERNS: LazyLock<Vec<PathPattern>> = LazyLock::new(|| {
     }
     patterns
 });
+
+/// A path one level under a home directory, whatever ends it, for what
+/// [`OPERATOR_PATH_PATTERNS`] leave.
+///
+/// The name stops before the first character that can close, quote or separate
+/// a path in prose, and before a sentence's last `.`, `!` or `?`. Such
+/// characters at the name's start belong to it. The match takes no character
+/// past the name, so the next path keeps its boundary, and it takes paths that
+/// follow each other directly as a run.
+static OPERATOR_PATH_REST: LazyLock<Regex> = LazyLock::new(|| {
+    let ends = r"\p{Pe}\p{Pf}>'`<|*,;:、。，；：！？";
+    Regex::new(&format!(
+        r#"(?m)(^|[^A-Za-z0-9_./-]|\\n)(?:(?:/Users|/home)/[^/\s"\\]+/[{ends}.!?]*[^/\s"\\{ends}]*[^/\s"\\{ends}.!?])+"#
+    ))
+    .expect("static path regex must compile")
+});
+
+/// What follows the name in a JSON string that is one path with a `}` inside
+/// its last name, a form kept as it is: `"/home/<user>/my}repo"}`.
+static JSON_BRACE_NAME_REST: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"^\}[^/\s"\\}]+"\}"#).expect("static path regex must compile"));
 
 /// Redacted text plus deterministic occurrence counts from the original input.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -436,8 +457,23 @@ pub fn scrub_submodule_findings(text: &str, submodules: &[String]) -> SubmoduleS
 }
 
 /// Redact session temporary directories and operator repository roots.
+///
+/// A marker can put a boundary before a path that had none, so the patterns
+/// run until they change nothing. Each pass that changes the text takes a path
+/// out of it, so this ends.
 #[must_use]
 pub fn redact_sensitive_paths(text: &str) -> String {
+    let mut scrubbed = String::from(text);
+    loop {
+        let next = redact_sensitive_paths_once(&scrubbed);
+        if next == scrubbed {
+            return scrubbed;
+        }
+        scrubbed = next;
+    }
+}
+
+fn redact_sensitive_paths_once(text: &str) -> String {
     let mut scrubbed = String::from(text);
     for pattern in SESSION_TMPDIR_PATTERNS
         .iter()
@@ -448,7 +484,18 @@ pub fn redact_sensitive_paths(text: &str) -> String {
             .replace_all(&scrubbed, pattern.replacement)
             .into_owned();
     }
-    scrubbed
+    OPERATOR_PATH_REST
+        .replace_all(&scrubbed, |captures: &Captures<'_>| {
+            let path = captures.get_match();
+            // A quote after a backslash belongs to the string and opens none.
+            let opens_string = &captures[1] == "\"" && !scrubbed[..path.start()].ends_with('\\');
+            if opens_string && JSON_BRACE_NAME_REST.is_match(&scrubbed[path.end()..]) {
+                String::from(path.as_str())
+            } else {
+                format!("{}<OPERATOR_REPO_PATH>", &captures[1])
+            }
+        })
+        .into_owned()
 }
 
 /// True when `text` carries a recognized session-tmpdir pointer.
@@ -599,6 +646,167 @@ mod tests {
 
             assert_eq!(redact_sensitive_paths(&input), expected, "input {raw}");
         }
+    }
+
+    /// The path in `text` is redacted, a second pass changes nothing, and
+    /// everything around it stays.
+    fn redacts_to(text: &str, expected: &str) {
+        let once = redact_sensitive_paths(text);
+        assert_eq!(once, expected, "input {text:?}");
+        assert_eq!(redact_sensitive_paths(&once), once, "second pass {text:?}");
+    }
+
+    #[test]
+    fn a_path_one_level_under_a_home_directory_is_redacted_whatever_ends_it() {
+        for root in ["/Users", "/home"] {
+            let path = format!("{root}/example/x.sh");
+            for before in [
+                "",
+                "run ",
+                "`",
+                "(",
+                "'",
+                "<",
+                "\n",
+                "a line\n",
+                r"a line\n",
+                "（",
+                r"（\n",
+            ] {
+                for after in [
+                    " now",
+                    "\tnow",
+                    "\r\nnow",
+                    "\u{a0}now",
+                    ") now",
+                    "] now",
+                    "} now",
+                    "> now",
+                    "` now",
+                    "' now",
+                    "\" now",
+                    "’ now",
+                    "” now",
+                    "» now",
+                    "） now",
+                    "」 now",
+                    "。now too",
+                    ")now too",
+                    "`now too",
+                    "'>now too",
+                    "<br>now too",
+                    "|now | too|",
+                    "** now",
+                    ". Then",
+                    "! Then",
+                    "? Then",
+                    "...) now",
+                    ".) now",
+                    r"\nnow",
+                    r#"\" now"#,
+                    ", now",
+                    "; now",
+                    ": now",
+                    "/ now",
+                    "/y now",
+                    "",
+                    "\nnow",
+                ] {
+                    redacts_to(
+                        &format!("{before}{path}{after}"),
+                        &format!("{before}<OPERATOR_REPO_PATH>{after}"),
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_name_that_starts_with_closing_punctuation_is_redacted() {
+        for root in ["/Users", "/home"] {
+            for name in [
+                "]draft.sh",
+                ")draft.sh",
+                "'draft.sh",
+                "..}draft.sh",
+                "）draft.sh",
+            ] {
+                redacts_to(
+                    &format!("run \"{root}/u/{name}\" now"),
+                    "run \"<OPERATOR_REPO_PATH>\" now",
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_session_pointer_after_an_operator_path_goes_in_the_same_call() {
+        redacts_to(
+            "/home/u/a:/home/u/b/tmp/larch-review-123",
+            "<OPERATOR_REPO_PATH><OPERATOR_REPO_PATH><TMPDIR>",
+        );
+    }
+
+    /// Redacted before #9865 too, and the same way: the line's last token goes
+    /// whole, and so does the token before a `,`.
+    #[test]
+    fn a_token_redacted_whole_stays_so() {
+        for (text, expected) in [
+            ("run (/home/u/x.sh)", "run (<OPERATOR_REPO_PATH>"),
+            ("run `/home/u/x.sh`.", "run `<OPERATOR_REPO_PATH>"),
+            ("(/home/u/x.sh), now", "(<OPERATOR_REPO_PATH>, now"),
+        ] {
+            redacts_to(text, expected);
+        }
+    }
+
+    #[test]
+    fn neighbouring_paths_are_each_redacted_in_one_pass() {
+        for (text, expected) in [
+            (
+                "/home/u/a /Users/u/b /home/u/c now",
+                "<OPERATOR_REPO_PATH> <OPERATOR_REPO_PATH> <OPERATOR_REPO_PATH> now",
+            ),
+            (
+                "=/home/u/a,/home/u/b, now",
+                "=<OPERATOR_REPO_PATH><OPERATOR_REPO_PATH>, now",
+            ),
+            (
+                "/home/u/a:/home/u/b/home/u/c/d now",
+                "<OPERATOR_REPO_PATH><OPERATOR_REPO_PATH>/d now",
+            ),
+        ] {
+            redacts_to(text, expected);
+        }
+    }
+
+    #[test]
+    fn text_that_names_no_path_under_a_home_directory_stays() {
+        for text in [
+            "see /home/u now",
+            "see (/home/u/) now",
+            "see /home/u/. Then",
+            "see https://example.com/home/u/x now",
+            "see ./home/u/x now",
+            "see /homes/u/x now",
+            r#"{"cwd":"/home/u/my}repo"}"#,
+        ] {
+            redacts_to(text, text);
+        }
+        // Not that form: the brace closes the path.
+        redacts_to(
+            r#"{"a":"{/home/u/repo}"}"#,
+            r#"{"a":"{<OPERATOR_REPO_PATH>}"}"#,
+        );
+        redacts_to(
+            r#"{"msg":"run {/home/u/x.sh}."}"#,
+            r#"{"msg":"run {<OPERATOR_REPO_PATH>}."}"#,
+        );
+        // Nor this one: the escaped quote is part of a longer string.
+        redacts_to(
+            r#"{"msg":"run \"/home/u/x.sh}."}"#,
+            r#"{"msg":"run \"<OPERATOR_REPO_PATH>}."}"#,
+        );
     }
 
     #[test]
