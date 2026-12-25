@@ -8,6 +8,7 @@
 //! records for the step's log.
 
 use crate::implement_epic::{
+    rounds::finding_heading,
     settle::{ItemOutcome, Round, Section, Tallied, sections, tally},
     timeline::{Disposition, FindingsItem, FindingsNote, PanelNote},
 };
@@ -64,18 +65,11 @@ fn settled_text(how: &str) -> String {
 }
 
 /// `## <m>. <blocking | not blocking>: <one line>`: its number, and its
-/// severity when it is one of the two.
+/// severity when it is one of the two as every reader of the list takes it.
 fn heading(line: &str) -> Option<(u32, Option<bool>)> {
-    let (m, rest) = line.strip_prefix("## ")?.split_once(". ")?;
+    let (m, _) = line.strip_prefix("## ")?.split_once(". ")?;
     let m = crate::fluff_analysis::parse_ascii_digits(m)?;
-    let blocking = if rest.starts_with("blocking:") {
-        Some(true)
-    } else if rest.starts_with("not blocking:") {
-        Some(false)
-    } else {
-        None
-    };
-    Some((m, blocking))
+    Some((m, finding_heading(line).map(|(_, blocking)| blocking)))
 }
 
 /// The settled fix of an item settled `fix`.
@@ -196,7 +190,7 @@ fn check_heading(
     };
     match blocking {
         None => faults.push(format!(
-            "finding {m}'s heading is neither `blocking:` nor `not blocking:`"
+            "finding {m}'s heading is neither `blocking: ` nor `not blocking: `"
         )),
         Some(blocking) if blocking != fix.blocking => faults.push(format!(
             "finding {m}'s heading is {}, but it settled {}",

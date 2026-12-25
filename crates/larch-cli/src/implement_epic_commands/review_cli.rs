@@ -30,7 +30,9 @@ use super::{
         self, RoundLock, adopt_text, counting, post_and_adopt, post_once, post_text,
         post_text_and_adopt,
     },
-    round_inputs, write_atomic,
+    round_inputs,
+    work::usage_rows,
+    write_atomic,
 };
 use crate::git_command_runtime::exact_name_only_request;
 use larch_adapters::{
@@ -43,6 +45,8 @@ use larch_core::{
     ChildEnvironment, CodexEnvAuth, RepositoryRead as _, Revision, StatusOptions,
     VendorSessionHandle, codex_env_auth_from_key,
     implement_epic::{
+        calls::Calls,
+        checks::checked_by,
         clone::parse_prs,
         cost::cli::{USAGE_FILE, USAGE_HEADER, baseline, input_cell, total_file_name, total_line},
         forge::{ChangeRequest, ChangeState, Comment, Issue, RunForge},
@@ -438,7 +442,9 @@ pub async fn review_cli(
         Ok(meta) if meta.file_type().is_file() => {
             match target.post(forge, &request, &session, &mut lines).await {
                 Posted::Done => {
-                    // What an earlier call could not post of the round.
+                    lines.extend(record_kept(&target, &request));
+                    // That, and what an earlier call could not post of the
+                    // round.
                     let at = (request.step.as_str(), target.dir.as_path());
                     lines.extend(round_inputs::post_missing(forge, at, request.round).await);
                     lines.push(format!("kept {}", target.file));
@@ -1287,7 +1293,7 @@ async fn answer<F: Future<Output = ()>>(
             inputs,
             (request.round, request.reviewer().as_str()),
             (request.cli.as_str(), request.attempt),
-            &called.start,
+            (&called.start, &called.end),
             status,
         );
         if let Err(why) = round_files::write_durable(&target.dir, &file, text.as_bytes(), None) {
@@ -1521,6 +1527,50 @@ fn unrecorded(dir: &Path, request: &Request, ended: &Ended<'_>, status: &str) ->
     record_usage(dir, request, ended, status)
         .err()
         .map(|error| format!("unrecorded {USAGE_FILE} {error}"))
+}
+
+/// Record a call that found its answer in place and ran no CLI as an ended
+/// call, when a newer one that failed or stopped had dropped that answer
+/// (#9840): nothing else in the round says it stands. Only an answer that a
+/// recorded call of the same reviewer gave counts, so a file alone clears
+/// nothing. `unrecorded …` when it could not be written.
+fn record_kept(target: &Target, request: &Request) -> Option<String> {
+    if request.role == Role::Discuss {
+        return None;
+    }
+    let (round, reviewer, by) = (
+        request.round,
+        request.reviewer().as_str(),
+        request.cli.as_str(),
+    );
+    let record = || {
+        let mut files = round_inputs::trusted(&target.dir)?;
+        inputs::drop_strays(&request.step, &mut files);
+        let rows = usage_rows(&target.dir)?;
+        let calls = Calls::ended(&files, round);
+        // The table names no reviewer a check's substitute stood in for.
+        let calls = if request.role == Role::Review {
+            calls.with_reviews(&rows, round)
+        } else {
+            calls
+        };
+        let by_caller = files
+            .get(&target.file)
+            .is_some_and(|text| checked_by(text).unwrap_or(reviewer) == by);
+        let Some(inputs) = files.get(&inputs::Inputs::file(round)) else {
+            return Ok(());
+        };
+        if !by_caller || !calls.dropped(reviewer, by) {
+            return Ok(());
+        }
+        let (file, text) =
+            inputs::kept_call(inputs, (round, reviewer), (by, request.attempt), &utc_now());
+        round_files::write_durable(&target.dir, &file, text.as_bytes(), None)
+            .map_err(|why| format!("{file} {why}"))
+    };
+    record()
+        .err()
+        .map(|why: String| format!("unrecorded kept call: {why}"))
 }
 
 /// Count the call's tokens and append its usage row to the step's

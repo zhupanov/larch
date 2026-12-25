@@ -557,10 +557,13 @@ mod whole_audit {
         }
 
         /// One call of a reviewer, which must run in its clone at the
-        /// snapshot with read-only tools.
+        /// snapshot with read-only tools. A call that times out is killed at
+        /// its limit, on a loaded machine before the fake has recorded all of
+        /// it (#9823), so its record is not read.
         fn call(&mut self, reviewer: &str, role: &str, round: usize) -> (String, u8) {
             // Fable's review alone is meant to time out.
-            let seconds = if reviewer == "fable" { "2" } else { "" };
+            let times_out = (reviewer, role) == ("fable", "review");
+            let seconds = if times_out { "2" } else { "" };
             set_test_var("LARCH_AUDIT_EPIC_RUN_REVIEW_SECONDS", seconds);
             let before = self.logged();
             let verb = panel(&PanelArgs {
@@ -571,11 +574,14 @@ mod whole_audit {
             });
             let (mut lines, code) = self.quiet(&format!("panel {reviewer} {role} {round}"), verb);
             lines.pop();
-            let after = self.logged();
-            let new: Vec<&String> = after.iter().filter(|call| !before.contains(call)).collect();
-            assert_eq!(new.len(), 1, "calls of {reviewer}: {new:?}, {lines:?}");
-            assert!(new[0].starts_with(&format!("{reviewer}-{role}-{round}-")));
-            self.read_only(reviewer, new[0]);
+            if !times_out {
+                let after = self.logged();
+                let new: Vec<&String> =
+                    after.iter().filter(|call| !before.contains(call)).collect();
+                assert_eq!(new.len(), 1, "calls of {reviewer}: {new:?}, {lines:?}");
+                assert!(new[0].starts_with(&format!("{reviewer}-{role}-{round}-")));
+                self.read_only(reviewer, new[0]);
+            }
             (lines.pop().expect("a last line"), code)
         }
 

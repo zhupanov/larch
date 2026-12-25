@@ -17,7 +17,7 @@ use larch_core::implement_epic::{
     caps::REVIEW_CAP,
     checks::Files,
     forge::{ForgeKind, RunForge},
-    inputs, reviewed, rounds,
+    inputs, read_evidence, read_optional, reviewed, rounds,
     settings::round_lock_seconds_setting,
     table::reference_parts,
     utc_now,
@@ -254,21 +254,44 @@ pub(super) fn write_verified(dir: &Path, file: &str, text: &str) -> Result<(), S
 /// is unlisted.
 ///
 /// # Errors
-/// Names a list that can't be read: any file may then be a copy.
+/// Names a list that can't be read: any file may then be a copy. Names a
+/// directory or a counted file that is there and can't be read.
 pub(super) fn trusted_files(
     dir: &Path,
+    list: impl FnMut() -> Result<Carried, String>,
+) -> Result<Files, String> {
+    trusted_by(dir, list, read_optional)
+}
+
+/// [`trusted_files`] for the gate, which takes no counted entry for absent.
+///
+/// # Errors
+/// As [`trusted_files`], a counted link or other entry that is no regular file
+/// named too.
+pub(super) fn evidence_files(dir: &Path) -> Result<Files, String> {
+    trusted_by(dir, || read_carried(dir), read_evidence)
+}
+
+fn trusted_by(
+    dir: &Path,
     mut list: impl FnMut() -> Result<Carried, String>,
+    read: fn(&Path) -> Result<Option<String>, String>,
 ) -> Result<Files, String> {
     let mut carried = list()?;
     loop {
-        let files = file_names(dir)
-            .into_iter()
-            .filter(|name| is_counted(name) && !carried.names.contains(name))
-            .filter_map(|name| {
-                let text = fs::read_to_string(dir.join(&name)).ok()?;
-                Some((name, text))
-            })
-            .collect();
+        let names = match all_file_names(dir) {
+            Err(error) if error.kind() == ErrorKind::NotFound => Vec::new(),
+            names => names.map_err(|error| format!("{}: {error}", dir.display()))?,
+        };
+        let mut files = Files::new();
+        for name in names {
+            if is_counted(&name)
+                && !carried.names.contains(&name)
+                && let Some(text) = read(&dir.join(&name))?
+            {
+                files.insert(name, text);
+            }
+        }
         let now = list()?;
         if now == carried {
             return Ok(files);

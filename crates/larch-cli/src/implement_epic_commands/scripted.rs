@@ -5,6 +5,7 @@ use super::{
     Outcome, ReformatRecordArgs, Run, StepOnlyArgs, Verb,
     binding::{Pace, with_forge},
     landing::ci_wait_for,
+    round_files::write_durable,
     steps::{add_question, step_op},
 };
 use crate::child_process::bounded_request_in;
@@ -18,11 +19,13 @@ use larch_adapters::{
 use larch_core::{
     ExternalProcessRunner as _, ExternalProgram, FormatterProgram, RepositoryRead as _, Revision,
     implement_epic::{
+        agreement::RECHECK_FILE,
         authority,
         chore::{self, Action, Fact},
         ci::CiVerdict,
         forge::{AccessTier, Account, ChangeState, Comment, Failure, IssueText, RunForge},
         ops::{ChildStatus, Op},
+        read_optional,
         reformat::{self, Command, Verdict},
         table::{StepKind, StepState, project_of, reference_parts},
     },
@@ -906,7 +909,8 @@ pub async fn reformat_make(
 }
 
 /// Check a reformat PR (section 3, Reformat steps, `check`): re-run the formatters on the
-/// merge base and compare the result with the head's tree.
+/// merge base and compare the result with the head's tree. Other paths changed
+/// go into the step's [`RECHECK_FILE`], which nothing else writes.
 ///
 /// # Errors
 /// Fails on a forge or file error.
@@ -997,8 +1001,27 @@ pub async fn reformat_recheck(
             head: change.head,
         }
     };
+    if matches!(verdict, Verdict::Differs { .. }) {
+        keep_recheck(run, name, &verdict.line())?;
+    }
     lines.push(verdict.line());
     Ok(lines)
+}
+
+/// Add a recheck's `differs` line to the step's [`RECHECK_FILE`], once: what
+/// shows, at the `reviewed` gate, which paths a review at that head owes.
+fn keep_recheck(run: &Run, name: &str, line: &str) -> Result<(), String> {
+    let dir = run.step_dir(name)?;
+    let had = read_optional(&dir.join(RECHECK_FILE))?.unwrap_or_default();
+    if had.lines().any(|kept| kept == line) {
+        return Ok(());
+    }
+    write_durable(
+        &dir,
+        RECHECK_FILE,
+        format!("{had}{line}\n").as_bytes(),
+        None,
+    )
 }
 
 /// Record a reformat verdict (section 3, Reformat steps): a match with green CI is agreed

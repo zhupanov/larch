@@ -1,7 +1,7 @@
 #[cfg(test)]
 mod driver_tests {
     use super::super::*;
-    use crate::implement_epic::cost::prices::PriceTable;
+    use crate::implement_epic::cost::{Amount, prices::PriceTable};
     use serde_json::json;
 
     const HAIKU: &str = "claude-haiku-5-5";
@@ -142,7 +142,7 @@ mod driver_tests {
         assert_eq!(ids(&rows["S1"]), (2, "d0".to_owned(), "d1".to_owned()));
         assert_eq!(ids(&rows["S2"]), (3, "d2".to_owned(), "d4".to_owned()));
         assert_eq!(ids(&rows["S3"]), (2, "d5".to_owned(), "d6".to_owned()));
-        let total: u128 = rows.values().map(|read| read.row.cost).sum();
+        let total: Amount = rows.values().map(|read| read.row.cost).sum();
         let whole = interval(
             &text,
             launched,
@@ -354,12 +354,14 @@ mod driver_tests {
                     call,
                 ]
                 .join("\n"),
+                ..AgentFile::default()
             },
             AgentFile {
                 id: "agent-s1".to_owned(),
                 description: "session 1".to_owned(),
                 tool_use: Some("t1".to_owned()),
                 transcript: request("m1", HAIKU, Some("2026-01-01T00:01:00Z")),
+                ..AgentFile::default()
             },
         ];
         let rows = super::super::super::price_agents(&files, &table()).expect("priced");
@@ -427,5 +429,41 @@ mod driver_tests {
             Some(None)
         );
         assert_eq!(parse_interval_line("driver-interval L1 - x"), None);
+    }
+
+    /// #9526: a gap is the interval's when its time, or the times around it,
+    /// may fall inside.
+    #[test]
+    fn a_gap_is_named_by_the_intervals_it_may_fall_in() {
+        let text = [
+            request("d1", HAIKU, Some("2026-01-01T00:01:00Z"))
+                .replace("\"output_tokens\":1000", "\"output_tokens\":\"x\""),
+            request("d2", HAIKU, Some("2026-01-01T00:02:00Z")),
+            "{\"type\":".to_owned(),
+            request("d3", HAIKU, Some("2026-01-01T00:04:00Z")),
+            request("d4", HAIKU, Some("2026-01-01T00:06:00Z")),
+        ]
+        .join("\n");
+        let gaps = |after: Option<&str>, to: &str| {
+            let span = Span {
+                after: after.map(at),
+                to: at(to),
+                ..Span::default()
+            };
+            let row = interval(&text, None, &span, &table()).expect("priced").row;
+            assert_eq!(row.cost.is_known(), row.gaps.is_empty());
+            row.gaps
+        };
+        let count = "request d1's `output_tokens` is unread";
+        let line = "1 lines of its transcript are malformed";
+        assert_eq!(gaps(None, "2026-01-01T00:01:30Z"), [count]);
+        let one = Some("2026-01-01T00:01:30Z");
+        assert_eq!(gaps(one, "2026-01-01T00:05:00Z"), [line]);
+        // The line lies between 00:02 and 00:04: either side may hold it.
+        assert_eq!(gaps(one, "2026-01-01T00:03:00Z"), [line]);
+        let three = Some("2026-01-01T00:03:00Z");
+        assert_eq!(gaps(three, "2026-01-01T00:05:00Z"), [line]);
+        let five = Some("2026-01-01T00:05:00Z");
+        assert_eq!(gaps(five, "2026-01-01T00:07:00Z"), Vec::<String>::new());
     }
 }

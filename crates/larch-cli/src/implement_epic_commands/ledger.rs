@@ -20,7 +20,7 @@ use larch_core::implement_epic::{
     bindings::{Binding, next_session, transcript_id},
     blocks, continuation,
     cost::{
-        parse_dollars4,
+        Amount, parse_dollars4,
         prices::{PriceTable, row_model},
     },
     evidence::Evidence,
@@ -284,33 +284,30 @@ pub fn now_millis() -> String {
 #[must_use]
 pub fn spend_line(comments: &[Comment]) -> String {
     let gathered = gather(comments);
-    let mut total: u64 = 0;
+    // A session whose total can't be read leaves the sum at least the rest.
+    let mut total = Amount::ZERO;
+    if gathered.faults.iter().any(|fault| fault.unreadable) {
+        total = total.lacking();
+    }
     let mut newest = None;
     for (key, named) in &gathered.sessions {
-        let Some(joined) = named.get("costs") else {
-            continue;
-        };
-        let Ok((costs, _)) = parse_costs(&joined.text) else {
-            continue;
-        };
-        let Some(row) = costs.session_row(key) else {
-            continue;
-        };
-        let Some(cost) = row.get("total").and_then(|cell| parse_dollars4(cell)) else {
-            continue;
-        };
-        total = total.saturating_add(cost);
-        newest = Some(row.clone());
+        let costs = named
+            .get("costs")
+            .and_then(|joined| parse_costs(&joined.text).ok());
+        let row = costs.as_ref().and_then(|(costs, _)| costs.session_row(key));
+        let cost = row
+            .and_then(|row| Amount::parse(row.get("total")?, parse_dollars4))
+            .unwrap_or(Amount::Unknown);
+        total = total.plus(cost);
+        newest = row.cloned().or(newest);
     }
     let Some(row) = newest else {
         return "spend\tnone".to_owned();
     };
     let cell = |name: &str| row.get(name).cloned().unwrap_or_else(|| "-".to_owned());
-    let cents = to_cents(total);
     format!(
-        "spend\t{}.{:02}\t{}\t{}",
-        cents / 100,
-        cents % 100,
+        "spend\t{}\t{}\t{}",
+        total.show(|cost| dollars(to_cents(u64::try_from(cost).unwrap_or(u64::MAX)))),
         cell("average_finished"),
         cell("average_started")
     )

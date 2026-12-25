@@ -74,10 +74,13 @@ enum Scope {
     Since { first: String, counted: Vec<String> },
 }
 
+/// What [`priced_now`] gives.
+type PricedNow = (Vec<CostRow>, Option<String>, bool, Vec<String>);
+
 /// The run's own session priced now from its transcripts, as a checkpoint
-/// prices it: its rows, the prices' date, and whether its loop row prices
-/// the whole transcript (protocol 1). `None` when it can't be.
-fn priced_now(run: &Run) -> Option<(Vec<CostRow>, Option<String>, bool)> {
+/// prices it: its rows, the prices' date, whether its loop row prices
+/// the whole transcript (protocol 1), and what may be missing. `None` when it can't be.
+fn priced_now(run: &Run) -> Option<PricedNow> {
     let settings = Run::settings().ok()?;
     let pricing = pricing(run, &settings).ok()?;
     let found = session_costs(run, None, &pricing).ok()?;
@@ -95,7 +98,7 @@ fn priced_now(run: &Run) -> Option<(Vec<CostRow>, Option<String>, bool)> {
         Pricing::Table(table) => Some(table.read_date().to_owned()),
         Pricing::Compiled => None,
     };
-    Some((costs.rows, date, !two))
+    Some((costs.rows, date, !two, found.gaps))
 }
 
 /// One session's comments, read.
@@ -124,13 +127,16 @@ async fn recorded(forge: &dyn RunForge, epic: &str) -> RunResult<BTreeMap<String
     let mut sessions = BTreeMap::new();
     for (key, blocks) in &gathered.sessions {
         let costs = match blocks.get("costs") {
-            Some(joined) => Some(
-                parse_costs(&joined.text)
-                    .map_err(|why| {
-                        format!("the costs comment of session {key} can't be read: {why}")
-                    })?
-                    .0,
-            ),
+            Some(joined) => {
+                let (mut costs, bad) = parse_costs(&joined.text).map_err(|why| {
+                    format!("the costs comment of session {key} can't be read: {why}")
+                })?;
+                if !bad.is_empty() {
+                    let what = format!("{} lines rejected", bad.len());
+                    costs.missing.push(("-".to_owned(), what));
+                }
+                Some(costs)
+            }
             None => None,
         };
         let timeline = blocks
@@ -233,13 +239,14 @@ fn scoped_lines(run: &Run, scope: &Scope) -> Result<Vec<String>, String> {
         for key in &keys {
             let comment = recorded.get(key).and_then(|session| session.costs.as_ref());
             if *key == own {
-                if let Some((rows, date, whole_loop)) = &now {
+                if let Some((rows, date, whole_loop, missing)) = &now {
                     dates.extend(date.clone());
                     inputs.sessions.push(Charged {
                         key: key.clone(),
                         rows: rows.clone(),
                         floor: None,
                         whole_loop: *whole_loop,
+                        missing: missing.clone(),
                     });
                     continue;
                 }
@@ -248,7 +255,14 @@ fn scoped_lines(run: &Run, scope: &Scope) -> Result<Vec<String>, String> {
                     continue;
                 }
             }
-            let Some(costs) = comment else { continue };
+            let Some(costs) = comment else {
+                inputs.sessions.push(Charged {
+                    key: key.clone(),
+                    missing: vec!["a costs comment".to_owned()],
+                    ..Charged::default()
+                });
+                continue;
+            };
             dates.extend(costs.prices_read.clone());
             let timeline = recorded
                 .get(key)
@@ -258,6 +272,12 @@ fn scoped_lines(run: &Run, scope: &Scope) -> Result<Vec<String>, String> {
                 rows: costs.rows.clone(),
                 floor: wide.then(|| floor(costs, timeline)).flatten(),
                 whole_loop: costs.driver_interval.is_none(),
+                missing: costs
+                    .missing
+                    .iter()
+                    .filter(|(item, _)| item == "-")
+                    .map(|(_, what)| what.clone())
+                    .collect(),
             });
         }
         inputs.prices_read = dates.into_iter().max();

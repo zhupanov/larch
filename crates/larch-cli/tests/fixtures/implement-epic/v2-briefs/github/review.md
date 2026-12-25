@@ -62,4 +62,4 @@ blocking: 1   not blocking: 1
 IMPLEMENT-EPIC-ANSWER>>>
 ```
 
-Number the findings 1, 2, and so on, in turn. With no finding, write the line `result: none` in their place. The last line counts the headings of each kind: `blocking: <b>   not blocking: <nb>`.
+Number the findings 1, 2, and so on, in turn. With no finding, write the line `result: none` in their place. An answer with neither is no review. The last line counts the headings of each kind: `blocking: <b>   not blocking: <nb>`.

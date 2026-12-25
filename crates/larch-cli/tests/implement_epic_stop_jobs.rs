@@ -142,14 +142,18 @@ impl Sandbox {
     }
 
     /// A review of `step` at [`HEAD`] that the `reviewed` gate (#9191)
-    /// passes before `agreed`: codex's first review, its session, and a
-    /// compiled list with nothing blocking.
+    /// passes before `agreed`: codex's first review, which found nothing, its
+    /// triage, its session, and the compiled list.
     fn reviewed(&self, step: &str) {
         let dir = self.run().join("steps").join(step);
         for (name, text) in [
             (
                 "findings-1-codex.md",
-                format!("heads: {HEAD}\n\n## 1. not blocking: a nit\n\ntext\n"),
+                format!("heads: {HEAD}\n\nresult: none\n"),
+            ),
+            (
+                "triage-1.md",
+                format!("heads: {HEAD}\nreviewers: codex\n"),
             ),
             ("findings-1.md", format!("heads: {HEAD}\n")),
             ("session-codex.md", "thread-0123456789\n".to_owned()),

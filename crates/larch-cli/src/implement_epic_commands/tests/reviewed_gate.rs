@@ -92,24 +92,41 @@ mod reviewed_gate_tests {
         fn capped(&self, read: &str, fix: &str) {
             reviewed_at(&self.dir(), read);
             self.file(
+                "findings-1-codex.md",
+                &format!("heads: {read}\n\n## 1. blocking: a bug\n\nx\n"),
+            );
+            self.file(
+                "triage-1.md",
+                "reviewers: codex\n\n## 1. accepted: a bug\nraised: codex-1\nseverity: blocking\nfix 1a (codex-1): mend it\n",
+            );
+            self.file(
                 "findings-1.md",
-                &format!("heads: {read}\n\n## 1. blocking: a bug\n\nx\nsettled: accepted\n"),
+                &format!(
+                    "heads: {read}\n\n## 1. blocking: a bug\nFix 1a: mend it\nsettled: accepted\n"
+                ),
             );
             for m in [2, 3] {
-                let open = format!("\n## 1. blocking: a bug (open after round {m})\n\nx\n");
-                self.file(
-                    &format!("findings-{m}-codex.md"),
-                    &format!("heads: {read}\nsettled: none\nlater: none\n{open}"),
-                );
+                let open = format!("## 1. blocking: a bug (open after round {m})");
+                let head = format!("heads: {read}\nsettled: none\nlater: none\n{open}\n");
+                self.file(&format!("findings-{m}-codex.md"), &format!("{head}x\n"));
                 self.file(
                     &format!("findings-{m}.md"),
-                    &format!("settled: none\nlater: none\nheads: {read}\n{open}"),
+                    &format!("{head}raised by: codex\nx\n"),
                 );
             }
-            self.file("triage-4.md", "reviewers: codex\n");
+            self.file(
+                "triage-4.md",
+                "reviewers: codex\n\n## 1. contested: a bug\nraised: check-1\nseverity: blocking\nfix 1a (check-1): mend it\n",
+            );
+            for party in ["owner", "codex"] {
+                self.file(
+                    &format!("vote-4-1-{party}.md"),
+                    "## 1. keep: it is real\nseverity: blocking\n",
+                );
+            }
             self.file(
                 "findings-4.md",
-                &format!("heads: {read}\n\n## 1. blocking: a bug\n\nx\nsettled: majority\n"),
+                &format!("heads: {read}\n\n## 1. blocking: a bug\nFix 1a: mend it\nsettled: agreed in round 1\n"),
             );
             self.file("answers-4.md", &format!("## 1. fixed in {fix}\n"));
             self.world
@@ -281,8 +298,9 @@ mod reviewed_gate_tests {
                 "{refused}"
             );
             assert_eq!(gate.state(), StepState::Review);
-            let review = format!("heads: {head}\n\n## 1. not blocking: a nit\n\ntext\n");
+            let review = format!("heads: {head}\n\nresult: none\n");
             gate.comment("run-bot", "findings-1-codex.md", &review);
+            gate.comment("run-bot", "triage-1.md", "reviewers: codex\n");
             gate.comment("run-bot", "findings-1.md", &format!("heads: {head}\n"));
             gate.comment("run-bot", "session-codex.md", "thread-0123456789\n");
             assert_eq!(lines(gate.record(&head)), ["next agreed"]);
@@ -319,12 +337,50 @@ mod reviewed_gate_tests {
                 // A fetch that finds nothing posted verifies nothing.
                 let refused = gate.record(&head).expect_err("nothing on the PR");
                 assert!(refused.contains("no review round ran"), "{refused}");
-                let review = format!("heads: {head}\n\n## 1. not blocking: a nit\n\ntext\n");
+                let review = format!("heads: {head}\n\nresult: none\n");
                 gate.comment("run-bot", "findings-1-codex.md", &review);
+                gate.comment("run-bot", "triage-1.md", "reviewers: codex\n");
                 gate.comment("run-bot", "findings-1.md", &format!("heads: {head}\n"));
                 gate.comment("run-bot", "session-codex.md", "thread-0123456789\n");
                 assert_eq!(lines(gate.record(&head)), ["next agreed"]);
             }
+        }
+    }
+
+    /// #9765: a file that is there and can't be read is refused by its name,
+    /// never taken for one that is not there.
+    #[test]
+    fn an_unreadable_file_is_no_absent_one_on_both_forges() {
+        for kind in KINDS {
+            let head = sha('a');
+            let gate = Gate::new(kind, StepState::Review, &head);
+            reviewed_at(&gate.dir(), &head);
+            assert_eq!(gate.verb(&head, false).expect("reviewed").code, 0);
+            for name in ["cli-usage.tsv", "reformat-recheck.txt", "inputs-1.md"] {
+                let path = gate.dir().join(name);
+                fs::write(&path, b"\xff\n").expect("unreadable");
+                let refused = gate.verb(&head, false).expect_err(name);
+                assert!(refused.contains(name), "{refused}");
+                let unread = gate.record(&head).expect("unread");
+                assert_eq!(unread.code, 3, "{:?}", unread.lines);
+                assert!(unread.lines[0].contains(name), "{:?}", unread.lines);
+                assert_eq!(gate.state(), StepState::Review);
+                fs::remove_file(&path).expect("rm");
+                // A link is an entry too, to nothing or to a readable file.
+                let elsewhere = gate.dir().join("elsewhere");
+                for there in [false, true] {
+                    if there {
+                        fs::write(&elsewhere, "").expect("file");
+                    }
+                    std::os::unix::fs::symlink(&elsewhere, &path).expect("link");
+                    let refused = gate.verb(&head, false).expect_err(name);
+                    assert!(refused.contains(name), "{refused}");
+                    assert!(refused.contains("no regular file"), "{refused}");
+                    fs::remove_file(&path).expect("rm");
+                }
+                fs::remove_file(&elsewhere).expect("rm");
+            }
+            assert_eq!(gate.verb(&head, false).expect("reviewed").code, 0);
         }
     }
 
@@ -351,6 +407,7 @@ mod reviewed_gate_tests {
             let gate = Gate::new(kind, StepState::Review, &head);
             reviewed_at(&gate.dir(), &head);
             gate.file("carried", "findings-1.md\nhandback.md\nlog.md\n");
+            gate.comment("run-bot", "triage-1.md", "reviewers: codex\n");
             gate.comment("run-bot", "findings-1.md", &format!("heads: {head}\n"));
             assert_eq!(lines(gate.record(&head)), ["next agreed"]);
             let carried = read_carried(&gate.dir()).expect("carried");
@@ -463,7 +520,7 @@ mod reviewed_gate_tests {
             let head = sha('a');
             let gate = Gate::new(kind, StepState::Agreed, &head);
             gate.file("session-codex.md", "thread-0123456789\n");
-            let review = format!("heads: {head}\n\n## 1. not blocking: a nit\n\ntext\n");
+            let review = format!("heads: {head}\n\nresult: none\n");
             gate.comment("mallory", "findings-1-codex.md", &review);
             gate.comment("mallory", "findings-1.md", &format!("heads: {head}\n"));
             let blocked = gate.verb(&head, true).expect("blocked");
@@ -490,6 +547,7 @@ mod reviewed_gate_tests {
             );
 
             gate.comment("run-bot", "findings-1-codex.md", &review);
+            gate.comment("run-bot", "triage-1.md", "reviewers: codex\n");
             gate.comment("run-bot", "findings-1.md", &format!("heads: {head}\n"));
             assert_eq!(
                 lines(gate.verb(&head, true)),
@@ -535,7 +593,7 @@ mod reviewed_gate_tests {
             gate.file(
                 "inputs-1.md",
                 &format!(
-                    "step: s1\nround: 1\nrole: review\nsource: -\npanel: codex,cursor\nplan: -\npaths: -\nbefore: -\npr: {}\topen\t{head}\tba5e000\t{}\tfeature\tmain\t-\t-\n",
+                    "step: s1\nround: 1\nrole: review\nsource: -\npanel: codex\nplan: -\npaths: -\nbefore: -\npr: {}\topen\t{head}\tba5e000\t{}\tfeature\tmain\t-\t-\n",
                     gate.pr, gate.project
                 ),
             );

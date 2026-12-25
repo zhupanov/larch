@@ -416,8 +416,11 @@ mod audit_epic_run_figures_reviewers_tests {
             assert_eq!(cites("cursor"), format!("costs:{K2},timeline:{K2}"));
             // The line that agreed its finding's step is the second's.
             assert_eq!(cites("opus"), format!("timeline:{K1},timeline:{K2}"));
-            // No record names it, and no dollars of its were recorded.
-            assert_eq!(cites("fable"), format!("timeline:{K1},timeline:{K2}"));
+            // No record names it, but its call's cost is unknown.
+            assert_eq!(
+                cites("fable"),
+                format!("costs:{K2},timeline:{K1},timeline:{K2}")
+            );
             let cites = |row| evidence(&world, "Calls by reviewer", row, "Reviews");
             assert_eq!(cites("codex"), format!("costs:{K1},timeline:{K1}"));
             assert_eq!(cites("fable"), format!("costs:{K2},timeline:{K2}"));
@@ -509,6 +512,29 @@ mod audit_epic_run_figures_reviewers_tests {
                 evidence(&world, "Calls by reviewer", "opus", "Calls"),
                 format!("costs:{K1},costs:{K2}")
             );
+        }
+    }
+
+    /// #9526: a call of unknown cost leaves its reviewer's total lacking,
+    /// and unknown when it has no other.
+    #[test]
+    fn a_reviewers_unknown_calls_are_in_its_total() {
+        let first =
+            ["note: findings 1: 1 codex fix blocking accepted; 2 cursor fix blocking accepted"];
+        for world in worlds(&[("s1", &first)], &[]) {
+            calls(
+                &world,
+                &[
+                    &format!("{K1} cli:s1:review:1:codex:1:ok 4.0000 10 11"),
+                    &format!("{K1} cli:s1:check:2:codex:1:ok ? 10 11"),
+                    &format!("{K1} cli:s1:review:1:cursor:1:ok ? 10 11"),
+                ],
+            );
+            printed(&args(&world));
+            let dollars = |row| values(&world, "By reviewer", row, ["Dollars"]);
+            assert_eq!(dollars("codex"), ["≥ 4.00"]);
+            assert_eq!(dollars("cursor"), ["?"]);
+            assert_eq!(dollars("all"), ["≥ 4.00"]);
         }
     }
 }

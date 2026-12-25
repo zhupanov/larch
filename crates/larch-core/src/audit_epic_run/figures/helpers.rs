@@ -3,7 +3,9 @@
 use super::run::{Row, cell};
 pub use crate::implement_epic::parse_utc as secs;
 use crate::implement_epic::{
-    cost::parse_dollars4, rounds::longest_backtick_run, timeline::decode_path,
+    cost::{Amount, parse_dollars4},
+    rounds::longest_backtick_run,
+    timeline::decode_path,
 };
 
 /// A cell with nothing to compute it from.
@@ -96,12 +98,49 @@ pub fn sum_count<'a>(rows: impl IntoIterator<Item = &'a Row>, column: &str) -> O
         .reduce(u64::saturating_add)
 }
 
-/// The sum of a column of dollars over the rows that recorded it, in
-/// ten-thousandths, so that no sum drifts.
+/// The sum of a column of dollars over `rows`, in ten-thousandths: at least
+/// that when a row's cell is a bound, or `-` beside one that isn't; `None`
+/// when no row recorded any (#9526).
+#[must_use]
+pub fn sum_amount<'a>(rows: impl IntoIterator<Item = &'a Row>, column: &str) -> Option<Amount> {
+    let cells: Vec<Option<Amount>> = rows
+        .into_iter()
+        .map(|row| Amount::parse(cell(row, column), parse_dollars4))
+        .collect();
+    cells.iter().any(Option::is_some).then(|| {
+        cells
+            .into_iter()
+            .map(|cell| cell.unwrap_or(Amount::Unknown))
+            .sum()
+    })
+}
+
+/// A column of dollars in ten-thousandths, when all of it is known.
+#[must_use]
+pub fn known_dollars4(row: &Row, column: &str) -> Option<u64> {
+    match sum_amount([row], column) {
+        Some(Amount::Known(sum)) => u64::try_from(sum).ok(),
+        _ => None,
+    }
+}
+
+/// An amount of ten-thousandths of a dollar as [`money`]; `-` when nothing
+/// recorded it.
+#[must_use]
+pub fn shown_amount(amount: Option<Amount>) -> String {
+    known(amount, |amount| {
+        amount.show(|sum| money(float(u64::try_from(sum).unwrap_or(u64::MAX)) / 10_000.0))
+    })
+}
+
+/// The reliable part of a column of dollars over the rows that recorded it,
+/// in ten-thousandths, so that no sum drifts: for shares and orders.
+/// [`sum_amount`] is what a reader is shown.
 #[must_use]
 pub fn sum_dollars4<'a>(rows: impl IntoIterator<Item = &'a Row>, column: &str) -> Option<u64> {
     rows.into_iter()
-        .filter_map(|row| parse_dollars4(cell(row, column)))
+        .filter_map(|row| Amount::parse(cell(row, column), parse_dollars4)?.floor())
+        .filter_map(|sum| u64::try_from(sum).ok())
         .reduce(u64::saturating_add)
 }
 

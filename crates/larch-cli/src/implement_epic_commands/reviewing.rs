@@ -13,16 +13,18 @@ use super::{
     steps,
 };
 use larch_core::implement_epic::{
+    agreement::RECHECK_FILE,
     checks::Files,
     ci::full_sha,
     cost::cli::USAGE_FILE,
     forge::RunForge,
-    inputs::fault,
+    inputs::drop_strays,
+    read_evidence,
     reviewed::{self, Verdict},
     rounds,
     table::{Step, StepKind},
 };
-use std::{fs, path::Path};
+use std::path::Path;
 
 /// Exit status of a `blocked` gate.
 const BLOCKED: u8 = 4;
@@ -37,8 +39,9 @@ const NO_RECORD: &str =
 /// another account is skipped, said on stderr and logged.
 ///
 /// # Errors
-/// A forge read that fails, a step directory that cannot be read, or a list
-/// of carried files that cannot be read and that no fetch made again.
+/// A forge read that fails, a step directory or a file of it that cannot be
+/// read, or a list of carried files that cannot be read and that no fetch made
+/// again.
 pub(super) async fn gate(
     forge: &dyn RunForge,
     run: &Run,
@@ -63,18 +66,11 @@ pub(super) async fn gate(
             }
         }
     }
-    let (mut files, usage) = inputs(step, &dir)?;
-    // An addition to another record than its round's counts for nothing.
-    for (name, text) in files.clone() {
-        if let Some(why) = fault(&step.name, &name, &text, &files)
-            && name.matches('-').count() > 1
-        {
-            files.remove(&name);
-            let line = format!("skipped {name}: {why}");
-            eprintln!("{line}");
-            if fetch && let Err(why) = steps::note_once(run, &step.name, &line) {
-                eprintln!("{why}");
-            }
+    let (files, usage, recheck, strays) = inputs(step, &dir)?;
+    for line in strays {
+        eprintln!("{line}");
+        if fetch && let Err(why) = steps::note_once(run, &step.name, &line) {
+            eprintln!("{why}");
         }
     }
     let verdict = reviewed::judge(
@@ -82,7 +78,7 @@ pub(super) async fn gate(
         &judged(
             step,
             &files,
-            usage.as_deref(),
+            (usage.as_deref(), recheck.as_deref()),
             prs,
             heads,
             migrated(run, step),
@@ -107,40 +103,47 @@ pub(super) async fn gate(
 /// must be held to its last fix.
 ///
 /// # Errors
-/// A step directory that cannot be made, or a list of carried files that
-/// cannot be read.
+/// A step directory that cannot be made, or a file of it that cannot be read.
 pub(super) fn local(
     run: &Run,
     step: &Step,
     prs: &[String],
     heads: &[String],
 ) -> Result<Option<Verdict>, String> {
-    let (files, usage) = inputs(step, &run.step_dir(&step.name)?)?;
+    let (files, usage, recheck, _) = inputs(step, &run.step_dir(&step.name)?)?;
     Ok(reviewed::judge_local(&judged(
         step,
         &files,
-        usage.as_deref(),
+        (usage.as_deref(), recheck.as_deref()),
         prs,
         heads,
         migrated(run, step),
     )))
 }
 
-/// The trusted files and the CLI usage table of `step`'s directory. A step
-/// that asks no review needs none of its files.
-fn inputs(step: &Step, dir: &Path) -> Result<(Files, Option<String>), String> {
-    let files = if step.kind == StepKind::Issue {
-        round_files::trusted_files(dir, || round_files::read_carried(dir))?
-    } else {
-        Files::default()
-    };
-    Ok((files, fs::read_to_string(dir.join(USAGE_FILE)).ok()))
+/// A step directory's files the gate reads: the trusted round files, the CLI
+/// usage table and a scripted reformat's rechecks; then a line for each
+/// addition to another record than its round's, which counts for nothing.
+type Read = (Files, Option<String>, Option<String>, Vec<String>);
+
+/// The files of `step`'s directory. A step that asks no review needs none.
+///
+/// # Errors
+/// Names a file that is there and can't be read: it is not an absent one.
+fn inputs(step: &Step, dir: &Path) -> Result<Read, String> {
+    if step.kind != StepKind::Issue {
+        return Ok(Read::default());
+    }
+    let mut files = round_files::evidence_files(dir)?;
+    let strays = drop_strays(&step.name, &mut files);
+    let text = |name: &str| read_evidence(&dir.join(name));
+    Ok((files, text(USAGE_FILE)?, text(RECHECK_FILE)?, strays))
 }
 
 fn judged<'a>(
     step: &'a Step,
     files: &'a Files,
-    usage: Option<&'a str>,
+    (usage, recheck): (Option<&'a str>, Option<&'a str>),
     prs: &'a [String],
     heads: &'a [String],
     migrated: bool,
@@ -153,6 +156,7 @@ fn judged<'a>(
         prs,
         heads,
         migrated,
+        recheck,
     }
 }
 

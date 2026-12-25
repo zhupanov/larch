@@ -13,7 +13,7 @@ You are one reviewer of a panel, in review round 1 of step s1 of epic g&1. The P
 
 **The step's note**: reformat: check differs / src/a.rs
 
-**Reformat**: the step's note starts `reformat:`, so the PR is a formatter's output plus the paths the note names. The staged diffs and fix patches hold those paths alone (staged with `--paths`), the rest only as counts in `diff-<i>.stat`. Judge those paths. No one reads the formatter's part.
+**Reformat**: the step's note starts `reformat:`, so the PR is a formatter's output plus the paths the note names. Where `diff-<i>.stat` is staged, the diffs and fix patches hold those paths alone (staged with `--paths`), the rest only as counts in it: judge those paths, and no one reads the rest. With no such file they are whole, since nothing shows that the rest is the formatter's at this head: judge the whole change.
 
 ## The spec and the panel
 
@@ -64,4 +64,4 @@ blocking: 1   not blocking: 1
 IMPLEMENT-EPIC-ANSWER>>>
 ```
 
-Number the findings 1, 2, and so on, in turn. With no finding, write the line `result: none` in their place. The last line counts the headings of each kind: `blocking: <b>   not blocking: <nb>`.
+Number the findings 1, 2, and so on, in turn. With no finding, write the line `result: none` in their place. An answer with neither is no review. The last line counts the headings of each kind: `blocking: <b>   not blocking: <nb>`.

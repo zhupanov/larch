@@ -70,10 +70,15 @@ impl Rate {
     #[must_use]
     pub fn cost(&self, request: &Request) -> u128 {
         let part = |tokens: u64, rate: u64| u128::from(tokens) * u128::from(rate);
+        let shorter = if request.split_unread {
+            self.write_5m.min(self.write_1h)
+        } else {
+            self.write_5m
+        };
         let base = part(request.input, self.input)
             + part(request.output, self.output)
             + part(request.cache_read, self.cache_read)
-            + part(request.write_5m, self.write_5m)
+            + part(request.write_5m, shorter)
             + part(request.write_1h, self.write_1h);
         match self.long {
             Some(long) if request.context() > long.over => {

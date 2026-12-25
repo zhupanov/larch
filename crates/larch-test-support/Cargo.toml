@@ -13,10 +13,10 @@ larch-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
+tokio.workspace = true
 
 [dev-dependencies]
 larch-adapters.workspace = true
-tokio.workspace = true
 
 [target.'cfg(unix)'.dev-dependencies]
 nix.workspace = true

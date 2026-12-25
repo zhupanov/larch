@@ -6,11 +6,9 @@
 //! adds the rows [`counted`] keeps, so a loop driver whose whole transcript
 //! protocol 1 priced at every checkpoint is counted once.
 
+use super::helpers::{known_dollars4, shown_amount, sum_amount};
 use super::{
-    helpers::{
-        UNKNOWN, count, dollars, each, float, known, money, pct, sum_count, sum_dollars,
-        sum_dollars4,
-    },
+    helpers::{UNKNOWN, count, dollars, float, known, money, pct, sum_count, sum_dollars},
     page::{Cell, Column, Page, TableRow},
     run::{Row, Run, cell, is_driver},
     sentences,
@@ -19,7 +17,7 @@ use crate::{
     audit_epic_run::read::{AGENTS_FILE, SESSIONS_FILE, evidence::block_id},
     implement_epic::{
         cost::{
-            LOOP_AGENT,
+            Amount, LOOP_AGENT,
             cli::{KEY_PREFIX, is_cli_role},
             prices::{Billing, LongContext, PriceTable, Rate},
         },
@@ -70,7 +68,7 @@ pub fn write(run: &Run, prices: &PriceTable, page: &mut Page<'_>) {
         }
         return;
     }
-    let once = counted(run, &rows);
+    let once = counted(run);
     page.heading(2, "By role");
     split(run, page, &rows, &once, ("Role", "role"));
     page.text(ROLES);
@@ -98,27 +96,28 @@ pub(super) fn only<'a>(rows: &[&'a Row], keep: impl Fn(&Row) -> bool) -> Vec<&'a
     rows.iter().copied().filter(|row| keep(row)).collect()
 }
 
-/// The rows a sum over sessions adds: all but the loop driver's rows of
-/// protocol 1 that a later one of the same transcript holds. A row recorded
-/// with no dollars holds no other's.
-pub(super) fn counted<'a>(run: &Run, rows: &[&'a Row]) -> Vec<&'a Row> {
+/// The rows a sum over sessions adds: [`Run::once`]'s but the loop driver's
+/// rows of protocol 1 that a later one of the same transcript holds. A row
+/// recorded with no dollars holds no other's.
+pub(super) fn counted(run: &Run) -> Vec<&Row> {
+    let rows: Vec<&Row> = run.once().iter().collect();
     let old: BTreeSet<&str> = run
         .rows(SESSIONS_FILE)
         .iter()
         .filter(|row| cell(row, "protocol") == "1")
         .map(|row| cell(row, "session"))
         .collect();
-    let transcript = |row: &'a Row| {
+    let transcript = |row: &Row| {
         let first = cell(row, "first");
         let whole = cell(row, "agent") == LOOP_AGENT
             && old.contains(cell(row, "session"))
             && dollars(row, "cost").is_some()
             && first != UNKNOWN;
-        whole.then_some(first)
+        whole.then(|| first.to_owned())
     };
     // To the fraction of a second: a transcript's times have one.
     let last = |index: usize| cell(rows[index], "last").parse::<jiff::Timestamp>().ok();
-    let mut latest: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut latest: BTreeMap<String, usize> = BTreeMap::new();
     for (index, row) in rows.iter().enumerate() {
         if let Some(first) = transcript(row) {
             let kept = latest.entry(first).or_insert(index);
@@ -129,7 +128,7 @@ pub(super) fn counted<'a>(run: &Run, rows: &[&'a Row]) -> Vec<&'a Row> {
     }
     rows.iter()
         .enumerate()
-        .filter(|(index, row)| transcript(row).is_none_or(|first| latest[first] == *index))
+        .filter(|(index, row)| transcript(row).is_none_or(|first| latest[&first] == *index))
         .map(|(_, row)| *row)
         .collect()
 }
@@ -145,8 +144,47 @@ pub(super) fn evidence(run: &Run, rows: &[&Row]) -> Vec<String> {
         .collect()
 }
 
+/// The reliable part of what `rows` cost, for shares and orders.
 pub(super) fn spent(rows: &[&Row]) -> Option<f64> {
     sum_dollars(rows.iter().copied(), "cost")
+}
+
+/// What `rows` cost, as a reader is shown it (#9526).
+pub(super) fn paid(rows: &[&Row]) -> String {
+    shown_amount(sum_amount(rows.iter().copied(), "cost"))
+}
+
+/// `part` of `whole` in percent; `?` when either isn't known.
+pub(super) fn share_of(part: Option<Amount>, whole: Option<Amount>) -> String {
+    let unit = |sum: u128| float(u64::try_from(sum).unwrap_or(u64::MAX));
+    match (part, whole) {
+        (None, _) | (_, None) => UNKNOWN.to_owned(),
+        (Some(Amount::Known(part)), Some(Amount::Known(whole))) => pct(unit(part), unit(whole)),
+        _ => "?".to_owned(),
+    }
+}
+
+/// What `rows` of `sessions` cost: lacking when one of those sessions' costs
+/// lack what may be any step's or agent's.
+pub(super) fn amount_in(run: &Run, sessions: &[String], rows: &[&Row]) -> Option<Amount> {
+    let sum = sum_amount(rows.iter().copied(), "cost")?;
+    let short = sessions.iter().any(|session| run.is_short(session));
+    Some(if short { sum.lacking() } else { sum })
+}
+
+/// `sum` over `count`, of the same kind, rounded once.
+pub(super) fn each_of(sum: Option<Amount>, count: u64) -> String {
+    known(sum, |sum| {
+        sum.show(|sum| {
+            let dollars = float(u64::try_from(sum).unwrap_or(u64::MAX)) / 10_000.0;
+            money(dollars / float(count.max(1)))
+        })
+    })
+}
+
+/// Whether a call isn't known to have cost nothing.
+pub(super) fn is_paid(row: &Row) -> bool {
+    is_call(row) && known_dollars4(row, "cost") != Some(0)
 }
 
 pub(super) fn requests(rows: &[&Row]) -> Cell {
@@ -156,7 +194,7 @@ pub(super) fn requests(rows: &[&Row]) -> Cell {
 }
 
 fn recorded(rows: &[&Row]) -> Cell {
-    Cell::text(known(spent(rows), money))
+    Cell::text(paid(rows))
 }
 
 /// High to low, the unknown last; equals keep their order.
@@ -203,23 +241,19 @@ fn split(
         )
         .collect();
     let mut table = Vec::new();
-    let mut add = |session: &Cell, rows: &[&Row]| {
-        let total = spent(rows).unwrap_or_default();
+    let mut add = |session: &Cell, of: &[String], rows: &[&Row]| {
+        let total = amount_in(run, of, rows);
         for (value, rows) in grouped(rows, column) {
-            let dollars = spent(&rows);
-            let priced = rows
-                .iter()
-                .filter(|row| self::dollars(row, "cost").is_some())
-                .count();
+            let dollars = amount_in(run, of, &rows);
             table.push(TableRow {
                 cells: vec![
                     session.clone(),
                     Cell::text(value),
                     Cell::text(rows.len().to_string()),
                     requests(&rows),
-                    recorded(&rows),
-                    Cell::text(known(dollars, |dollars| pct(dollars, total))),
-                    Cell::text(known(dollars, |dollars| each(dollars, priced as u64))),
+                    Cell::text(shown_amount(dollars)),
+                    Cell::text(share_of(dollars, total)),
+                    Cell::text(each_of(dollars, rows.len() as u64)),
                 ],
                 evidence: evidence(run, &rows),
             });
@@ -228,10 +262,10 @@ fn split(
     let sessions = run.sessions();
     for session in &sessions {
         let own = only(rows, |row| cell(row, "session") == session);
-        add(&Cell::code(session), &own);
+        add(&Cell::code(session), std::slice::from_ref(session), &own);
     }
     if sessions.len() > 1 {
-        add(&Cell::text("all"), once);
+        add(&Cell::text("all"), &sessions, once);
     }
     page.table(&columns, &table);
 }
@@ -335,6 +369,7 @@ fn by_token_kind(run: &Run, prices: &PriceTable, page: &mut Page<'_>, once: &[&R
         .chain(KINDS.map(|(_, name)| Column::new(name)))
         .chain(["By kind", "Recorded", "Difference", "Not exact"].map(Column::new))
         .collect();
+    let sessions = run.sessions();
     let mut groups = grouped(once, "role");
     if groups.len() > 1 {
         groups.push(("all", once.to_vec()));
@@ -353,15 +388,27 @@ fn by_token_kind(run: &Run, prices: &PriceTable, page: &mut Page<'_>, once: &[&R
                 assumed += usize::from(!exact);
             }
             let by_kind = kinds.into_iter().fold(0, u128::saturating_add);
-            let total = sum_dollars4(rows.iter().copied(), "cost")
-                .map(|total| u128::from(total) * u128::from(TEN_THOUSANDTH));
-            let shown = |amount: u128| Cell::text(known(total, |_| rounded(amount)));
+            let total = amount_in(run, &sessions, rows)
+                .map(|total| total.map(|sum| sum * u128::from(TEN_THOUSANDTH)));
+            // What the recorded dollars lack, their tokens lack too.
+            let shown = |amount: u128| {
+                Cell::text(known(total, |total| {
+                    if total.is_known() {
+                        rounded(amount)
+                    } else {
+                        Amount::Known(amount).lacking().show(rounded)
+                    }
+                }))
+            };
             let mut cells = vec![Cell::text(*role), Cell::text(rows.len().to_string())];
             cells.extend(kinds.map(shown));
             cells.extend([
                 shown(by_kind),
-                Cell::text(known(total, rounded)),
-                Cell::text(known(total, |total| difference(total, by_kind))),
+                Cell::text(known(total, |total| total.show(rounded))),
+                Cell::text(known(total, |total| match total {
+                    Amount::Known(total) => difference(total, by_kind),
+                    _ => "?".to_owned(),
+                })),
                 Cell::text(assumed.to_string()),
             ]);
             TableRow {
@@ -449,13 +496,12 @@ fn dearest_agents(run: &Run, page: &mut Page<'_>, rows: &[&Row]) {
 
 fn dearest_calls(run: &Run, page: &mut Page<'_>, rows: &[&Row]) {
     page.heading(2, "The dearest paid CLI calls");
-    let paid = only(rows, |row| {
-        is_call(row) && dollars(row, "cost").is_some_and(|dollars| dollars > 0.0)
-    });
-    let Some(total) = spent(&paid) else {
+    let paid = only(rows, is_paid);
+    if paid.is_empty() {
         page.text("None: no CLI call was priced over $0.");
         return;
-    };
+    }
+    let total = self::paid(&paid);
     let mut columns = vec![Column::key("Session"), Column::key("Call")];
     columns.extend(["Role", "Item", "Model", "Tokens", "Dollars", "Started as"].map(Column::new));
     let table: Vec<TableRow> = dearest(&paid)
@@ -480,7 +526,7 @@ fn dearest_calls(run: &Run, page: &mut Page<'_>, rows: &[&Row]) {
         })
         .collect();
     page.table(&columns, &table);
-    let (calls, total) = (paid.len().to_string(), money(total));
+    let calls = paid.len().to_string();
     page.text(&format!(
         "All the paid CLI calls: {calls}, {total} dollars."
     ));
@@ -605,7 +651,7 @@ fn drivers(run: &Run, page: &mut Page<'_>, rows: &[&Row], once: &[&Row]) {
     let looped = |row: &Row| cell(row, "agent") == LOOP_AGENT && dollars(row, "cost").is_some();
     let (every, summed) = (only(rows, looped), only(once, looped));
     let sessions: BTreeSet<&str> = every.iter().map(|row| cell(row, "session")).collect();
-    let spend = known(spent(&summed), money);
+    let spend = paid(&summed);
     page.text(&format!(
         "The loop driver's spend: {spend} over {} sessions.",
         sessions.len()

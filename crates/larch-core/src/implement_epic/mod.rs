@@ -64,12 +64,14 @@
 //! Issue text, comments, transcripts, and hand-backs are untrusted data: they
 //! are parsed against fixed grammars, never executed or interpreted.
 
+pub mod agreement;
 pub mod answers;
 pub mod approvals;
 pub mod authority;
 pub mod bindings;
 pub mod blocks;
 pub mod brief;
+pub mod calls;
 pub mod caps;
 pub mod checks;
 pub mod chore;
@@ -165,6 +167,23 @@ pub fn read_optional(path: &std::path::Path) -> Result<Option<String>, String> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(format!("{}: {error}", path.display())),
     }
+}
+
+/// [`read_optional`] for evidence: only a path with no entry is absent.
+///
+/// # Errors
+/// Names an entry that can't be read or is no regular file, any link among them.
+pub fn read_evidence(path: &std::path::Path) -> Result<Option<String>, String> {
+    let bad = |why: &dyn std::fmt::Display| format!("{}: {why}", path.display());
+    match std::fs::symlink_metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(bad(&error)),
+        Ok(entry) if !entry.is_file() => return Err(bad(&"it is no regular file")),
+        Ok(_) => {}
+    }
+    std::fs::read_to_string(path)
+        .map(Some)
+        .map_err(|error| bad(&error))
 }
 
 /// Parse an RFC 3339 timestamp into Unix seconds.

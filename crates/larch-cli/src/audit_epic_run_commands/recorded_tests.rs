@@ -139,7 +139,7 @@ mod audit_epic_run_recorded_tests {
             requests: 5,
             first: at.to_owned(),
             last: at.to_owned(),
-            cost: 1_000_000_000_000,
+            cost: larch_core::implement_epic::cost::Amount::Known(1_000_000_000_000),
             ..AgentRow::default()
         }
     }
@@ -479,7 +479,7 @@ Sync fails.\n
 ### 1. Keep sync quiet\n
 - **The skill's text**: `crates/larch-cli/src/implement_epic_commands/checkpoint.rs`: \"sync\"
 - **The figures it rests on**: {sources}
-- **What it would have saved**: `4.00` (Cost by step kind; issue; Total)
+- **What it would have saved**: `≥ 4.00` (Cost by step kind; issue; Total)
 - **What it would cost in quality**: nothing
 - **How to tell, in the next run**: no repeat
 - **Scope**: {scope}\n

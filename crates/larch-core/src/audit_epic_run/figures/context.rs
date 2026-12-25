@@ -72,7 +72,7 @@ pub fn write(run: &Run, prices: &PriceTable, page: &mut Page<'_>) {
         }
         return;
     }
-    let once = counted(run, &rows);
+    let once = counted(run);
     let timeline = Timeline::sorted(run);
     contexts(run, prices, page, &once, &timeline);
     written_again(run, prices, page, &rows);
