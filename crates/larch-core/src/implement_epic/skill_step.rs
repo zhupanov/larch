@@ -40,6 +40,16 @@ pub struct SkillHandback {
 }
 
 impl SkillHandback {
+    /// The word a record line and an `ahead` line have for it.
+    #[must_use]
+    pub const fn verdict(&self) -> &'static str {
+        if self.finished {
+            "finished"
+        } else {
+            "unfinished"
+        }
+    }
+
     /// The hand-back's row of the `### skill steps` hand-back table:
     /// `step agent finished targets merged waiting stopped issues
     /// waiting_for follow_ups`, a key not given as `-`.

@@ -666,6 +666,8 @@ fn session_two(acts: &mut Acts, continuation: &str) -> Vec<String> {
     let (run, brief) = harness.start_session(2);
     assert!(input(&brief, "Continuation").starts_with(&format!("{continuation} ")));
     let session = Session { harness, run };
+    // Session 1 handed back: nothing of it is held (#9777).
+    assert_eq!(session.verb("recover", &[]), ["recovered"]);
     session.verb("waiting-check", &[]);
     let read = session.verb("continuation-read", &["--file", continuation]);
     assert_eq!(

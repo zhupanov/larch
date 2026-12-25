@@ -21,8 +21,10 @@ mod real_trees_tests {
     };
     use clap::Parser;
     use larch_core::implement_epic::{
+        caps::LastFix,
         forge::{ChangeState, ForgeKind},
         identity::{ObjectSource, Target},
+        reviewed as gate_rules,
         table::StepKind,
     };
     use std::{env, fs, os::unix::fs::PermissionsExt as _, path::PathBuf, process::Command};
@@ -311,6 +313,71 @@ mod real_trees_tests {
             repo.advance(&[("g", b"g grew\n")]);
             let head = repo.update(how);
             everywhere(&repo, &reviewed, &head, Want::Same);
+        }
+    }
+
+    /// #9766: a commit the finding was kept at, rebased unchanged onto a
+    /// target that moved, is no last fix; a new commit on top of it is.
+    #[test]
+    fn an_unchanged_rebase_is_no_last_fix() {
+        let repo = Repo::new(&blocks(1, 1));
+        let first = repo.commit(&[("f", blocks(9, 1).as_bytes())]);
+        let kept = repo.commit(&[("h", b"h\n")]);
+        repo.advance(&[("g", b"g grew\n")]);
+        let rebased = repo.update("rebase");
+        let below = repo.git(&["rev-parse", "HEAD~1"]);
+        let head = repo.commit(&[("h", b"h, repaired\n")]);
+        for kind in KINDS {
+            let step = moved(&repo, kind, &kept, &head);
+            let project = names(kind).lib;
+            {
+                let mut state = step.world.forge.state();
+                let base = state.changes[&step.pr].base.clone();
+                for to in [&kept, &rebased, &head] {
+                    let range = format!("main..{to}");
+                    let commits = repo.git(&["rev-list", "--reverse", &range]);
+                    let commits = commits.lines().map(str::to_owned).collect();
+                    let key = format!("{project}:{base}...{to}");
+                    state.histories.insert(key, commits);
+                }
+                for id in [&first, &kept, &below, &rebased, &head] {
+                    let parent = repo.git(&["rev-parse", &format!("{id}^")]);
+                    let key = format!("{project}@{id}");
+                    state.parents.insert(key, vec![parent]);
+                }
+                drop(state);
+            }
+            let forge = step.world.dyn_forge();
+            let verify = |before: &str, sha: &str| {
+                let fix = LastFix {
+                    round: 5,
+                    sha: sha.to_owned(),
+                    before: vec![before.to_owned()],
+                    checked: None,
+                };
+                let files = std::collections::BTreeMap::new();
+                let step = gate_rules::Step {
+                    name: "s1",
+                    kind: StepKind::Issue,
+                    files: &files,
+                    usage: None,
+                    prs: std::slice::from_ref(&step.pr),
+                    heads: std::slice::from_ref(&head),
+                    migrated: false,
+                    recheck: None,
+                };
+                block_on(gate_rules::verify_fix(forge, &step, &fix)).expect("read")
+            };
+            // Kept before the rebase and cited after it, and the other way.
+            for (before, sha) in [(&kept, &below), (&kept, &rebased), (&rebased, &first)] {
+                let fault = verify(before, sha).expect_err("a rebase alone");
+                assert!(
+                    fault.contains("already, where the finding was kept"),
+                    "{kind:?}: {fault}"
+                );
+            }
+            let found = verify(&kept, &head);
+            assert_eq!(found, Ok((head.clone(), step.pr.clone())), "{kind:?}");
         }
     }
 

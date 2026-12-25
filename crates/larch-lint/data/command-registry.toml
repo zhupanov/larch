@@ -6554,6 +6554,15 @@ clean_install_test = "clean-install-implement-epic-stop-jobs"
 
 [[commands]]
 domain = "implement-epic"
+verb = "recover"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9777
+migration_issue = 9777
+clean_install_test = "clean-install-implement-epic-recover"
+
+[[commands]]
+domain = "implement-epic"
 verb = "check-worker"
 machine_stdout = false
 owner = "rust"

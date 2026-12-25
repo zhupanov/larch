@@ -198,7 +198,7 @@ pub fn commit(clone: &Path, file: &str, text: &str) {
 }
 
 /// Push `clone`'s branch and the PR's head ref a forge keeps, give `pr` its
-/// new head, the forge the commits
+/// new head and the base commit of its diff, the forge the commits
 /// pushed (`register`), and make the pipeline there green. The head.
 pub fn push(harness: &Harness, clone: &Path, pr: &str) -> String {
     let number = &pr[project_of(pr).len() + 1..];
@@ -209,12 +209,13 @@ pub fn push(harness: &Harness, clone: &Path, pr: &str) -> String {
     };
     git(clone, &["push", "--quiet", "origin", "HEAD", &served]);
     let head = git(clone, &["rev-parse", "HEAD"]);
-    register(harness, clone, project_of(pr), &head);
+    let base = register(harness, clone, project_of(pr), &head);
     let mut state = harness.world.forge.state();
     // The forge reads a pushed head as mergeable: a conflict's merge
     // commit holds the target.
     if let Some(change) = state.changes.get_mut(pr) {
         change.head.clone_from(&head);
+        change.base_commit = Some(base);
         change.mergeable = Mergeability::Clean;
     }
     drop(state);
@@ -224,8 +225,8 @@ pub fn push(harness: &Harness, clone: &Path, pr: &str) -> String {
 
 /// What the forge answers about the commits `head` adds to `project`'s
 /// default branch, read from `clone` with git: each one's parents, and
-/// the history `main...head`.
-fn register(harness: &Harness, clone: &Path, project: &str, head: &str) {
+/// the history from `main` and from the merge base with it, which it gives.
+fn register(harness: &Harness, clone: &Path, project: &str, head: &str) -> String {
     git(clone, &["fetch", "--quiet", "origin", "main"]);
     // Each commit oldest first, then its parents.
     let listed = git(
@@ -237,6 +238,7 @@ fn register(harness: &Harness, clone: &Path, project: &str, head: &str) {
             &format!("origin/main..{head}"),
         ],
     );
+    let base = git(clone, &["merge-base", "origin/main", head]);
     let mut commits = Vec::new();
     let mut known = Vec::new();
     for line in listed.lines() {
@@ -255,10 +257,13 @@ fn register(harness: &Harness, clone: &Path, project: &str, head: &str) {
     for (key, parents) in known {
         state.parents.insert(key, parents);
     }
-    state
-        .histories
-        .insert(format!("{project}:main...{head}"), commits);
+    for from in ["main", &base] {
+        state
+            .histories
+            .insert(format!("{project}:{from}...{head}"), commits.clone());
+    }
     drop(state);
+    base
 }
 
 /// A green pipeline for `pr` at `head`, as the forge reports it.

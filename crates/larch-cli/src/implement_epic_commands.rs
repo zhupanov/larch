@@ -39,6 +39,7 @@ mod origins;
 mod panel_briefs;
 mod record_session;
 mod recording;
+mod recovering;
 mod replying;
 mod reports;
 pub mod review_cli;
@@ -132,6 +133,8 @@ pub enum ImplementEpicCommand {
     /// or in every step directory of the run, by their registry entries.
     #[command(name = "stop-jobs")]
     StopJobs(StopJobsArgs),
+    /// Protocol 2: reconcile the steps a broken session left with what of it may still run (#9777)
+    Recover(RecoverArgs),
     /// Check a worker hand-back's counts against its file (section 5, Checks of fixes).
     #[command(name = "check-worker")]
     CheckWorker(CheckWorkerArgs),
@@ -580,6 +583,15 @@ pub struct RecordArgs {
     /// Protocol 2: check the reply's form alone, changing nothing.
     #[arg(long, requires = "reply")]
     check: bool,
+}
+
+#[derive(Args)]
+pub struct RecoverArgs {
+    #[arg(long)]
+    run: PathBuf,
+    /// The question whose recorded answer says the agents it names stopped.
+    #[arg(long)]
+    confirmed: Option<String>,
 }
 
 #[derive(Args)]
@@ -1494,6 +1506,7 @@ fn dispatch(command: ImplementEpicCommand) -> Verb {
     if let Some(root) = installation::admit_verb(&command)? {
         return Err(installation::hand_over(&root));
     }
+    recovering::admit(&command)?;
     dispatch_verb(command)
 }
 
@@ -1545,6 +1558,7 @@ fn named_run(command: &ImplementEpicCommand) -> Option<&Path> {
         | C::Log(LogArgs { run, .. })
         | C::Deadline(DeadlineArgs { run, .. })
         | C::StopJobs(StopJobsArgs { run, .. })
+        | C::Recover(RecoverArgs { run, .. })
         | C::RoundPost(RoundPostArgs { run, .. })
         | C::RoundFetch(RoundFetchArgs { run, .. })
         | C::RoundReview(RoundFetchArgs { run, .. })
@@ -1635,6 +1649,7 @@ fn dispatch_verb(command: ImplementEpicCommand) -> Verb {
         C::Deadline(args) => steps::deadline(&args),
         C::Record(args) => replying::record(&args),
         C::StopJobs(args) => replying::stop_jobs(&args),
+        C::Recover(args) => recovering::recover(&args),
         C::CheckWorker(args) => steps::check_worker(&args),
         C::Round(args) => round_files::round(&args),
         C::RoundPost(args) => round_files::round_post(&args),

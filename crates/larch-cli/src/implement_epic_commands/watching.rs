@@ -19,7 +19,9 @@ use larch_core::implement_epic::{
     is_token,
     origins::text_of,
     records::{CostRow, parse_costs},
-    settings::{Settings, context_tiers, dollars, parse_dollars},
+    settings::{
+        Settings, TRIPWIRE_CENTS, V58_TRIPWIRE_CENTS, context_tiers, dollars, parse_dollars,
+    },
     table::{StepKind, one_line, parse_list},
     timeline::{self, Context},
     utc_now,
@@ -663,6 +665,128 @@ pub fn fixers_ended(
     }
 }
 
+/// What the files of an agent say of its end.
+pub enum AgentEnd {
+    Ended,
+    Running,
+    /// They can't tell, and why.
+    Unread(String),
+}
+
+/// A session agent, or an agent it or one of its own started.
+pub struct SessionAgent {
+    pub stem: String,
+    /// Its description, then those of the agents above it, nearest first,
+    /// without the session agent's unless it is that agent.
+    pub chain: Vec<String>,
+    /// When its transcript started, when it says.
+    pub started: Option<jiff::Timestamp>,
+    pub end: AgentEnd,
+}
+
+/// The agent described `session <session>` under the session directory `dir`
+/// and every agent below it (#9777): none when the transcript is there and
+/// shows no such agent. An agent whose `.meta.json` is unread or missing may
+/// be any of them, and so may one with no end whose parent is unread or
+/// missing, unless its transcript started before the session agent's.
+///
+/// # Errors
+/// Names an unreadable `subagents/`, or a session agent that can't be found.
+pub fn agents_of_session(dir: &Path, session: u32) -> Result<Vec<SessionAgent>, String> {
+    if !dir.join("subagents").exists() && dir.with_extension("jsonl").is_file() {
+        return Ok(Vec::new());
+    }
+    let (metas, mut unread) = agent_metas(dir)?;
+    unread.extend(without_meta(dir, &metas, &unread));
+    let wanted = format!("session {session}");
+    if unread.is_empty() && !metas.iter().any(|meta| meta.description == wanted) {
+        return Ok(Vec::new());
+    }
+    let root = newest_described(dir, &metas, &wanted)?;
+    let started = |stem: &str| started_at(dir, stem).ok();
+    let older = |stem: &str| {
+        matches!(
+            (started(stem), started(&root.stem)),
+            (Some(own), Some(root)) if own < root
+        )
+    };
+    let now = jiff::Timestamp::now().as_second();
+    let mut agents = Vec::new();
+    for meta in &metas {
+        let mut chain = vec![meta.description.clone()];
+        let mut at = meta;
+        while at.id != root.id && chain.len() <= metas.len() {
+            let Some(parent) = at
+                .parent
+                .as_ref()
+                .and_then(|id| metas.iter().find(|meta| &meta.id == id))
+            else {
+                break;
+            };
+            at = parent;
+            if at.id != root.id {
+                chain.push(at.description.clone());
+            }
+        }
+        if at.id != root.id {
+            let lost = at
+                .parent
+                .as_ref()
+                .filter(|id| !metas.iter().any(|meta| &meta.id == *id))
+                .filter(|_| meta.finished != Finished::Ended && !older(&meta.stem));
+            if let Some(parent) = lost {
+                agents.push(SessionAgent {
+                    started: started(&meta.stem),
+                    stem: meta.stem.clone(),
+                    chain,
+                    end: AgentEnd::Unread(format!(
+                        "has no end, and the agent {parent} above it has no readable .meta.json"
+                    )),
+                });
+            }
+            continue;
+        }
+        let end = if meta.finished == Finished::Ended {
+            AgentEnd::Ended
+        } else {
+            unmarked_end(dir, meta, now).map_or(AgentEnd::Running, AgentEnd::Unread)
+        };
+        agents.push(SessionAgent {
+            started: started(&meta.stem),
+            stem: meta.stem.clone(),
+            chain,
+            end,
+        });
+    }
+    for meta in unread {
+        if !older(&meta.stem) {
+            agents.push(SessionAgent {
+                started: started(&meta.stem),
+                stem: meta.stem,
+                chain: vec!["an agent larch can't name".to_owned()],
+                end: AgentEnd::Unread(meta.error),
+            });
+        }
+    }
+    Ok(agents)
+}
+
+/// Each agent under a session directory with a transcript and no `.meta.json`.
+fn without_meta(dir: &Path, metas: &[AgentMeta], unread: &[UnreadMeta]) -> Vec<UnreadMeta> {
+    super::file_names(&dir.join("subagents"))
+        .iter()
+        .filter_map(|name| name.strip_suffix(".jsonl"))
+        .filter(|stem| stem.starts_with("agent-"))
+        .filter(|stem| !metas.iter().any(|meta| meta.stem == *stem))
+        .filter(|stem| !unread.iter().any(|meta| meta.stem == *stem))
+        .map(|stem| UnreadMeta {
+            stem: stem.to_owned(),
+            id: agent_id(stem).to_owned(),
+            error: "it has no .meta.json".to_owned(),
+        })
+        .collect()
+}
+
 /// The descriptions of every agent under a session directory, read from
 /// their `.meta.json` files alone.
 #[must_use]
@@ -1097,16 +1221,16 @@ pub fn judge(
 }
 
 /// The run's limit in cents: under protocol 2 the run's own `tripwire`
-/// file when it holds one, else the setting.
+/// file when it holds one, else the setting, else the protocol's default.
 #[must_use]
 pub fn limit_cents(run: &Run, settings: &Settings) -> u64 {
-    if run.protocol() == Ok(2)
-        && let Some(cents) =
-            parse_dollars(&run.read(super::ledger::TRIPWIRE)).filter(|cents| *cents > 0)
-    {
-        return cents;
+    if run.protocol() != Ok(2) {
+        return settings.tripwire_cents.unwrap_or(V58_TRIPWIRE_CENTS);
     }
-    settings.tripwire_cents
+    parse_dollars(&run.read(super::ledger::TRIPWIRE))
+        .filter(|cents| *cents > 0)
+        .or(settings.tripwire_cents)
+        .unwrap_or(TRIPWIRE_CENTS)
 }
 
 /// Protocol 2: keep the session's last tripwire lines, for `tripwire` and

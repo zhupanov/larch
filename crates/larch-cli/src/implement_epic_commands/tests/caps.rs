@@ -6,7 +6,7 @@ mod caps_tests {
     use crate::implement_epic_commands::{
         BriefArgs, CheckWorkerArgs, DecideArgs, RoundFetchArgs,
         deciding::decide,
-        round_files::{round_count, round_review},
+        round_files::{round_count, round_review, write_carried},
         steps::{brief_at, check_worker},
     };
     use larch_core::implement_epic::{
@@ -78,6 +78,43 @@ mod caps_tests {
         }
     }
 
+    /// The heads the panel read, its last fix, and the head its check read.
+    const KEPT: &str = "cccccccccccccccccccccccccccccccccccccccc";
+    const FIX: &str = "ffffffffffffffffffffffffffffffffffffffff";
+    const CHECKED: &str = "dddddddddddddddddddddddddddddddddddddddd";
+
+    /// The PR at `head`, its commits from its target `commits`; `FIX` and
+    /// `KEPT` are commits of the project, and `FIX` in `CHECKED`'s history.
+    fn history(world: &World, pr: &str, head: &str, commits: &[&str]) {
+        let project = pr.split(['#', '!']).next().expect("project").to_owned();
+        let mut state = world.forge.state();
+        let change = state.changes.get_mut(pr).expect("pr");
+        change.head = head.to_owned();
+        let base = change.base.clone();
+        state.histories.insert(
+            format!("{project}:{base}...{head}"),
+            commits.iter().map(|id| (*id).to_owned()).collect(),
+        );
+        for (id, parent) in [(KEPT, "0"), (FIX, KEPT)] {
+            state.parents.insert(
+                format!("{project}@{id}"),
+                vec![parent.repeat(40 / parent.len())],
+            );
+        }
+        for (left, right, base) in [(FIX, KEPT, KEPT), (FIX, CHECKED, FIX)] {
+            state
+                .merge_bases
+                .insert(format!("{project}:{left}:{right}"), base.to_owned());
+        }
+        state
+            .histories
+            .insert(format!("{project}:{base}...{KEPT}"), vec![KEPT.to_owned()]);
+        for (id, line) in [(FIX, "fix"), (KEPT, "kept"), (CHECKED, "checked")] {
+            state.trees.insert(id.to_owned(), line.to_owned());
+        }
+        drop(state);
+    }
+
     const CHECK_3: &str = "heads: b\nsettled: none\nlater: none\n## 1. blocking: a (open after round 1)\nraised by: codex\n";
     const CHECK_4: &str = "heads: c\nsettled: none\nlater: none\n## 1. blocking: a (open after round 3)\nraised by: codex\n";
 
@@ -133,19 +170,22 @@ mod caps_tests {
             ("findings-4.md", CHECK_4),
             (
                 "triage-5.md",
-                "reviewers: codex cursor\n## 1. contested: a\nraised: check-1\nseverity: blocking\nfix 1a (check-1): fix a\n",
+                "heads: cccccccccccccccccccccccccccccccccccccccc\nreviewers: codex cursor\n## 1. contested: a\nraised: check-1\nseverity: blocking\nfix 1a (check-1): fix a\n",
             ),
             (
                 "findings-5.md",
                 "heads: c\n## 1. blocking: a\nFix 1a: fix a\nsettled: agreed in round 1\n",
             ),
+            ("answers-5.md", "## 1. fixed in fffffff\n"),
             (
                 "findings-7.md",
-                "heads: d\nsettled: none\nlater: none\n## 1. blocking: a (open after round 5)\n",
+                "heads: dddddddddddddddddddddddddddddddddddddddd\nsettled: none\nlater: none\n## 1. blocking: a (open after round 5)\n",
             ),
         ] {
             fs::write(step_dir.join(name), text).expect(name);
         }
+        let pr = world.run.table().expect("table").get("s1").expect("s1").mr[0].clone();
+        history(world, &pr, CHECKED, &[KEPT, FIX, CHECKED]);
     }
 
     fn args(world: &World, why: &str) -> DecideArgs {
@@ -178,7 +218,7 @@ mod caps_tests {
             );
             assert_eq!(
                 fs::read_to_string(dir(&world).join("decided-7.md")).expect("decided"),
-                format!("## 1. {WHY}\n")
+                format!("## 1. {WHY}\nfix: {FIX} {pr}\n")
             );
             let log = fs::read_to_string(dir(&world).join("log.md")).expect("log");
             assert!(log.contains(&format!(" decided: 7 1 {WHY}\n")), "{log}");
@@ -225,11 +265,12 @@ mod caps_tests {
                 ("after-3.md", "after: 2\n"),
                 (
                     "findings-3.md",
-                    "heads: b\nafter: 2\nsettled: 1\nlater: none\n## 2. blocking: z (new)\n",
+                    "heads: cccccccccccccccccccccccccccccccccccccccc\nafter: 2\nsettled: 1\nlater: none\n## 2. blocking: z (new)\n",
                 ),
             ] {
                 fs::write(step_dir.join(name), text).expect(name);
             }
+            history(&world, &pr, FIX, &[KEPT, FIX]);
             let decided = DecideArgs {
                 dir: step_dir,
                 round: 3,
@@ -237,6 +278,16 @@ mod caps_tests {
                 why: WHY.to_owned(),
                 pr: None,
             };
+            let fault = decide(&decided).expect_err("no last fix");
+            assert!(
+                fault.contains("answers-3.md does not answer finding 2"),
+                "{fault}"
+            );
+            fs::write(
+                dir(&world).join("answers-3.md"),
+                format!("## 2. fixed in {FIX}\n"),
+            )
+            .expect("answers");
             assert_eq!(
                 lines(decide(&decided)),
                 [
@@ -256,6 +307,70 @@ mod caps_tests {
                     .as_str()
                 )
             );
+        }
+    }
+
+    /// #9766: the last fix must be the finding's own, of this PR, made since
+    /// the panel kept the finding, and read by the check that holds it short.
+    #[test]
+    fn decide_refuses_a_fix_that_is_no_repair_of_the_finding() {
+        for kind in KINDS {
+            let (world, pr) = world(kind);
+            kept_and_short(&world);
+            let answers = |text: &str| {
+                fs::write(dir(&world).join("answers-5.md"), text).expect("answers");
+            };
+            let refused = |want: &str| {
+                let fault = decide(&args(&world, "x")).expect_err(want);
+                assert!(fault.contains(want), "want `{want}` in `{fault}`");
+                assert!(!dir(&world).join("decided-7.md").exists());
+                assert_eq!(bodies(&world, &pr), Vec::<String>::new());
+            };
+            answers(&format!("## 2. fixed in {FIX}\n"));
+            refused("answers-5.md does not answer finding 1 once, `fixed in <sha>`");
+            answers(&format!("## 1. fixed in {KEPT}\n"));
+            refused("already, where the finding was kept");
+            answers(&format!("## 1. fixed in {FIX}\n"));
+            history(&world, &pr, CHECKED, &[KEPT, CHECKED]);
+            refused(&format!("is no commit of {pr}"));
+            // The change of the head the finding was kept at, under a new id.
+            {
+                let mut state = world.forge.state();
+                state.trees.insert(FIX.to_owned(), "kept".to_owned());
+                let project = pr.split(['#', '!']).next().expect("project");
+                let parents = state.parents[&format!("{project}@{KEPT}")].clone();
+                state.parents.insert(format!("{project}@{FIX}"), parents);
+                drop(state);
+            }
+            refused("already, where the finding was kept");
+            let landed = "e".repeat(40);
+            history(&world, &pr, CHECKED, &[KEPT, CHECKED]);
+            history(&world, &pr, &landed, &[KEPT, FIX, &landed]);
+            let project = pr.split(['#', '!']).next().expect("project");
+            world
+                .forge
+                .state()
+                .merge_bases
+                .insert(format!("{project}:{FIX}:{CHECKED}"), KEPT.to_owned());
+            refused("which its check read");
+        }
+    }
+
+    /// #9766: a carried decision nothing verified neither skips the proof nor
+    /// is posted, and a carried answer is no last fix.
+    #[test]
+    fn decide_takes_no_carried_copy() {
+        for kind in KINDS {
+            let (world, pr) = world(kind);
+            kept_and_short(&world);
+            write_carried(&dir(&world), &["answers-5.md".to_owned()]).expect("carried");
+            let fault = decide(&args(&world, "x")).expect_err("carried answer");
+            assert!(fault.contains("does not answer finding 1"), "{fault}");
+            fs::write(dir(&world).join("decided-7.md"), "## 1. x\n").expect("decided");
+            write_carried(&dir(&world), &["decided-7.md".to_owned()]).expect("carried");
+            let fault = decide(&args(&world, "x")).expect_err("carried decision");
+            assert!(fault.contains("decided-7.md is a carried copy"), "{fault}");
+            assert_eq!(bodies(&world, &pr), Vec::<String>::new());
         }
     }
 
