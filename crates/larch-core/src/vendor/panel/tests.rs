@@ -427,11 +427,12 @@ mod panel_tests {
             let lost = classify(&ended(1, true, "", error));
             assert_eq!(lost, Outcome::SessionLost, "{error}");
         }
-        // A Cursor chat's id need be no UUID.
+        // A Cursor chat's id need be no UUID, and its case counts.
         for (error, is_lost) in [
             ("chat 'chat-123' not found", true),
             ("Chat chat-123 does not exist", true),
             ("chat 'chat-1234' not found", false),
+            ("chat 'CHAT-123' not found", false),
             ("chat host not found", false),
         ] {
             let cursor = CallEnd {
