@@ -1513,6 +1513,11 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "stop-jobs",
     ),
     CleanInstallCase::new(
+        "clean-install-implement-epic-recover",
+        "implement-epic",
+        "recover",
+    ),
+    CleanInstallCase::new(
         "clean-install-implement-epic-check-worker",
         "implement-epic",
         "check-worker",

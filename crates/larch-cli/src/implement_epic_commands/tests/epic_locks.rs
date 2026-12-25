@@ -657,8 +657,17 @@ mod epic_locks_tests {
             .expect("run.tsv");
             let continuation = run.join("continue.md");
             fs::write(&continuation, CONTINUATION).expect("continuation");
-            let summary = run.join("summary.md");
-            fs::write(&summary, "All done.\n").expect("summary");
+            let set_open = |open| {
+                for issue in self.world.forge.state().issues.values_mut() {
+                    issue.open = open;
+                }
+            };
+            let summary = if verdict == "done" {
+                set_open(false);
+                super::super::loop_ledger::loop_ledger_tests::finished(&run)
+            } else {
+                run.join("summary.md")
+            };
             if verdict == "ask" {
                 fs::write(
                     run.join("waiting.tsv"),
@@ -681,12 +690,15 @@ mod epic_locks_tests {
                 ),
             )
             .expect("hand-back");
-            end_loop(
+            let printed = end_loop(
                 &dir,
                 &lookup(&[("LOOP_PID", pid.to_string())]),
                 &super::super::Pace::fake(0),
             )
-            .expect("end")
+            .expect("end");
+            // For the next loop.
+            set_open(true);
+            printed
         }
     }
 

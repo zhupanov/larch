@@ -1074,7 +1074,7 @@ mod loop_driver_tests {
             assert_eq!(printed[at + 3], "finished 0 -", "{printed:?}");
             assert_eq!(printed[at + 4], "started 0 0.00", "{printed:?}");
             assert!(
-                printed.contains(&"tripwire 20.00 ok".to_owned()),
+                printed.contains(&"tripwire 100.00 ok".to_owned()),
                 "{printed:?}"
             );
             let costs = fixture.costs(&fixture.epic, IDS[0]);
@@ -1132,7 +1132,7 @@ mod loop_driver_tests {
             let verdict = |limit: &str| format!("tripwire {limit} can't tell: {gap}");
             let (code, printed) = fixture.checkpoint(0, "2026-01-01T00:05:00Z");
             assert_eq!(code, 0, "{printed:?}");
-            assert!(printed.contains(&verdict("20.00")), "{printed:?}");
+            assert!(printed.contains(&verdict("100.00")), "{printed:?}");
             // Under a cent is known: no floor to show.
             assert!(printed.contains(&"loop ?".to_owned()), "{printed:?}");
             assert_eq!(
@@ -1145,7 +1145,7 @@ mod loop_driver_tests {
             );
             assert_eq!(wait().code, 0);
             assert!(
-                run.read("trip-lines").contains(&verdict("20.00")),
+                run.read("trip-lines").contains(&verdict("100.00")),
                 "{}",
                 run.read("trip-lines")
             );

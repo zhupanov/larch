@@ -6,9 +6,11 @@ use super::{
     LogArgs, MoveArgs, Outcome, PanelArgs, Run, RunArgs, SetArgs, SettleArgs, SplitArgs, StepArgs,
     StepOnlyArgs, Verb, WaitingAddArgs, WaitingSettleArgs,
     binding::{Pace, is_gitlab, with_forge},
+    carrying::is_past,
     checkpoint::{durable, not_adopted_line, session_start, unadopt},
     finding, named_step, read_file, read_optional_file,
-    recording::StateLock,
+    recording::{StateLock, keep_line},
+    recovering::refuse_hiding,
     version::Identity,
 };
 use larch_core::implement_epic::{
@@ -18,6 +20,7 @@ use larch_core::implement_epic::{
     handback::{
         OwnerHandback, Verdict, WorkerClaim, check_worker as check_counts, compiled, parse_owner,
         record_owner,
+        recording::{RecordLine, digest},
     },
     limit,
     operator_answers::answerable,
@@ -519,7 +522,10 @@ pub fn next(run: &Run) -> Verb {
         None
     };
     let counted = run.counted();
-    let lines = scheduler::next(scheduler::Inputs {
+    let (recovering, held) = super::recovering::held(run)?;
+    let recovering: Vec<String> = recovering.into_iter().collect();
+    let mut lines = scheduler::next(scheduler::Inputs {
+        recovering: &recovering,
         table: &table,
         waiting: &waiting,
         running: &running,
@@ -534,6 +540,9 @@ pub fn next(run: &Run) -> Verb {
             counted: &counted,
         }),
     })?;
+    // The verdict stays last.
+    let verdict = lines.len().saturating_sub(1);
+    lines.splice(verdict..verdict, held);
     Ok(Outcome::ok(lines))
 }
 
@@ -1534,7 +1543,8 @@ pub fn skill_record(args: &StepOnlyArgs) -> Verb {
     let run = Run::open(&args.run)?;
     let protocol = run.protocol()?;
     let dir = run.step_dir(&args.step)?;
-    let text = read_file(&dir.join("handback.md"))?;
+    let file = dir.join("handback.md");
+    let text = read_file(&file)?;
     let handback = skill_step::parse_for(&text, &args.step, protocol)?;
     run.waiting()?;
     let mut lines = Vec::new();
@@ -1583,6 +1593,12 @@ pub fn skill_record(args: &StepOnlyArgs) -> Verb {
             &utc_now(),
         )?
     };
+    let past = table
+        .get(&args.step)
+        .is_some_and(|step| is_past(step.state));
+    if protocol == 2 && past {
+        refuse_hiding(&run, &args.step, text.as_bytes())?;
+    }
     run.save_table(&table)?;
     run.save_lists(&lists)?;
     run.save_waiting(&rows)?;
@@ -1594,6 +1610,15 @@ pub fn skill_record(args: &StepOnlyArgs) -> Verb {
             &path,
             &reports::add_ledger_row(&ledger, &reports::HANDBACK_COLUMNS, &row[1..]),
         )?;
+    }
+    if protocol == 2 {
+        let line = RecordLine {
+            digest: digest(text.as_bytes()),
+            path: file.display().to_string(),
+            verdict: handback.verdict().to_owned(),
+            when: jiff::Timestamp::now(),
+        };
+        keep_line(&dir, &line)?;
     }
     mark_handed_back(&run, &dir)?;
     lines.push(next);
@@ -1628,7 +1653,7 @@ async fn read_pr_states(forge: &dyn RunForge, prs: &[String]) -> (Vec<String>, V
 
 /// The description of the skill step's latest agent: `<step> skill`, or
 /// `<step> skill <n>` for the highest `brief-skill-<n>.md` in its directory.
-fn skill_agent(dir: &Path, step: &str) -> String {
+pub(super) fn skill_agent(dir: &Path, step: &str) -> String {
     brief::description(step, brief::Role::Skill, skill_brief_number(dir))
 }
 
