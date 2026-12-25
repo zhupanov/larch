@@ -116,6 +116,8 @@ mod operator_rules_tests {
             let world = world(kind, &start);
             for private in [
                 "use /Users/me/tools/run.sh\n".to_owned(),
+                "run /Users/me/run.sh now\n".to_owned(),
+                "run `/home/me/run.sh` now\n".to_owned(),
                 format!("log in with ghp_{}\n", "a".repeat(24)),
                 "-----BEGIN RSA PRIVATE KEY-----\n".to_owned(),
             ] {

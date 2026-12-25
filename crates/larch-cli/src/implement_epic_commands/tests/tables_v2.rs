@@ -277,6 +277,8 @@ mod tables_v2_tests {
             let epic = world.forge.state().issues[names(kind).epic].body.clone();
             for private in [
                 "\"use /Users/me/tools/run.sh\" (2026-01-02, step s1)".to_owned(),
+                "\"run /Users/me/run.sh now\" (2026-01-02, step s1)".to_owned(),
+                "\"run /home/me/run.sh\" (2026-01-02, step s1)".to_owned(),
                 format!("\"log in with ghp_{}\"", "a".repeat(24)),
             ] {
                 let why = set(&world, "s1", &format!("note={private}")).expect_err("private");
