@@ -2870,7 +2870,7 @@ pub async fn post_merge_v2(
     let mut own: BTreeMap<String, u32> = BTreeMap::new();
     // The latest retry's new job id of each label: a later retry of the same
     // job replaces it, since the forge lists only the latest jobs.
-    let mut new_jobs: BTreeMap<String, String> = BTreeMap::new();
+    let mut new_jobs: BTreeMap<String, RetriedJob> = BTreeMap::new();
     // After a retry the wait follows the retried pipeline by its id (rule 2).
     let mut followed: Option<String> = None;
     let (verdict, read, retries) = loop {
@@ -2888,13 +2888,15 @@ pub async fn post_merge_v2(
         let elapsed = u64::try_from(pace.now() - start).unwrap_or(0);
         // A retried job has ended once a newer push cancelled it, or a newer
         // run of the same commit replaced its run.
-        let ended = |job: &String| {
-            read.replaced.contains(job) || read.superseded.iter().any(|check| &check.job == job)
+        let ended = |retried: &RetriedJob| {
+            let run = retried.run.as_ref();
+            run.is_some_and(|run| read.replaced.contains(run))
+                || read.superseded.iter().any(|check| check.job == retried.job)
         };
         let latest: Vec<String> = new_jobs
             .values()
-            .filter(|job| !ended(job))
-            .cloned()
+            .filter(|retried| !ended(retried))
+            .map(|retried| retried.job.clone())
             .collect();
         let mut look = ci::post_merge_look(
             &read.checks,
@@ -2920,7 +2922,7 @@ pub async fn post_merge_v2(
             ci::Look::Wait(why) => why,
             ci::Look::Retry(jobs) => {
                 let mine = (&mut own, &mut new_jobs, &mut followed);
-                let at = (project, commit, read.pipeline.as_str());
+                let at = (project, commit, &read);
                 match post_merge_retry(forge, at, jobs, mine, emit).await {
                     Some(unsettled) => unsettled,
                     None => break (CiVerdict::Red, read, retries),
@@ -2969,22 +2971,29 @@ async fn with_tags(
     Ok(Outcome::ok(lines))
 }
 
-/// Post-merge's own retries, each label's count and latest new job id, and
-/// the pipeline the wait follows after a retry.
+/// A job a retry started: its id, and the workflow run it belongs to
+/// (GitHub), kept since a later attempt of the run no longer lists the job.
+pub(super) struct RetriedJob {
+    job: String,
+    run: Option<String>,
+}
+
+/// Post-merge's own retries, each label's count and latest new job, and the
+/// pipeline the wait follows after a retry.
 type OwnRetries<'a> = (
     &'a mut BTreeMap<String, u32>,
-    &'a mut BTreeMap<String, String>,
+    &'a mut BTreeMap<String, RetriedJob>,
     &'a mut Option<String>,
 );
 
-/// Retry one look's failed `jobs` of `pipeline`, each `retried` line to
+/// Retry the failed `jobs` of one look at `read`, each `retried` line to
 /// `emit`. A retry the forge holds back because the run is still going is
 /// said on stderr and asked again at the next poll, no retry spent. `None`
 /// when the forge refuses one otherwise, said on stderr: the red stands.
 /// Else why the wait goes on.
 pub(super) async fn post_merge_retry(
     forge: &dyn RunForge,
-    (project, commit, pipeline): (&str, &str, &str),
+    (project, commit, read): (&str, &str, &DefaultCi),
     jobs: Vec<ci::Check>,
     (own, new_jobs, followed): OwnRetries<'_>,
     emit: &mut (dyn FnMut(&str) + Send),
@@ -2997,11 +3006,14 @@ pub(super) async fn post_merge_retry(
                 emit(&ci::retried_line(&job, new_job.as_deref().unwrap_or("-")));
                 unsettled = ci::Unsettled::RetriedOpen;
                 *own.entry(job.label()).or_default() += 1;
-                if followed.is_none() && !pipeline.is_empty() {
-                    *followed = Some(pipeline.to_owned());
+                if followed.is_none() && !read.pipeline.is_empty() {
+                    *followed = Some(read.pipeline.clone());
                 }
                 match new_job {
-                    Some(id) => new_jobs.insert(job.label(), id),
+                    Some(id) => {
+                        let run = read.runs.get(&job.job).cloned();
+                        new_jobs.insert(job.label(), RetriedJob { job: id, run })
+                    }
                     None => new_jobs.remove(&job.label()),
                 };
             }

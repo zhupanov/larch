@@ -1235,8 +1235,11 @@ impl Look {
         }
     }
 
-    /// This look at `checks` when the jobs `no_rerun` must not be retried: a
-    /// retry of one is a wait while a job still runs, else a red.
+    /// This look at `checks` when the jobs `no_rerun`, those of superseded
+    /// runs, must not be retried: a retry of one is a wait while a job still
+    /// runs, else a red. A red of the infrastructure alone, its retries spent,
+    /// is a wait while one of them still runs, since its run may yet list a
+    /// failure of the code's.
     #[must_use]
     pub fn sparing(self, checks: &[Check], no_rerun: &BTreeSet<String>) -> Self {
         let runs = |check: &Check| matches!(check.state, CheckState::Pending | CheckState::Running);
@@ -1247,6 +1250,16 @@ impl Look {
                 } else {
                     Self::Final(CiVerdict::Red)
                 }
+            }
+            Self::Final(CiVerdict::Red)
+                if checks
+                    .iter()
+                    .all(|check| !check.failed() || check.infra.is_some())
+                    && checks
+                        .iter()
+                        .any(|check| runs(check) && no_rerun.contains(&check.job)) =>
+            {
+                Self::Wait(Unsettled::Running)
             }
             look => look,
         }
@@ -2187,6 +2200,18 @@ mod tests {
             (&checks[..1], &held, Look::Final(CiVerdict::Red)),
         ] {
             assert_eq!(retry.clone().sparing(listed, no_rerun), look);
+        }
+        // With no retry left the red waits for the superseded run alone.
+        let red = Look::Final(CiVerdict::Red);
+        let going = BTreeSet::from([checks[1].job.clone()]);
+        let code = [done("code", Conclusion::Failure), checks[1].clone()];
+        for (listed, no_rerun, look) in [
+            (&checks[..], &going, Look::Wait(Unsettled::Running)),
+            (&checks[..], &held, red.clone()),
+            (&checks[..1], &held, red.clone()),
+            (&code[..], &going, red.clone()),
+        ] {
+            assert_eq!(red.clone().sparing(listed, no_rerun), look);
         }
         assert_eq!(superseded_line("u/r"), "pipeline superseded cancelled u/r");
         assert_eq!(superseded_line(""), "pipeline superseded cancelled -");

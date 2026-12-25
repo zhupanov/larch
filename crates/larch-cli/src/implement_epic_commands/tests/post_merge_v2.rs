@@ -263,7 +263,7 @@ mod post_merge_v2_tests {
         let mut emitted = Vec::new();
         let unsettled = block_on(post_merge_retry(
             world.dyn_forge(),
-            (&project, COMMIT, "1"),
+            (&project, COMMIT, &read("failed", vec![], &[])),
             vec![infra("build", "runner_system_failure")],
             (&mut own, &mut new_jobs, &mut followed),
             &mut |line| emitted.push(line.to_owned()),
@@ -472,6 +472,36 @@ mod post_merge_v2_tests {
     }
 
     #[test]
+    fn an_unfinished_superseded_run_can_still_fail_after_the_retries_ran_out() {
+        let names = names(ForgeKind::GitHub);
+        let world = World::new(ForgeKind::GitHub, names.epic);
+        world.forge.add_project(names.lib);
+        let run = Check {
+            state: CheckState::Running,
+            ..check("run", Conclusion::Success)
+        };
+        let spent = infra("build", "source-fetch");
+        let mut going = superseded(vec![spent.clone(), run], &[("ci/build", 2)]);
+        let ids = going.checks.iter().map(|check| check.job.clone());
+        going.no_rerun = ids.collect();
+        // A failure of the code's own is read with nothing superseded.
+        let ended = DefaultCi {
+            superseded: Vec::new(),
+            ..superseded(
+                vec![spent, check("test", Conclusion::Failure)],
+                &[("ci/build", 2)],
+            )
+        };
+        script(&world, names.lib, vec![going, ended]);
+        let (result, emitted) = wait(&world, names.lib);
+        assert_eq!(emitted, [""; 0]);
+        let lines = result.expect("post-merge").lines;
+        assert!(lines[0].starts_with("pipeline red failed "));
+        let late = |line: &String| line.starts_with("failed test-1 ci/test ");
+        assert!(lines.iter().any(late), "{lines:?}");
+    }
+
+    #[test]
     fn a_retried_job_whose_run_was_replaced_is_no_longer_waited_for() {
         let names = names(ForgeKind::GitHub);
         for (replaced, code) in [(true, 0), (false, 3)] {
@@ -483,9 +513,10 @@ mod post_merge_v2_tests {
             };
             let mut green = github(vec![check("build", Conclusion::Success)]);
             if replaced {
-                green.replaced.insert("build-1-retried".to_owned());
+                green.replaced.insert("7".to_owned());
             }
-            let failed = github(vec![infra("build", "system-failure")]);
+            let mut failed = github(vec![infra("build", "system-failure")]);
+            failed.runs.insert("build-1".to_owned(), "7".to_owned());
             script(&world, names.lib, vec![failed, green]);
             let (result, emitted) = wait(&world, names.lib);
             assert_eq!(emitted.len(), 1);

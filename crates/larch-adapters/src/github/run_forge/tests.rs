@@ -2969,23 +2969,29 @@ mod github_run_forge_tests {
     }
 
     #[test]
-    fn the_jobs_of_a_replaced_push_run_are_named_apart() {
+    fn a_replaced_push_run_is_named_and_its_jobs_are_not_read() {
         crate::runtime::LarchRuntime::new()
             .expect("runtime")
             .block_on(async {
                 let cancellation = crate::runtime::Cancellation::new();
                 let runs = [push_run(2, "success"), push_run(1, "failure")];
-                let jobs = vec![
-                    (JOBS_1, json!([job_of(10, "a", "failure")])),
-                    (JOBS_2, json!([job_of(20, "a", "success")])),
-                ];
-                let (service, _) = scripted(head_answers(&runs, jobs));
+                let jobs = vec![(JOBS_2, json!([job_of(20, "a", "success")]))];
+                let mut answers = head_answers(&runs, jobs);
+                answers.push(("GET", JOBS_1, 500, json!({})));
+                let (service, log) = scripted(answers);
                 let read = GitHubRunForge::new(&service, &cancellation)
                     .default_ci("o/r", "h1", "main", None)
                     .await
                     .expect("read")
                     .expect("CI");
-                assert_eq!(read.replaced, BTreeSet::from(["10".to_owned()]));
+                assert_eq!(read.replaced, BTreeSet::from(["1".to_owned()]));
+                let run = ("20".to_owned(), "2".to_owned());
+                assert_eq!(read.runs, BTreeMap::from([run]));
+                let sent = log.lock().expect("log").clone();
+                assert!(
+                    !sent.iter().any(|line| line.contains("runs/1/")),
+                    "{sent:?}"
+                );
                 let jobs: Vec<&str> = read.checks.iter().map(|check| check.job.as_str()).collect();
                 assert_eq!(jobs, ["20"]);
             });

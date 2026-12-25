@@ -56,7 +56,7 @@ use std::{
 
 mod workflow_runs;
 use workflow_runs::{
-    RunChecks, newer_push, newest_runs, only_pull, run_check, unlisted_head, unlisted_heads,
+    RunChecks, newer_push, newest_runs, only_pull, run_check, run_id, unlisted_head, unlisted_heads,
 };
 
 /// What the edit history of an issue or a comment is read from.
@@ -1643,13 +1643,7 @@ impl<'a> GitHubRunForge<'a> {
         let mut read = DefaultCi::default();
         let mut groups = Vec::new();
         let (newest, replaced) = newest_runs(runs);
-        if default_branch {
-            for run in &replaced {
-                let jobs = self.run_jobs(&repository, run).await?;
-                read.replaced
-                    .extend(jobs.iter().map(|job| job_check("", job, &[]).job));
-            }
-        }
+        read.replaced = replaced.iter().filter_map(run_id).collect();
         for run in newest {
             let group = self.run_checks(&repository, run, default_branch).await?;
             if default_branch {
@@ -1681,6 +1675,10 @@ impl<'a> GitHubRunForge<'a> {
                 read.superseded.extend(group.supersede());
                 let left = group.checks.iter().map(|check| check.job.clone());
                 read.no_rerun.extend(left);
+            }
+            if let Some(id) = run_id(&group.run) {
+                let jobs = group.checks.iter().map(|check| check.job.clone());
+                read.runs.extend(jobs.map(|job| (job, id.clone())));
             }
             read.checks.extend(group.checks);
         }

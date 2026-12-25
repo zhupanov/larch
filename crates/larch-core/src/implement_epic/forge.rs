@@ -932,8 +932,11 @@ pub struct DefaultCi {
     /// The ids of the `checks` whose workflow run a newer push replaced
     /// (GitHub): a rerun could cancel the newer run, so none is retried.
     pub no_rerun: BTreeSet<String>,
-    /// The ids of the jobs of runs a newer run of the same commit replaced
-    /// (GitHub), which `checks` no longer lists.
+    /// The id of the workflow run each of the `checks` that is a job belongs
+    /// to, by job id (GitHub).
+    pub runs: BTreeMap<String, String>,
+    /// The ids of the workflow runs a newer run of the same commit replaced
+    /// (GitHub), whose jobs `checks` no longer lists.
     pub replaced: BTreeSet<String>,
 }
 

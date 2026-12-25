@@ -125,6 +125,13 @@ pub fn run_check(workflow: &str, run: &Value) -> Option<Check> {
     Some(job_check(workflow, &own, &[]))
 }
 
+/// A workflow run's id.
+#[must_use]
+pub fn run_id(run: &Value) -> Option<String> {
+    let id = run.get("id").and_then(Value::as_u64)?;
+    Some(id.to_string())
+}
+
 fn completed(run: &Value) -> bool {
     text(run, "status") == "completed"
 }
