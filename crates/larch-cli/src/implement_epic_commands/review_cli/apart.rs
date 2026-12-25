@@ -8,7 +8,8 @@
 //! own, which no other call removes.
 
 use super::{
-    BUSY_EXIT, FAILED_EXIT, Outcome, Request, Staged, Target, Verb, file_names, read_file,
+    BUSY_EXIT, FAILED_EXIT, Outcome, Request, Staged, Target, UNCONFIRMED_EXIT, Verb, file_names,
+    read_file,
 };
 use crate::implement_epic_commands::{Run, cleaning, locks};
 use larch_core::{
@@ -48,6 +49,8 @@ pub(super) enum Unheld {
     /// The session or the answer there is not confirmed as the PR's: the call
     /// earns its retry.
     Unconfirmed(String),
+    /// The answer, this file, is there and not on the PR as far as known.
+    Unposted(String),
 }
 
 impl Unheld {
@@ -56,6 +59,10 @@ impl Unheld {
         let (line, code) = match self {
             Self::Kept(file) => (format!("kept {file}"), 0),
             Self::Busy(line) => (line, BUSY_EXIT),
+            Self::Unposted(file) => return Ok(super::unconfirmed_outcome(lines, &file)),
+            Self::Unconfirmed(why) if lines.iter().any(|line| line.starts_with("pending ")) => {
+                (format!("pending {why}"), UNCONFIRMED_EXIT)
+            }
             Self::Unconfirmed(why) => (format!("failed {why}"), FAILED_EXIT),
             Self::Failed(why) => return Err(why),
         };

@@ -71,15 +71,28 @@ mod panel_sessions_tests {
     fn writer_records_read_back_only_in_their_form() {
         let writer = Writer::new("codex", "t-1");
         assert_eq!(writer.text(), "codex t-1\n");
+        assert_eq!(writer.owing_text(), "codex t-1\nowed\n");
+        assert_eq!(Writer::parse(&writer.owing_text()).as_ref(), Some(&writer));
+        assert_eq!(
+            Writer::parse_owing(&writer.owing_text()).as_ref(),
+            Some(&writer)
+        );
+        assert_eq!(Writer::parse_owing(&writer.text()), None);
         assert_eq!(Writer::parse(&writer.text()), Some(writer));
         assert_eq!(Writer::parse("codex\n"), None);
         assert_eq!(Writer::parse("Codex t-1\n"), None);
         assert_eq!(Writer::parse("codex t 1\n"), None);
         assert_eq!(Writer::parse("codex t-1\nextra\n"), None);
+        assert_eq!(Writer::parse("codex t-1\nowed\nextra\n"), None);
         assert_eq!(
             writer_file("findings-1-codex.md"),
             ".findings-1-codex.md.writer"
         );
+        assert_eq!(
+            written_answer(".findings-1-codex.md.writer"),
+            Some("findings-1-codex.md")
+        );
+        assert_eq!(written_answer("findings-1-codex.md"), None);
     }
 
     #[test]

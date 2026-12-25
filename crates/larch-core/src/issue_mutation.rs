@@ -141,6 +141,7 @@ pub struct IssueMutationError {
     reason: &'static str,
     unreachable: bool,
     denied: bool,
+    refused: bool,
 }
 
 impl IssueMutationError {
@@ -151,6 +152,7 @@ impl IssueMutationError {
             reason,
             unreachable: false,
             denied: false,
+            refused: false,
         }
     }
 
@@ -163,6 +165,7 @@ impl IssueMutationError {
             reason,
             unreachable: true,
             denied: false,
+            refused: false,
         }
     }
 
@@ -175,7 +178,22 @@ impl IssueMutationError {
             reason,
             unreachable: false,
             denied: true,
+            refused: true,
         }
+    }
+
+    /// Mark the write as one the forge refused, or that was never sent: it did
+    /// not land. Without the mark its outcome is not known.
+    #[must_use]
+    pub const fn not_written(mut self) -> Self {
+        self.refused = true;
+        self
+    }
+
+    /// Return whether the write is known not to have landed.
+    #[must_use]
+    pub const fn is_not_written(&self) -> bool {
+        self.refused
     }
 
     /// Return the stable machine-readable refusal reason.

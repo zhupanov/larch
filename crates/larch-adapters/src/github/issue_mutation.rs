@@ -276,11 +276,11 @@ impl<'service> IssueMutationOwner<'service> {
         issue: u64,
         body: &str,
     ) -> Result<GitHubComment, IssueMutationError> {
-        authorize(authorization)?;
+        authorize(authorization).map_err(IssueMutationError::not_written)?;
         if issue == 0 {
-            return Err(IssueMutationError::new("invalid-identity"));
+            return Err(IssueMutationError::new("invalid-identity").not_written());
         }
-        let redacted = redact_issue_text_outbound(body)?;
+        let redacted = redact_issue_text_outbound(body).map_err(IssueMutationError::not_written)?;
         let _mutation = self.service.mutation_lock.lock().await;
         let written = self
             .service
@@ -292,7 +292,15 @@ impl<'service> IssueMutationOwner<'service> {
                 } else {
                     "comment-write-failed"
                 };
-                mutation_error_for(reason, &error)
+                let failed = mutation_error_for(reason, &error);
+                // Refused with a status, a rate limit's among them, or not sent.
+                let refused = error.kind() == GitHubOperationErrorKind::InvalidInput
+                    || matches!(error.status(), Some(400..=499) if error.status() != Some(408));
+                if refused {
+                    failed.not_written()
+                } else {
+                    failed
+                }
             })?;
         let echoed = verify_comment_read_back(written, &redacted, repository, issue, None)?;
         self.read_comment_back(cancellation, repository, issue, echoed.id, &redacted)

@@ -1262,6 +1262,9 @@ pub trait RunForge: Send + Sync {
     /// authors: [`Comment::trusted`] is always false. For a caller that reads
     /// [`RunForge::access_level`] of the authors it needs.
     fn unjudged_comments<'a>(&'a self, target: &'a str) -> RunFuture<'a, Vec<Comment>>;
+    /// Post a comment: its id. A failure of kind [`FailureKind::Timeout`] or
+    /// [`FailureKind::Other`] does not say whether it is there; one of any other
+    /// kind says that it is not.
     fn post_comment<'a>(&'a self, target: &'a str, body: &'a str) -> RunFuture<'a, String>;
     fn edit_comment<'a>(&'a self, target: &'a str, id: &'a str, body: &'a str)
     -> RunFuture<'a, ()>;
