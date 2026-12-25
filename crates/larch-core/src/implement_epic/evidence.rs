@@ -407,13 +407,12 @@ impl Evidence<Answered> {
         self.rows().iter().filter(theirs).count()
     }
 
-    /// The newest open answer to `asked`.
+    /// The newest answer to `asked`, while it is open. An older one left open
+    /// is superseded: an earlier larch could take the question the epic shows
+    /// redacted for another, and settle it with an answer of its own (#9870).
     #[must_use]
     pub fn to(&self, asked: &Occurrence) -> Option<Checked<'_, Answered>> {
-        self.rows()
-            .iter()
-            .rposition(|row| row.open() && asked.answered(row))
-            .map(|index| self.checked(index))
+        self.last(asked).filter(|answer| answer.open())
     }
 
     /// The newest answer to `asked`, used or not.

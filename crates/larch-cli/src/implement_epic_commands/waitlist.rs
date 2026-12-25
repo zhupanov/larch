@@ -125,12 +125,11 @@ pub fn ask_once(run: &Run, holds: &[String], why: &str) -> Result<String, String
         if row.kind != WaitingKind::Question || !shown_as(&asked, &row.why) {
             continue;
         }
-        // The epic may show another question's words as it shows these.
-        let same = row.why == asked
-            || match &dir {
-                Some(dir) => occurrence(dir, Some(&run.dir), &row)?.asks(&row.reference, &asked),
-                None => false,
-            };
+        // The epic may show another question in these words, redacted.
+        let same = match &dir {
+            Some(dir) => occurrence(dir, Some(&run.dir), &row)?.worded(&asked),
+            None => row.why == asked,
+        };
         if same {
             listed = Some(row);
             break;

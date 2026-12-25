@@ -16,8 +16,7 @@ use larch_core::implement_epic::{
     blocks::key_started,
     evidence::Evidence,
     operator_answers::{
-        Answered, Asked, Bound, ISSUED, Issued, Occurrence, answerable, parse_issued,
-        render_issued, shown_as,
+        Answered, Asked, Bound, ISSUED, Issued, Occurrence, answerable, parse_issued, render_issued,
     },
     table::{WaitingKind, WaitingRow, parse_list, parse_waiting_for},
     timeline::parse_timeline,
@@ -183,8 +182,10 @@ fn took_over(run: &Path, row: &WaitingRow) -> Result<bool, String> {
 }
 
 /// The occurrence of the question or person `row` that `run`, when there is
-/// one, lists: as issued, else, for a row of an earlier larch, as the runs
-/// whose own lists have it show, which is then recorded. When more than one
+/// one, lists: as issued and, for a row of an earlier larch, as the runs
+/// whose own lists have it show, which is then recorded. An earlier larch may
+/// have issued it only in the words the epic shows, so the lists are read for
+/// a row issued too, and add the words not yet recorded. When more than one
 /// of them may have asked it, they may be askings apart: its run is then the
 /// loop directory, which no answer or binding of theirs names.
 ///
@@ -197,18 +198,16 @@ pub(super) fn occurrence(
 ) -> Result<Occurrence, String> {
     let _lock = RecordLock::take(dir.join(ISSUED_LOCK), "questions", &row.reference)?;
     let mut issued = read_issued(dir)?;
-    if let Some(known) = Occurrence::of(&issued, row) {
-        return Ok(known);
-    }
+    let before = issued.clone();
+    // The words a row issued already is recorded in stay as recorded.
+    let known = Occurrence::of(&issued, row).is_some();
     let mut listing = Vec::new();
     let mut asking = 0;
     for path in runs(dir)? {
         // The run that asked it lists it as it was, not as the epic shows it.
-        let own = listed(&path)?.into_iter().find(|own| {
-            let mut shown = own.clone();
-            shown.why.clone_from(&row.why);
-            shown == *row && shown_as(&own.why, &row.why)
-        });
+        let name = path.display().to_string();
+        let mut own = listed(&path)?.into_iter();
+        let own = own.find(|own| Issued::new(&name, own).shows(row));
         if own.is_some() || run == Some(path.as_path()) {
             asking += u32::from(!took_over(&path, row)?);
             listing.push((path, own.unwrap_or_else(|| row.clone())));
@@ -217,7 +216,9 @@ pub(super) fn occurrence(
     for (path, own) in &listing {
         let run = if asking > 1 { dir } else { path };
         let own = Issued::new(&run.display().to_string(), own);
-        if !issued.contains(&own) {
+        let told = |had: &Issued| had.question == own.question && had.shows(&own.row());
+        let told = known && before.iter().any(told);
+        if !told && !issued.contains(&own) {
             issued.push(own);
         }
     }
@@ -226,7 +227,9 @@ pub(super) fn occurrence(
         let run = run.unwrap_or(dir).display().to_string();
         issued.push(Issued::new(&run, row));
     }
-    write_atomic(&dir.join(ISSUED), &render_issued(&issued))?;
+    if issued != before {
+        write_atomic(&dir.join(ISSUED), &render_issued(&issued))?;
+    }
     Occurrence::of(&issued, row)
         .ok_or_else(|| format!("{}: {} has no wording", dir.display(), row.reference))
 }
