@@ -21,7 +21,7 @@ mod lifts_tests {
     };
     use larch_core::implement_epic::{
         forge::{ChangeState, ForgeKind, Mergeability},
-        operator_answers::{ANSWERED_HEADER, BOUND, BOUND_HEADER},
+        operator_answers::{ANSWERED_HEADER_60, BOUND, BOUND_HEADER},
         table::{StateTable, Step, StepKind, StepState, WaitingKind, WaitingRow},
     };
     use larch_test_support::CallHook;
@@ -789,7 +789,8 @@ mod lifts_tests {
             settle(&run, "p", None).expect_err("no answer yet");
             record_answer(&dir, "p", "not yet", None, &Pace::fake(0)).expect("a new answer");
             assert_eq!(settle(&run, "p", None), Ok(vec!["settled\tp".to_owned()]));
-            assert_eq!(file(&dir.join("settling")), "");
+            let marks = file(&dir.join("settling"));
+            assert_eq!(marks.matches("p\t").count(), 1, "until published: {marks}");
         }
     }
 
@@ -844,6 +845,79 @@ mod lifts_tests {
             let log = file(&run.join("steps/s1/log.md"));
             assert_eq!(log.matches(" answer: q1 ").count(), 1, "{log}");
             assert!(log.contains(" answer: q1 holds s1: Not now."), "{log}");
+        }
+    }
+
+    /// #9782: a lift's settle stopped after any of its writes takes no other
+    /// answer, of the operator's words or a standing grant, and run again
+    /// writes only what is missing.
+    #[test]
+    fn a_lift_cut_short_after_any_write_takes_no_other_answer() {
+        for kind in KINDS {
+            for on_grant in [false, true] {
+                for written in 0..=7 {
+                    let (looped, run) = running(kind);
+                    let (dir, five) = (looped.dir(), pr(kind, 5));
+                    add(&run, "-", "s1", "Lift it?", Some(&five)).expect("bound");
+                    if on_grant {
+                        let app = names(kind).app;
+                        let words = format!("lift approvals for {app}");
+                        give(&dir, app, &words, &Pace::fake(0)).expect("grant");
+                    } else {
+                        grant(&looped, "q1", "lift", "lift");
+                    }
+                    // In the order the settle writes them.
+                    let kept = if on_grant {
+                        [
+                            dir.join("settling"),
+                            run.join("lifts"),
+                            dir.join(BOUND),
+                            dir.join("granted.tsv"),
+                            run.join("steps/s1/log.md"),
+                            run.join("parked"),
+                            run.join("waiting.tsv"),
+                        ]
+                    } else {
+                        [
+                            dir.join("settling"),
+                            run.join("lifts"),
+                            run.join("steps/s1/log.md"),
+                            run.join("parked"),
+                            dir.join("answered.tsv"),
+                            dir.join(BOUND),
+                            run.join("waiting.tsv"),
+                        ]
+                    };
+                    let before = kept.each_ref().map(|path| fs::read_to_string(path).ok());
+                    settle(&run, "q1", Some(&five)).expect("lifted");
+                    for (path, text) in kept.iter().zip(&before).skip(written) {
+                        match text {
+                            Some(text) => fs::write(path, text).expect("as before"),
+                            None => fs::remove_file(path).expect("not there"),
+                        }
+                    }
+                    if written == kept.len() {
+                        settle(&run, "q1", Some(&five)).expect_err("settled");
+                        continue;
+                    }
+                    // Nothing was begun for a grant before its mark.
+                    if written > 0 || !on_grant {
+                        for given in [None, Some("lift"), Some("hold")] {
+                            let why = record_answer(&dir, "q1", "hold", given, &Pace::fake(0))
+                                .expect_err("a second answer");
+                            assert!(why.contains("answered already"), "{written}: {why}");
+                        }
+                    }
+                    settle(&run, "q1", Some(&five))
+                        .unwrap_or_else(|why| panic!("{on_grant} {written}: {why}"));
+                    assert!(!file(&run.join("waiting.tsv")).contains("q1"));
+                    assert_eq!(file(&run.join("lifts")).lines().count(), 1);
+                    assert_one_ask_then_answer(&file(&run.join("steps/s1/log.md")));
+                    let answers = file(&dir.join("answered.tsv")).lines().count();
+                    assert_eq!(answers, if on_grant { 0 } else { 2 });
+                    assert!(!file(&dir.join(BOUND)).trim_end().ends_with("\t-"));
+                }
+            }
         }
     }
 
@@ -948,7 +1022,7 @@ mod lifts_tests {
         assert_ne!(first, second);
         let dir = looped.dir();
         let since = "2026-01-01T00:00:00Z";
-        let mut answered = format!("{ANSWERED_HEADER}\n");
+        let mut answered = format!("{ANSWERED_HEADER_60}\n");
         let mut marks = String::new();
         for n in 0..ROWS {
             writeln!(

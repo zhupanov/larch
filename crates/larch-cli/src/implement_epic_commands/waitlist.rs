@@ -6,7 +6,7 @@ use super::{
     Outcome, Run, RunArgs, Verb, WaitingAddArgs,
     binding::Pace,
     issuing::Numbering,
-    operator_answers::{drop_marks, settling},
+    operator_answers::{consume, drop_marks, hold_run_ledger, settling},
     recording::StateLock,
     steps::{dashed, keep_count, park, parked, questions_given, step_local, step_status},
 };
@@ -612,6 +612,7 @@ pub async fn check(forge: &dyn RunForge, run: &Run) -> Result<Vec<String>, Strin
         // The ledger lock comes before the state lock.
         let ledger = match &found {
             Checked::Retire(obsolete) => Some(obsolete.hold(&Pace::real()).await?),
+            Checked::Settle(_) if row.kind == WaitingKind::Person => hold_run_ledger(run).await?,
             _ => None,
         };
         let lock = StateLock::take(run, "waiting-check")?;
@@ -633,6 +634,10 @@ pub async fn check(forge: &dyn RunForge, run: &Run) -> Result<Vec<String>, Strin
                 lines.push(format!("released {} {}", row.reference, released.join(",")));
             }
             Checked::Settle(how) => {
+                // The closed issue does what the operator's answer would.
+                if row.kind == WaitingKind::Person {
+                    consume(run, &row)?;
+                }
                 // Closed before its row leaves, under one lock: a retry that
                 // comes between finds the step finished and holds nothing.
                 if row.kind == WaitingKind::Person

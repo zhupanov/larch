@@ -681,6 +681,7 @@ mod tripwire_v2_tests {
                 first.epic,
                 first.run(),
                 &key,
+                None,
             ));
             assert_eq!(own, ["carried 0 rows of 0 sessions"]);
             // Session 2 carries session 1's step rows, not its session
@@ -715,14 +716,15 @@ mod tripwire_v2_tests {
     /// one item of 24.00, over the limit of 20.00, while the question is the
     /// same one, and two items under it when an earlier larch gave a second
     /// question that ref. A new question of the second session takes neither.
+    /// It is so too when the first session's row lacks its first request's
+    /// time: that session tells whose work it is.
     #[test]
     fn work_on_two_questions_of_one_ref_is_two_items() {
-        for (kind, continued) in [
-            (ForgeKind::GitHub, true),
-            (ForgeKind::GitHub, false),
-            (ForgeKind::GitLab, true),
-            (ForgeKind::GitLab, false),
-        ] {
+        let cases = [(true, true), (true, false), (false, true), (false, false)];
+        for (kind, (continued, timed)) in KINDS
+            .into_iter()
+            .flat_map(|kind| cases.map(|case| (kind, case)))
+        {
             let first = Session::new(kind, Some(2), DOLLARS_25 / 50);
             first.run().write("tripwire", "100.00\n").expect("limit");
             let ask = |run: &Run| {
@@ -741,6 +743,20 @@ mod tripwire_v2_tests {
             work_on_q1(first.run(), "2027-01-01T00:03");
             let priced = first.checkpoint();
             assert_eq!(priced.code, 0, "{:?}", priced.lines);
+            if !timed {
+                let mut state = first.world.forge.state();
+                let epic = state.issues.get_mut(first.epic).expect("epic");
+                let row = "\t2027-01-01T00:03:00Z\t2027-01-01T00:03:30Z\t";
+                let costs = epic.comments.iter_mut();
+                let costs = costs.filter(|comment| comment.body.contains(row));
+                let mut lacking = 0;
+                for comment in costs {
+                    comment.body = comment.body.replace(row, "\t-\t2027-01-01T00:03:30Z\t");
+                    lacking += 1;
+                }
+                drop(state);
+                assert_eq!(lacking, 1, "the row of @q1");
+            }
             let (_, second, transcripts) = second_session(&first);
             let mut rows = second.waiting().expect("rows");
             assert_eq!(rows.len(), 1, "the epic lists q1");
@@ -753,6 +769,7 @@ mod tripwire_v2_tests {
                     first.epic,
                     &second,
                     &second.session().1,
+                    None,
                 ));
             }
             work_on_q1(&second, "2027-02-01T00:03");
@@ -804,6 +821,7 @@ mod tripwire_v2_tests {
                 first.epic,
                 &second,
                 "20261231T000000Z",
+                None,
             ));
             let rejected = "carried unread session 20251230T000000Z: 1 lines rejected";
             assert!(carried.contains(&rejected.to_owned()), "{carried:?}");
@@ -824,6 +842,7 @@ mod tripwire_v2_tests {
                 first.epic,
                 &second,
                 "20261231T000000Z",
+                None,
             ));
             assert_eq!(unread.len(), 1, "{unread:?}");
             assert!(unread[0].starts_with("carried unread "), "{unread:?}");
@@ -874,6 +893,7 @@ mod tripwire_v2_tests {
                 first.epic,
                 &second,
                 "20261231T000000Z",
+                None,
             ));
             let missing = "carried unread session 20251229T000000Z: no costs comment";
             assert_eq!(
@@ -945,6 +965,7 @@ mod tripwire_v2_tests {
                 first.epic,
                 &third,
                 "20261231T000000Z",
+                None,
             ));
             assert!(
                 carried.len() == 1 && carried[0].ends_with(" of 2 sessions"),

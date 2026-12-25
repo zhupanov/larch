@@ -2173,7 +2173,7 @@ pub fn settle_two(
         super::waitlist::park_new(run, &mut parked, &row.holds)?;
         used()?;
         run.save_waiting(&rows)?;
-        if asks {
+        if asks && answer.is_none() {
             super::operator_answers::drop_marks(run, reference)?;
         }
         Ok(row)

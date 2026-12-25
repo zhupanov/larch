@@ -14,6 +14,7 @@ use super::{
     locks::{EpicLocks, hold_blocking, unlock, write_line},
     looping::loop_dir,
     operator_answers::{hold_ledger, owed, reopen},
+    origins::UNMATCHED,
     read_file,
     steps::check_continuation_file,
     write_atomic,
@@ -37,7 +38,10 @@ use larch_core::implement_epic::{
         SessionHandback, SessionVerdict, no_run_line, parse_session_for, raise_line,
         tab_question_line, tripped_line,
     },
-    operator_answers::{ASKED, Occurrence, answerable, asked_rows, parse_asked, render_asked},
+    operator_answers::{
+        ASKED, Answered, Occurrence, answerable, asked_rows, in_answers_md, parse_asked,
+        render_asked,
+    },
     panel_pins::{Cli, ReviewerProbe},
     records::{gather, parse_costs, to_cents},
     settings::{ENV_PREFIX, dollars, parse_dollars, parse_protocol},
@@ -812,10 +816,12 @@ fn kept_limit(dir: &Path) -> String {
 }
 
 /// What the next session is told of the operator's words: `answers.md`, and
-/// each answer no settle has finished with, whoever it was given to before
-/// (#9782): to a question of the epic's `state`, to one whose session ended
-/// before it published it, or to one of the last end's `asked.tsv`. Empty
-/// when there is nothing.
+/// each answer no published settle has finished with, whoever it was given to
+/// before (#9782): to a question of the epic's `state`, to one whose session
+/// ended before it published it, or to one of the last end's `asked.tsv`. The
+/// question entries of `answers.md` are given only so, from the ledger: one
+/// that no such question owns is withheld, and says so. Empty when there is
+/// nothing.
 fn delivery(dir: &Path, state: Option<&blocks::DurableState>) -> Result<String, String> {
     let answers = super::granting::read_ledger(&dir.join("answers.md"))?;
     let open = state.map_or(&[][..], |state| &state.waiting);
@@ -825,15 +831,24 @@ fn delivery(dir: &Path, state: Option<&blocks::DurableState>) -> Result<String, 
     }
     reopen(dir, &listed)?;
     let mut asked: Vec<Occurrence> = listed.into_iter().map(|(_, asked)| asked).collect();
-    let has = |step: &str| state.is_some_and(|state| state.table.get(step).is_some());
-    for row in unpublished(dir, open, &has)? {
+    let unfinished = |step: &str| state.is_some_and(|state| state.table.unfinished(step));
+    for row in unpublished(dir, None, open, &unfinished)? {
         asked.push(occurrence(dir, None, &row)?);
     }
     for row in parse_asked(&super::granting::read_ledger(&dir.join(ASKED))?)? {
-        asked.push(occurrence_asked(dir, &row)?);
+        // The session lists the asking found above, not this one.
+        if !asked.iter().any(|own| own.reference == row.reference) {
+            asked.push(occurrence_asked(dir, &row)?);
+        }
     }
-    let owed = owed(dir, &asked, &answers)?;
-    Ok(answers + &owed)
+    let (mut given, untold) = Evidence::<Answered>::read(dir)?.parted(&answers);
+    let owed = owed(dir, &asked, "")?;
+    for reference in untold {
+        if !in_answers_md(&owed, &reference) && !in_answers_md(&given, &reference) {
+            let _ = write!(given, "#### {reference}\n\nUnmatched: {UNMATCHED}\n\n");
+        }
+    }
+    Ok(given + &owed)
 }
 
 /// Where session `session` reads what it is `given`: a path, or `none`.

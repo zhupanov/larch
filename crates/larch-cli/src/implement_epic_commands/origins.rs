@@ -258,7 +258,7 @@ fn failure(run: &Run, row: &Reported, text: &str) -> Option<Result<(String, Stri
 }
 
 /// Why an answer with a listed question's ref and words is not its own.
-const UNMATCHED: &str = "an answer to a question of the same ref and words is recorded, and nothing shows that it was given to this one: ask the operator again";
+pub(super) const UNMATCHED: &str = "an answer to a question of the same ref and words is recorded, and nothing shows that it was given to this one: ask the operator again";
 
 pub fn inbox(args: &InboxArgs) -> Verb {
     let run = Run::open(&args.run)?;

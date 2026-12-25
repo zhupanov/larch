@@ -12,7 +12,9 @@ use super::{
     granting::{read_ledger, rewrite},
     issuing::occurrence,
     ledger::{RUN_TSV, read_pairs},
-    operator_answers::{LedgerLock, hold_ledger, hold_ledger_async, pending},
+    operator_answers::{
+        LedgerLock, hold_ledger, hold_ledger_async, lift_begun, mark_settle, pending,
+    },
     recording::StateLock,
     steps::{dashed, keep_count, park, settle_reads},
     waitlist::{add_row_locked, approved_at, finish_ask, held_table},
@@ -232,7 +234,9 @@ pub fn settle(run: &Run, reference: &str, pr: &str, pace: &Pace) -> Verb {
     let (step, head) = agreed_head(&table, &row.holds, pr).map_err(refused)?;
     let answered = Evidence::<Answered>::read(&dir)?;
     let asked = occurrence(&dir, Some(&run.dir), &row).map_err(refused)?;
-    if pending(&dir, &answered, &asked).map_err(refused)?.is_some() {
+    if pending(&dir, &answered, &asked).map_err(refused)?.is_some()
+        && !lift_begun(&dir, &run.dir, &asked).map_err(refused)?
+    {
         return Err(refused(format!(
             "a settle of {reference} was cut short after it used the answer: finish it without --lift"
         )));
@@ -276,7 +280,10 @@ pub fn settle(run: &Run, reference: &str, pr: &str, pace: &Pace) -> Verb {
     lines.push(format!("lift\t{pr}\t{head}"));
     finish_ask(run, &lock, &row).map_err(refused)?;
     // The row leaves last, once its lift and answer are recorded: a settle
-    // cut short is made again and writes only what is missing.
+    // cut short is made again and writes only what is missing. Its mark comes
+    // first: until the row is gone, the question takes no other answer.
+    let used = if answer.open() { &now } else { &answer.used };
+    mark_settle(&dir, &run.dir.display().to_string(), &row, used, true)?;
     rewrite(&lift)?;
     for line in &logs {
         log_answer(run, line)?;
@@ -284,7 +291,7 @@ pub fn settle(run: &Run, reference: &str, pr: &str, pace: &Pace) -> Verb {
     keep_count(run, reference)?;
     parked.retain(|step| !already.contains(step));
     park(run, &mut already, &parked)?;
-    rewrite(&answered.using(&answer, &now))?;
+    rewrite(&answered.using(&answer, used))?;
     if let Some(next) = bound.using(&binding, &now) {
         rewrite(&next)?;
     }
@@ -580,6 +587,7 @@ fn settle_on_grant(
         .map_err(|why| format!("{no_answer}, and {why}"))?;
     finish_ask(run, lock, row)?;
     let now = utc_now();
+    mark_settle(dir, &run.dir.display().to_string(), row, &now, true)?;
     rewrite(&lifts.by_grant(&grant, &binding))?;
     if let Some(next) = bound.using(&binding, &now) {
         rewrite(&next)?;

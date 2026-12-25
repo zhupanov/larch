@@ -1203,10 +1203,13 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
 
     // ---- Questions and answers ledger (#9159) ------------------------------
 
+    /// When [`waiting`]'s rows were asked.
+    const SINCE: &str = "2026-01-01T00:00:00Z";
+
     fn waiting(run: &Path, rows: &[(&str, &str, &str)]) {
         let mut text = "kind\tref\tholds\tsince\twhy\n".to_owned();
         for (kind, reference, why) in rows {
-            let _ = writeln!(text, "{kind}\t{reference}\t-\t2026-01-01T00:00:00Z\t{why}");
+            let _ = writeln!(text, "{kind}\t{reference}\t-\t{SINCE}\t{why}");
         }
         fs::write(run.join("waiting.tsv"), text).expect("waiting");
     }
@@ -1287,7 +1290,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
                     answered.starts_with(&format!("{ANSWERED_HEADER}\n{row}")),
                     "{answered}"
                 );
-                assert!(answered.ends_with("\tLift o/r#5?\n"), "{answered}");
+                assert!(answered.contains("\tLift o/r#5?\t"), "{answered}");
                 assert!(grant(&looped, "q1", "lift", Some("lift")).is_err(), "twice");
             }
         }
@@ -1468,7 +1471,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
             assert_eq!(
                 file(&looped.dir(), "answered.tsv"),
                 format!(
-                    "{ANSWERED_HEADER}\n{shown}\tq2\t-\t-\t-\t-\tGo ahead: merge it first.\t{MERGE}\n"
+                    "{ANSWERED_HEADER}\n{shown}\tq2\t-\t-\t-\t-\tGo ahead: merge it first.\t{MERGE}\t{SINCE}\tquestion -\tGo ahead: merge it first.\n"
                 )
             );
             assert_eq!(
@@ -1618,7 +1621,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
             assert_eq!(
                 file(&dir, "answered.tsv"),
                 format!(
-                    "{ANSWERED_HEADER}\n{}\tq1\t-\t-\t-\t-\tLeft.\tWhich way?\n",
+                    "{ANSWERED_HEADER}\n{}\tq1\t-\t-\t-\t-\tLeft.\tWhich way?\t{SINCE}\tquestion -\tLeft.\n",
                     run.display()
                 )
             );
@@ -1703,7 +1706,9 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
             );
             assert_eq!(
                 file(&looped.dir(), "answered.tsv"),
-                format!("{ANSWERED_HEADER}\n{shown}\tp1\t-\t-\t-\t-\tSigned.\tSign the release.\n")
+                format!(
+                    "{ANSWERED_HEADER}\n{shown}\tp1\t-\t-\t-\t-\tSigned.\tSign the release.\t{SINCE}\tperson\tSigned.\n"
+                )
             );
             assert_eq!(
                 answer(&looped, "p1", "again"),
@@ -1751,7 +1756,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
             );
             assert!(!looped.dir().join("answers.md").exists());
             assert!(file(&looped.dir(), "answered.tsv").ends_with(&format!(
-                "{}\tp2\t-\t-\t-\t-\tTagged.\tTag it.\n",
+                "{}\tp2\t-\t-\t-\t-\tTagged.\tTag it.\t{SINCE}\tperson\tTagged.\n",
                 next.display()
             )),);
         }

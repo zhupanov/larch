@@ -7,8 +7,9 @@
 //! Every function here is pure; the CLI owns the files and the ledger lock.
 
 use super::ledger::cell_text;
-use super::table::{WaitingKind, WaitingRow, project_of};
+use super::table::{WaitingKind, WaitingRow, list, project_of};
 use super::timeline::is_full_sha;
+use super::waiting::question_number;
 use std::fmt::Write as _;
 
 /// The questions the last `loop-end` kept, in the loop directory.
@@ -18,7 +19,10 @@ pub const ANSWERED: &str = "answered.tsv";
 /// The loop's ledger lock, in the loop directory.
 pub const LEDGER_LOCK: &str = "ledger.lock";
 pub const ASKED_HEADER: &str = "ref\tholds\tquestion\trun";
-pub const ANSWERED_HEADER: &str = "run\tref\tgrant\tpr\thead\tused\tanswer\tquestion";
+pub const ANSWERED_HEADER: &str =
+    "run\tref\tgrant\tpr\thead\tused\tanswer\tquestion\tsince\tscope\twords";
+/// The header an earlier larch wrote: its rows name no asking and no words.
+pub const ANSWERED_HEADER_60: &str = "run\tref\tgrant\tpr\thead\tused\tanswer\tquestion";
 
 /// One row of `asked.tsv`.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -64,6 +68,45 @@ pub fn holds_text(holds: &[String]) -> String {
     }
 }
 
+/// What an answer to a row covers, beside its words: its kind, and for a
+/// question the steps it holds, in order. What a person row holds follows its
+/// step's note, and its answer releases none of it.
+#[must_use]
+pub fn scope(kind: WaitingKind, holds: &[String]) -> String {
+    if kind != WaitingKind::Question {
+        return kind.as_str().to_owned();
+    }
+    let mut holds = holds.to_vec();
+    holds.sort_unstable();
+    format!("{} {}", kind.as_str(), holds_text(&holds))
+}
+
+/// `text` as one cell that [`from_cell`] gives back whole.
+fn to_cell(text: &str) -> String {
+    text.replace('\\', "\\\\")
+        .replace('\t', "\\t")
+        .replace('\n', "\\n")
+        .replace('\r', "\\r")
+}
+
+/// The text [`to_cell`] made `cell` of.
+fn from_cell(cell: &str) -> String {
+    let mut text = String::new();
+    let mut chars = cell.chars();
+    while let Some(next) = chars.next() {
+        text.push(match next {
+            '\\' => match chars.next() {
+                Some('t') => '\t',
+                Some('n') => '\n',
+                Some('r') => '\r',
+                other => other.unwrap_or(next),
+            },
+            next => next,
+        });
+    }
+    text
+}
+
 /// Render `asked.tsv`.
 #[must_use]
 pub fn render_asked(rows: &[Asked]) -> String {
@@ -102,8 +145,15 @@ pub struct Answered {
     pub head: String,
     /// `-` while the answer is open; the settle's time once it is used.
     pub used: String,
+    /// The answer on one line.
     pub answer: String,
     pub question: String,
+    /// When the question it answers was asked; `-` when not recorded.
+    pub since: String,
+    /// The question's [`scope`]; `-` when not recorded.
+    pub scope: String,
+    /// The answer as given, by [`to_cell`]; `-` when not recorded.
+    words: String,
 }
 
 impl Answered {
@@ -119,6 +169,20 @@ impl Answered {
             used: "-".to_owned(),
             answer: cell_text(answer),
             question: cell_text(question),
+            since: "-".to_owned(),
+            scope: "-".to_owned(),
+            words: to_cell(answer),
+        }
+    }
+
+    /// The answer as the operator gave it, or on one line when an earlier
+    /// larch recorded it.
+    #[must_use]
+    pub fn words(&self) -> String {
+        if self.words == "-" {
+            self.answer.clone()
+        } else {
+            from_cell(&self.words)
         }
     }
 
@@ -143,21 +207,25 @@ pub fn render_answered(rows: &[Answered]) -> String {
                 &row.used,
                 &row.answer,
                 &row.question,
+                &row.since,
+                &row.scope,
+                &row.words,
             ]
         }),
     )
 }
 
-/// Read `answered.tsv`; empty text holds no row.
+/// Read `answered.tsv`, an earlier larch's too; empty text holds no row.
 ///
 /// # Errors
-/// Refuses another header, a row of another width, an empty cell, or a grant
-/// that its PR, head or answer contradicts.
+/// Refuses another header, a row of another width, an empty cell, a grant
+/// that its PR, head or answer contradicts, or words that are not the answer.
 pub fn parse_answered(text: &str) -> Result<Vec<Answered>, String> {
-    parsed(text, ANSWERED, ANSWERED_HEADER, |cells| match cells {
+    let row = |cells: &[String], [since, scope, words]: [&String; 3]| match cells {
         [run, reference, grant, pr, head, used, answer, question]
-            if all_given(&[run, reference, used, answer, question])
-                && answer_agrees(grant, pr, head, answer) =>
+            if all_given(&[run, reference, used, answer, question, since, scope, words])
+                && answer_agrees(grant, pr, head, answer)
+                && (words == "-" || cell_text(&from_cell(words)) == *answer) =>
         {
             Some(Answered {
                 run: run.clone(),
@@ -168,8 +236,21 @@ pub fn parse_answered(text: &str) -> Result<Vec<Answered>, String> {
                 used: used.clone(),
                 answer: answer.clone(),
                 question: question.clone(),
+                since: since.clone(),
+                scope: scope.clone(),
+                words: words.clone(),
             })
         }
+        _ => None,
+    };
+    if text.lines().next() == Some(ANSWERED_HEADER_60) {
+        let none = "-".to_owned();
+        return parsed(text, ANSWERED, ANSWERED_HEADER_60, |cells| {
+            row(cells, [&none, &none, &none])
+        });
+    }
+    parsed(text, ANSWERED, ANSWERED_HEADER, |cells| match cells {
+        [first @ .., since, scope, words] => row(first, [since, scope, words]),
         _ => None,
     })
 }
@@ -443,7 +524,7 @@ impl Carry {
 /// Every question the epic's runs issued (#9782), in the loop directory. A
 /// row stays once the question is settled, so no later one takes its ref.
 pub const ISSUED: &str = "questions.tsv";
-pub const ISSUED_HEADER: &str = "ref\tsince\trun\tquestion";
+pub const ISSUED_HEADER: &str = "ref\tsince\tkind\tholds\trun\tquestion";
 
 /// One row of `questions.tsv`: `run` listed the row `reference`.
 ///
@@ -454,30 +535,76 @@ pub const ISSUED_HEADER: &str = "ref\tsince\trun\tquestion";
 pub struct Issued {
     pub reference: String,
     pub since: String,
+    pub kind: WaitingKind,
+    pub holds: Vec<String>,
     pub run: String,
     pub question: String,
+}
+
+impl Issued {
+    /// `row` as `run` lists it.
+    #[must_use]
+    pub fn new(run: &str, row: &WaitingRow) -> Self {
+        Self {
+            reference: row.reference.clone(),
+            since: row.since.clone(),
+            kind: row.kind,
+            holds: row.holds.clone(),
+            run: run.to_owned(),
+            question: cell_text(&row.why),
+        }
+    }
+
+    /// The row as it was listed.
+    #[must_use]
+    pub fn row(&self) -> WaitingRow {
+        WaitingRow {
+            kind: self.kind,
+            reference: self.reference.clone(),
+            holds: self.holds.clone(),
+            since: self.since.clone(),
+            why: self.question.clone(),
+        }
+    }
 }
 
 /// Render `questions.tsv`.
 #[must_use]
 pub fn render_issued(rows: &[Issued]) -> String {
+    let cells: Vec<[String; 2]> = rows
+        .iter()
+        .map(|row| [row.kind.as_str().to_owned(), holds_text(&row.holds)])
+        .collect();
     render(
         ISSUED_HEADER,
-        rows.iter()
-            .map(|row| vec![&row.reference, &row.since, &row.run, &row.question]),
+        rows.iter().zip(&cells).map(|(row, [kind, holds])| {
+            vec![
+                &row.reference,
+                &row.since,
+                kind,
+                holds,
+                &row.run,
+                &row.question,
+            ]
+        }),
     )
 }
 
 /// Read `questions.tsv`; empty text holds no row.
 ///
 /// # Errors
-/// Refuses another header, a row of another width or an empty cell.
+/// Refuses another header, a row of another width, an empty cell, or a kind
+/// the operator doesn't answer.
 pub fn parse_issued(text: &str) -> Result<Vec<Issued>, String> {
     parsed(text, ISSUED, ISSUED_HEADER, |cells| match cells {
-        [reference, since, run, question] if all_given(&[reference, since, run, question]) => {
+        [reference, since, kind, holds, run, question]
+            if all_given(&[reference, since, holds, run, question]) =>
+        {
             Some(Issued {
                 reference: reference.clone(),
                 since: since.clone(),
+                kind: WaitingKind::parse(kind).filter(|kind| answerable(*kind))?,
+                holds: list(holds),
                 run: run.clone(),
                 question: question.clone(),
             })
@@ -488,56 +615,78 @@ pub fn parse_issued(text: &str) -> Result<Vec<Issued>, String> {
 
 /// One asking of a question or person row.
 ///
-/// It is its ref and wording, when it was asked, and the runs that listed it. A session that takes the row over
-/// keeps all of them. Another row of the same ref and wording is another
-/// occurrence, and no answer or binding of one is the other's.
+/// It is its ref, wording and [`scope`], when it was asked, and the runs that
+/// listed it. A session that takes the row over keeps all of them. Another
+/// row of the same ref and wording is another occurrence, and no answer or
+/// binding of one is the other's.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Occurrence {
     pub reference: String,
     pub question: String,
     /// `-` when nothing establishes it.
     pub since: String,
+    pub scope: String,
     /// The issuing run first; never empty.
     runs: Vec<String>,
 }
 
 impl Occurrence {
-    /// The occurrence of `reference` asking `question` at `since` that
-    /// `issued` holds, else `None`.
+    /// The occurrence of `row` that `issued` holds, else `None`.
     #[must_use]
-    pub fn of(issued: &[Issued], reference: &str, since: &str, question: &str) -> Option<Self> {
-        let question = cell_text(question);
+    pub fn of(issued: &[Issued], row: &WaitingRow) -> Option<Self> {
+        let question = cell_text(&row.why);
+        let scope = scope(row.kind, &row.holds);
         let runs: Vec<String> = issued
             .iter()
-            .filter(|row| {
-                row.reference == reference && row.since == since && row.question == question
+            .filter(|own| {
+                own.reference == row.reference
+                    && own.since == row.since
+                    && own.question == question
+                    && self::scope(own.kind, &own.holds) == scope
             })
-            .map(|row| row.run.clone())
+            .map(|own| own.run.clone())
             .collect();
         (!runs.is_empty()).then(|| Self {
-            reference: reference.to_owned(),
+            reference: row.reference.clone(),
             question,
-            since: since.to_owned(),
+            since: row.since.clone(),
+            scope,
             runs,
         })
     }
 
     /// The occurrence that `asked` names by its run. Without one in `issued`
-    /// only what that very run was told is its own.
+    /// only what that very run was told is its own, and when `issued` has the
+    /// question with another scope, not even that: its run is then `unknown`.
     #[must_use]
-    pub fn asked(issued: &[Issued], asked: &Asked) -> Self {
+    pub fn asked(issued: &[Issued], asked: &Asked, unknown: &str) -> Self {
         let question = cell_text(&asked.question);
-        issued
+        let kind = if question_number(&asked.reference).is_some() {
+            WaitingKind::Question
+        } else {
+            WaitingKind::Person
+        };
+        let scope = scope(kind, &list(&asked.holds));
+        let theirs: Vec<&Issued> = issued
             .iter()
-            .rfind(|row| {
-                row.reference == asked.reference && row.run == asked.run && row.question == question
+            .filter(|own| {
+                own.reference == asked.reference && own.run == asked.run && own.question == question
             })
-            .and_then(|row| Self::of(issued, &row.reference, &row.since, &row.question))
+            .collect();
+        theirs
+            .iter()
+            .rfind(|own| self::scope(own.kind, &own.holds) == scope)
+            .and_then(|own| Self::of(issued, &own.row()))
             .unwrap_or_else(|| Self {
                 reference: asked.reference.clone(),
                 question,
                 since: "-".to_owned(),
-                runs: vec![asked.run.clone()],
+                scope,
+                runs: vec![if theirs.is_empty() {
+                    asked.run.clone()
+                } else {
+                    unknown.to_owned()
+                }],
             })
     }
 
@@ -552,6 +701,20 @@ impl Occurrence {
     #[must_use]
     pub fn is(&self, run: &str, reference: &str, question: &str) -> bool {
         self.asks(reference, question) && self.runs.iter().any(|own| own == run)
+    }
+
+    /// Whether `answer` was given to this occurrence. One that records the
+    /// asking it answers must agree with it. One that doesn't, and was used
+    /// before this was asked, went to an earlier asking of the same run.
+    #[must_use]
+    pub fn answered(&self, answer: &Answered) -> bool {
+        self.is(&answer.run, &answer.reference, &answer.question)
+            && (answer.scope == "-" || answer.scope == self.scope)
+            && if answer.since == "-" {
+                answer.open() || answer.used >= self.since
+            } else {
+                self.since == "-" || answer.since == self.since
+            }
     }
 
     /// Whether a row has this occurrence's ref and wording, whoever's it is.
@@ -767,31 +930,82 @@ mod tests {
     }
 
     #[test]
-    fn an_occurrence_is_its_ref_its_time_and_the_runs_that_listed_it() {
-        let row = |since: &str, run: &str| Issued {
-            reference: "q1".to_owned(),
-            since: since.to_owned(),
-            run: run.to_owned(),
-            question: "Go on?".to_owned(),
+    fn an_answer_keeps_its_words_and_an_earlier_ledger_is_read() {
+        let given = "Go ahead:\tmerge\r\n\nit \\n first.\n";
+        let row = Answered::new("/r/1", "q3", given, "Merge it?");
+        let text = render_answered(std::slice::from_ref(&row));
+        assert_eq!(text.lines().count(), 2, "{text}");
+        let read = parse_answered(&text).expect("answered");
+        assert_eq!(read[0].words(), given);
+        assert!(parse_answered(&text.replace("Go ahead:\\t", "Hold:\\t")).is_err());
+        let old = format!("{ANSWERED_HEADER_60}\n/r/1\tq3\t-\t-\t-\t-\tGo on.\tWhy?\n");
+        let read = parse_answered(&old).expect("an earlier larch's");
+        assert_eq!(read[0].words(), "Go on.");
+        assert_eq!((&*read[0].since, &*read[0].scope), ("-", "-"));
+        assert_eq!(parse_answered(&render_answered(&read)), Ok(read));
+        assert!(parse_answered(&old.replace(ANSWERED_HEADER_60, ANSWERED_HEADER)).is_err());
+    }
+
+    #[test]
+    fn an_occurrence_is_its_ref_its_time_its_scope_and_the_runs_that_listed_it() {
+        let listed = |since: &str, holds: &[&str]| {
+            let mut row = row(WaitingKind::Question, "q1", holds, "Go\ton?");
+            row.since = since.to_owned();
+            row
         };
-        let rows = [row("t1", "/r/1"), row("t1", "/r/2"), row("t2", "/r/3")];
+        let rows = [
+            Issued::new("/r/1", &listed("t1", &["a", "b"])),
+            Issued::new("/r/2", &listed("t1", &["a", "b"])),
+            Issued::new("/r/3", &listed("t2", &[])),
+        ];
         assert_eq!(parse_issued(&render_issued(&rows)), Ok(rows.to_vec()));
-        assert!(parse_issued(&format!("{ISSUED_HEADER}\nq1\t\t/r\tWhy?\n")).is_err());
-        let first = Occurrence::of(&rows, "q1", "t1", "Go\ton?").expect("the first");
+        for bad in [
+            "q1\t\tquestion\t-\t/r\tWhy?",
+            "q1\tt\tapproval\t-\t/r\tWhy?",
+        ] {
+            assert!(parse_issued(&format!("{ISSUED_HEADER}\n{bad}\n")).is_err());
+        }
+        let first = Occurrence::of(&rows, &listed("t1", &["b", "a"])).expect("the first");
         assert_eq!(first.origin(), "/r/1");
         assert!(first.is("/r/2", "q1", "Go on?"));
         assert!(!first.is("/r/3", "q1", "Go on?"), "asked again");
         assert!(!first.is("/r/2", "q1", "Go on"));
-        assert_eq!(Occurrence::of(&rows, "q1", "t3", "Go on?"), None);
-        let asked = |run: &str| Asked {
-            reference: "q1".to_owned(),
-            holds: "-".to_owned(),
-            question: "Go on?".to_owned(),
-            run: run.to_owned(),
+        assert_eq!(Occurrence::of(&rows, &listed("t3", &["a", "b"])), None);
+        assert_eq!(Occurrence::of(&rows, &listed("t1", &["a"])), None);
+        let asked = |run: &str, holds: &str| {
+            let asked = Asked {
+                reference: "q1".to_owned(),
+                holds: holds.to_owned(),
+                question: "Go on?".to_owned(),
+                run: run.to_owned(),
+            };
+            Occurrence::asked(&rows, &asked, "/loop")
         };
-        assert_eq!(Occurrence::asked(&rows, &asked("/r/2")), first);
-        let unknown = Occurrence::asked(&rows, &asked("/r/9"));
+        assert_eq!(asked("/r/2", "a,b"), first);
+        let unknown = asked("/r/9", "a,b");
         assert!(unknown.is("/r/9", "q1", "Go on?") && !unknown.is("/r/1", "q1", "Go on?"));
+        assert_eq!(asked("/r/2", "a,b,c").origin(), "/loop", "another scope");
+
+        let answer = |since: &str, scope: &str, used: &str| {
+            let mut answer = Answered::new("/r/1", "q1", "Yes", "Go on?");
+            (answer.since, answer.scope) = (since.to_owned(), scope.to_owned());
+            used.clone_into(&mut answer.used);
+            answer
+        };
+        for (since, scope, used, own) in [
+            ("t1", "question a,b", "-", true),
+            ("t0", "question a,b", "-", false),
+            ("t1", "question a", "-", false),
+            ("-", "-", "-", true),
+            ("-", "-", "t0", false),
+            ("-", "-", "t2", true),
+        ] {
+            assert_eq!(
+                first.answered(&answer(since, scope, used)),
+                own,
+                "{since} {used}"
+            );
+        }
     }
 
     #[test]
