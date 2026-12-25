@@ -694,9 +694,10 @@ fn spawn_child_with_files(
 /// Spawn one `cargo` call of the release build, as the leader of its own
 /// process group.
 ///
-/// [`ProcessRequest`] cannot carry it: the runner adds ambient variables to
-/// every child, and this build may see only `environment`. Output goes to
-/// stderr. [`crate::runtime::shutdown_child`] stops the returned child with every
+/// [`ProcessRequest`] cannot carry it: it takes only typed
+/// [`ChildEnvironment`] names and closed programs, while this build passes
+/// free-form names and sends its output to stderr.
+/// [`crate::runtime::shutdown_child`] stops the returned child with every
 /// process below it.
 ///
 /// # Errors
@@ -769,6 +770,15 @@ fn open_output_file(path: &ConfinedPath) -> io::Result<File> {
 }
 
 fn copy_allowed_environment(command: &mut Command, request: &ProcessRequest) {
+    if !request.has_given_environment_only() {
+        inherit_environment(command, request);
+    }
+    for (key, value) in request.environment() {
+        command.env(key.name(), value);
+    }
+}
+
+fn inherit_environment(command: &mut Command, request: &ProcessRequest) {
     for key in ChildEnvironment::production() {
         if let Some(value) = env::var_os(key.name()) {
             command.env(key.name(), value);
@@ -792,9 +802,6 @@ fn copy_allowed_environment(command: &mut Command, request: &ProcessRequest) {
         if let Some(value) = env::var_os(name) {
             command.env(key.name(), value);
         }
-    }
-    for (key, value) in request.environment() {
-        command.env(key.name(), value);
     }
 }
 

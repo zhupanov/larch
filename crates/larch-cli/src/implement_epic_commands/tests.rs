@@ -81,6 +81,7 @@ mod settle;
 mod show;
 mod skill_reports;
 mod skill_version;
+mod spied_clis;
 mod split_start;
 mod tables_v2;
 mod timeline;

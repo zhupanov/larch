@@ -177,8 +177,8 @@ clone with a tracked-file change, and an ignored file at, under or above a path
 the reviewed head changes, compared byte by byte, because the checkout would
 overwrite it. The CLI's environment is
 cleared and given only `PATH`, `HOME`, `USER`, `LOGNAME`, `LANG`, `LC_ALL`,
-`TMPDIR`, `OPENAI_API_KEY`, and `CURSOR_API_KEY` when set, plus
-`NO_OPEN_BROWSER=1`.
+and `TMPDIR` when set, `NO_OPEN_BROWSER=1`, and at most the one key its own
+login takes. See [Reviewer panel credentials](supply-chain-credentials-and-services.md#reviewer-panel-credentials).
 
 The reviewer's answer is untrusted vendor output. `review-cli` keeps only the
 block between the answer markers, checks it against the staged heads and its

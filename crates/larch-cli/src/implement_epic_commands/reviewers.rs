@@ -70,10 +70,12 @@ pub fn probe(pins: &PanelPins, limits: &ProbeLimits) -> Result<Vec<ReviewerProbe
         &BTreeMap::new(),
         super::bindings::env_os,
         |runtime, config, reviewers| {
+            let (environment, _) = super::review_cli::call_environment();
             let context = PanelProbeContext {
                 reviewers,
                 retry_limits: config.retry_limits,
                 limits,
+                environment: &environment,
             };
             let runner = TokioProcessRunner::new(Arc::new(NoopProcessObserver));
             runtime.block_on(probe_panel(&runner, pins, context, &Cancellation::new()))

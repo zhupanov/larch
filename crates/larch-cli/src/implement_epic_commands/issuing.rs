@@ -182,8 +182,10 @@ fn took_over(run: &Path, row: &WaitingRow) -> Result<bool, String> {
 }
 
 /// The occurrence of the question or person `row` that `run`, when there is
-/// one, lists: as issued, else, for a row of an earlier larch, as the runs
-/// whose own lists have it show, which is then recorded. When more than one
+/// one, lists: as issued and, for a row of an earlier larch, as the runs
+/// whose own lists have it show, which is then recorded. An earlier larch may
+/// have issued it only in the words the epic shows, so the lists are read for
+/// a row issued too, and add the words not yet recorded. When more than one
 /// of them may have asked it, they may be askings apart: its run is then the
 /// loop directory, which no answer or binding of theirs names.
 ///
@@ -196,25 +198,38 @@ pub(super) fn occurrence(
 ) -> Result<Occurrence, String> {
     let _lock = RecordLock::take(dir.join(ISSUED_LOCK), "questions", &row.reference)?;
     let mut issued = read_issued(dir)?;
-    if let Some(known) = Occurrence::of(&issued, row) {
-        return Ok(known);
-    }
+    let before = issued.clone();
+    // The words a row issued already is recorded in stay as recorded.
+    let known = Occurrence::of(&issued, row).is_some();
     let mut listing = Vec::new();
     let mut asking = 0;
     for path in runs(dir)? {
-        if listed(&path)?.contains(row) || run == Some(path.as_path()) {
+        // The run that asked it lists it as it was, not as the epic shows it.
+        let name = path.display().to_string();
+        let mut own = listed(&path)?.into_iter();
+        let own = own.find(|own| Issued::new(&name, own).shows(row));
+        if own.is_some() || run == Some(path.as_path()) {
             asking += u32::from(!took_over(&path, row)?);
-            listing.push(path);
+            listing.push((path, own.unwrap_or_else(|| row.clone())));
         }
     }
-    if asking > 1 {
-        listing = vec![dir.to_path_buf()];
-    } else if listing.is_empty() {
-        listing.push(run.unwrap_or(dir).to_path_buf());
+    for (path, own) in &listing {
+        let run = if asking > 1 { dir } else { path };
+        let own = Issued::new(&run.display().to_string(), own);
+        let told = |had: &Issued| had.question == own.question && had.shows(&own.row());
+        let told = known && before.iter().any(told);
+        if !told && !issued.contains(&own) {
+            issued.push(own);
+        }
     }
-    let shown = listing.iter().map(|path| path.display().to_string());
-    issued.extend(shown.map(|run| Issued::new(&run, row)));
-    write_atomic(&dir.join(ISSUED), &render_issued(&issued))?;
+    // Listed nowhere, or in words that two askings may share.
+    if Occurrence::of(&issued, row).is_none() {
+        let run = run.unwrap_or(dir).display().to_string();
+        issued.push(Issued::new(&run, row));
+    }
+    if issued != before {
+        write_atomic(&dir.join(ISSUED), &render_issued(&issued))?;
+    }
     Occurrence::of(&issued, row)
         .ok_or_else(|| format!("{}: {} has no wording", dir.display(), row.reference))
 }
@@ -286,13 +301,29 @@ pub(super) fn unpublished(
     Ok(found)
 }
 
-/// The occurrence a row of `asked.tsv` names.
+/// The occurrence a row of `asked.tsv` names: that of the row its run is
+/// recorded as listing, or its own list has, reconciled as [`occurrence`]
+/// does. An answer may come after an upgrade and before the next session.
 ///
 /// # Errors
-/// Names `questions.tsv` when it can't be read.
+/// As [`occurrence`].
 pub(super) fn occurrence_asked(dir: &Path, asked: &Asked) -> Result<Occurrence, String> {
+    let issued = read_issued(dir)?;
+    let run = Path::new(&asked.run);
+    let row = match asked.row_in(&issued) {
+        None if runs(dir)?.iter().any(|own| own == run) => {
+            let rows = listed(run)?;
+            let rows = rows.iter().filter(|row| answerable(row.kind));
+            let own: Vec<Issued> = rows.map(|row| Issued::new(&asked.run, row)).collect();
+            asked.row_in(&own)
+        }
+        row => row,
+    };
+    if let Some(row) = row {
+        return occurrence(dir, Some(run), &row);
+    }
     let unknown = dir.display().to_string();
-    Ok(Occurrence::asked(&read_issued(dir)?, asked, &unknown))
+    Ok(Occurrence::asked(&issued, asked, &unknown))
 }
 
 /// The `ask` of a question in a session's timeline.
