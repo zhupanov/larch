@@ -63,9 +63,10 @@ async fn lower(
     named: &BTreeSet<String>,
 ) -> Result<Option<String>, String> {
     let project = project_of(&change.reference).unwrap_or_default();
+    let target = change.base.as_str();
     let under = |other: &ChangeRequest| {
         other.reference != change.reference
-            && other.branch == change.base
+            && other.branch == target
             && other.source_project.as_deref() == Some(project)
     };
     for pr in named.iter().filter(|pr| project_of(pr) == Some(project)) {

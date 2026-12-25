@@ -222,7 +222,8 @@ pub(super) async fn drop_foreign(
         .into_iter()
         .map(|pr| (pr, true))
         .collect();
-    for record in inputs::records(step, &selection.files).collect::<Vec<_>>() {
+    let read = selection.files.clone();
+    for record in inputs::records(step, &read) {
         for pr in record.references() {
             if !of_step.contains_key(&pr) {
                 let is = check_pr(run, &pr).is_ok()

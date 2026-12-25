@@ -1157,10 +1157,11 @@ fn before<'a>(
     (tally, known)
 }
 
-/// Whether [`settle`] takes `party`'s vote of discussion `k` of round `round`,
-/// among `files`, by the round's triage: an expected party's, with a ballot for
-/// each open item and known fixes. A fault of another party's file is none of
-/// this one's. While the first discussion is incomplete, what is open in the
+/// Whether [`settle`] takes `party`'s vote of discussion `k` of round `round`.
+///
+/// By the round's triage among `files` it is an expected party's, with a ballot
+/// for each open item and known fixes. A fault of another party's file is none
+/// of this one's. While the first discussion is incomplete, what is open in the
 /// second is unknown, and its ballots need only be of contested items.
 #[must_use]
 pub fn takes_vote(round: u32, k: u32, party: &str, files: &BTreeMap<String, String>) -> bool {
