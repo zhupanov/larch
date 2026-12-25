@@ -12,7 +12,13 @@ use super::identity::ObjectSource;
 pub use super::landing::Change;
 pub use super::ops::ChildStatus;
 pub use super::settings::MergeMethod;
-use std::{collections::BTreeMap, fmt, future::Future, pin::Pin, sync::OnceLock};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+    future::Future,
+    pin::Pin,
+    sync::OnceLock,
+};
 
 /// Which forge's semantics apply.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -920,6 +926,18 @@ pub struct DefaultCi {
     pub checks: Vec<Check>,
     /// Each job label's retries the forge already lists.
     pub retries: BTreeMap<String, u32>,
+    /// The jobs a newer push of the same workflow cancelled (GitHub), kept
+    /// out of `checks`, each `url` its workflow run's page.
+    pub superseded: Vec<Check>,
+    /// The ids of the `checks` whose workflow run a newer push replaced
+    /// (GitHub): a rerun could cancel the newer run, so none is retried.
+    pub no_rerun: BTreeSet<String>,
+    /// The id of the workflow run each of the `checks` that is a job belongs
+    /// to, by job id (GitHub).
+    pub runs: BTreeMap<String, String>,
+    /// The ids of the workflow runs a newer run of the same commit replaced
+    /// (GitHub), whose jobs `checks` no longer lists.
+    pub replaced: BTreeSet<String>,
 }
 
 /// A commit as read by a possibly short id: its full id and its parents,
@@ -1242,7 +1260,8 @@ pub trait RunForge: Send + Sync {
     /// The default branch's own CI of `commit` (protocol 2's `post-merge`):
     /// on GitLab the pipeline on `branch`, no tag's or merge request's; on
     /// GitHub the check runs of the runs pushed to the repository's default
-    /// branch, and the commit's statuses. `None` when there is none.
+    /// branch, the newest of each workflow, and the commit's statuses.
+    /// `None` when there is none.
     /// `pipeline`, the id an earlier read gave, reads that pipeline again by
     /// its id (GitLab, after a retry); GitHub has no such id and ignores it.
     fn default_ci<'a>(
