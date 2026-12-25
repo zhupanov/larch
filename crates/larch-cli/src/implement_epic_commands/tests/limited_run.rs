@@ -8,7 +8,7 @@ mod limited_run_tests {
     use super::super::{World, lines, names};
     use crate::implement_epic_commands::{
         COUNTED_FILE, CheckpointArgs, LIMIT_FILE, Run, RunArgs, StepArgs,
-        allowance::{COUNTED_COPY, check_issued},
+        allowance::{COUNTED_COPY, LIMIT_BEFORE, check_issued},
         checkpoint::checkpoint_verb,
         ledger::{FIRST, RUN_TSV, read_pairs, resume_tail},
         recording::StateLock,
@@ -980,6 +980,164 @@ mod limited_run_tests {
                 assert_eq!(kept.matches(LIMIT_NOTE).count(), 1);
                 assert_closed(&run, why);
                 assert_unknown(&stop(&looped, 1, &run, "blocked"), why);
+            }
+        }
+    }
+
+    fn set_body(looped: &Loop, body: String) {
+        let mut state = looped.world.forge.state();
+        state.issues.get_mut(looped.epic).expect("epic").body = body;
+    }
+
+    /// The limit line of a description.
+    fn limit_line(body: &str) -> &str {
+        body.lines()
+            .find(|line| line.starts_with("Limit: "))
+            .expect("limit line")
+    }
+
+    /// A start under way in the run a second `start-run` replaces is counted:
+    /// the replacement is recorded first, then waits for that start.
+    #[test]
+    fn a_start_under_way_while_its_run_is_replaced_counts() {
+        for kind in KINDS {
+            let (looped, printed) = limited_loop(kind, "1");
+            let (first, _) = begin(&looped, 1, &printed);
+            let old = Run {
+                dir: first.dir.clone(),
+            };
+            let record = looped.dir().join("issued-1");
+            // `a`'s start passed its checks and holds the lock.
+            let lock = StateLock::take(&old, "a").expect("lock");
+            let under_way = std::thread::spawn(move || {
+                let recorded = || {
+                    let text = fs::read_to_string(&record).unwrap_or_default();
+                    text.matches("run\t").count() == 2
+                };
+                let replaced = (0..1000).any(|_| {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                    recorded()
+                });
+                old.write_counted("a\n").expect("counted");
+                drop(lock);
+                replaced
+            });
+            let (second, said) = begin(&looped, 1, &printed);
+            assert!(under_way.join().expect("start"), "recorded before it reads");
+            assert!(
+                said.contains(&"limit\t1 steps, 1 started".to_owned()),
+                "{said:?}"
+            );
+            let refused = start(&first, "b").expect_err("replaced");
+            assert!(refused.contains("newest run"), "{refused}");
+            let refused = start(&second, "b").expect_err("no room");
+            assert!(refused.contains("has no room"), "{refused}");
+        }
+    }
+
+    /// A `start-run` that dies once recorded starts nothing, and the next one
+    /// goes on with the whole count.
+    #[test]
+    fn a_start_run_cut_short_before_its_count_lets_the_next_go_on() {
+        for kind in KINDS {
+            let (looped, printed) = limited_loop(kind, "2");
+            let (first, _) = begin(&looped, 1, &printed);
+            start(&first, "a").expect("a");
+            let (second, _) = begin(&looped, 1, &printed);
+            let limit = RunLimit::parse(value(&printed, "limit")).expect("limit");
+            fs::remove_file(second.dir.join(LIMIT_BEFORE)).expect("cut short");
+            crate::implement_epic_commands::allowance::open(&second, &limit).expect("cut short");
+            assert_closed_fresh(&second, "did not finish its count");
+            assert_closed(&first, "newest run");
+            let (third, said) = begin(&looped, 1, &printed);
+            assert!(
+                said.contains(&"limit\t2 steps, 1 started".to_owned()),
+                "{said:?}"
+            );
+            start(&third, "b").expect("room for one more");
+        }
+    }
+
+    /// Damage to the limit line on the forge alone is kept by the checkpoint,
+    /// and the run's later readings and `loop-end` see it.
+    #[test]
+    fn a_limit_line_damaged_on_the_forge_alone_is_kept_and_unknown() {
+        for kind in KINDS {
+            for (from, to, why) in [
+                ("Limit: 2 steps", "Limit: 9 steps", "limit is 9/"),
+                ("Limit: 2 steps", "Limit: two steps", "is malformed"),
+                (" steps from 2", " steps from 1", "limit is 2/1"),
+                ("; started: a", "; started: a, c", "lacks c"),
+            ] {
+                let (looped, printed) = limited_loop(kind, "2");
+                let (run, _) = begin(&looped, 1, &printed);
+                start(&run, "a").expect("a");
+                checkpoint(&run);
+                let sound = body(&looped);
+                let damaged = sound.replace(from, to);
+                assert_ne!(damaged, sound);
+                set_body(&looped, damaged.clone());
+                assert!(run.allowance().is_ok(), "the run's own copy is sound");
+                checkpoint(&run);
+                assert_eq!(limit_line(&body(&looped)), limit_line(&damaged));
+                assert_closed(&run, why);
+                assert_unknown(&stop(&looped, 1, &run, "blocked"), why);
+
+                // The line put back, the next checkpoint ends the doubt.
+                set_body(&looped, sound);
+                checkpoint(&run);
+                assert!(looped.end()[1].ends_with(" --limit 1"));
+            }
+        }
+    }
+
+    /// A malformed limit line and a malformed session id from before a new
+    /// `--limit` do not count against it, over a broken session too; the same
+    /// damage once the allowance saved its own line does.
+    #[test]
+    fn a_new_limit_recovers_from_older_damage() {
+        for kind in KINDS {
+            for line in ["Limit: two steps", "Limit: 7 steps"] {
+                let (looped, printed) = limited_loop(kind, "2");
+                let (run, _) = begin(&looped, 1, &printed);
+                start(&run, "a").expect("a");
+                checkpoint(&run);
+                let damaged = body(&looped).replace("Limit: 2 steps", line);
+                set_body(&looped, damaged.clone());
+                checkpoint(&run);
+                assert_unknown(&stop(&looped, 1, &run, "blocked"), "limit");
+                let rows = looped.dir().join("sessions.tsv");
+                let text = fs::read_to_string(&rows).expect("ledger");
+                fs::write(&rows, text.replace(value(&printed, "id"), "x")).expect("damaged");
+
+                let printed = start_limited(&looped, "3").expect("a new allowance");
+                let (broken, said) = begin(&looped, 2, &printed);
+                assert!(
+                    said.contains(&"limit\t3 steps, 0 started".to_owned()),
+                    "{said:?}"
+                );
+                start(&broken, "b").expect("a fresh step");
+                assert!(looped.end()[0].starts_with("start\tbroken\t"));
+                let printed = looped.start();
+                let (run, said) = begin(&looped, 3, &printed);
+                assert!(
+                    said.contains(&"limit\t3 steps, 1 started".to_owned()),
+                    "{said:?}"
+                );
+                start(&run, "c").expect("another");
+                checkpoint(&run);
+                let own = RunLimit::parse(value(&printed, "limit")).expect("limit");
+                assert_eq!(
+                    limit_line(&body(&looped)),
+                    format!("Limit: 3 steps from {}; started: b, c", own.since)
+                );
+                assert!(run.allowance().is_ok());
+
+                // The older line back again is no longer older damage.
+                set_body(&looped, damaged);
+                assert_unknown(&stop(&looped, 3, &run, "blocked"), "limit");
+                checkpoint(&run);
+                assert!(run.allowance().is_err());
             }
         }
     }

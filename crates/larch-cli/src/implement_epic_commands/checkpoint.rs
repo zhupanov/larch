@@ -167,29 +167,38 @@ fn start_run_with(args: &StartRunArgs, epic: &str, limit: Option<&RunLimit>) -> 
             }
             None => lines.push("state none".to_owned()),
         }
+        let limit_at = lines.len();
         if let Some(limit) = limit {
-            lines.push(allowance::keep(&run, limit, args, &body)?);
+            allowance::open(&run, limit)?;
         }
         if args.protocol == 2 {
             lines.extend(carry_costs(forge, &epic, &run, &key).await);
         }
-        match blocks::read_block(&view.body, "continuation") {
-            Some(text) => {
-                run.write("continuation-epic.md", &text)?;
-                lines.push(format!(
-                    "continuation {}",
-                    dir.join("continuation-epic.md").display()
-                ));
-            }
-            None => lines.push("continuation none".to_owned()),
-        }
-        // Written whole and last: a directory with no `run.tsv` is no run.
+        lines.push(keep_continuation(&run, &view.body)?);
+        // Written once the run is whole but for a limited run's count: a
+        // directory with no `run.tsv` is no run.
         if let Some(loop_dir) = &args.loop_dir {
             write_run_tsv(&run, args, &epic, &key, loop_dir, limit)?;
+        }
+        // Counted only now that no older run of the session may start a step.
+        if let Some(limit) = limit {
+            lines.insert(limit_at, allowance::keep(&run, limit, args, &body)?);
+        }
+        if args.loop_dir.is_some() {
             lines.extend(super::recovering::start_lines(&run));
         }
         Ok(Outcome::ok(lines))
     })
+}
+
+/// Keep the description's continuation in the run, and the line that says so.
+fn keep_continuation(run: &Run, body: &str) -> Result<String, String> {
+    let Some(text) = blocks::read_block(body, "continuation") else {
+        return Ok("continuation none".to_owned());
+    };
+    run.write("continuation-epic.md", &text)?;
+    let path = run.dir.join("continuation-epic.md");
+    Ok(format!("continuation {}", path.display()))
 }
 
 /// Protocol 2 (#9354): keep in the run every row of the epic's trusted
@@ -496,10 +505,14 @@ async fn compose_body(
     if protocol == 2 {
         // The one state-block reader: marks that pair, records it can read.
         let written = blocks::read_state(body, protocol)?.map(|read| read.state);
-        // With the count unknown, the description's own limit line stays.
+        // With the count unknown, or contradicted by the description's own
+        // limit line, that line stays.
         if let Some(written) =
             written.filter(|state| state.limit.is_some() || state.broken_limit.is_some())
-            && run.allowance().is_err()
+            && run
+                .allowance()
+                .and_then(|kept| kept.map_or(Ok(()), |kept| run.check_saved(&kept, body)))
+                .is_err()
         {
             state.limit = written.limit;
             state.broken_limit = written.broken_limit;
@@ -1321,6 +1334,7 @@ fn keep_body(run: &Run, body: &str) -> Result<(), String> {
     if run.exists(RUN_TSV) {
         run.write("epic.md", body)?;
     }
+    run.note_saved(body)?;
     run.write(
         "checkpointed",
         &format!("{}\n", larch_core::implement_epic::utc_now()),
