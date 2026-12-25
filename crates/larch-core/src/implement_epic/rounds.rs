@@ -722,6 +722,10 @@ fn choose_triage(
 /// of `sent`, its comment as the forge would keep it; when it is not, `sent`
 /// would count once posted after them (#9851).
 ///
+/// With `redacted`, one that
+/// differs only as another rule of redaction would have it is that text too
+/// (#9525).
+///
 /// # Errors
 /// Says why `sent` would not count: it can't be read back as `file`, it is not
 /// in its form, or the round used another triage.
@@ -731,11 +735,14 @@ pub fn triage_there(
     sent: &str,
     comments: &[IdComment],
     account: &str,
+    redacted: bool,
 ) -> Result<bool, String> {
     let Some((_, text)) = parse_comment(step, sent).filter(|(name, _)| name == file) else {
         return Err("its comment, as the forge keeps it, can't be read back".to_owned());
     };
-    if select(step, comments, account).files.get(file) == Some(&text) {
+    let counts = select(step, comments, account).files.remove(file);
+    if counts.is_some_and(|counts| counts == text || redacted && same_but_redacted(&counts, &text))
+    {
         return Ok(true);
     }
     let mut after = comments.to_vec();
@@ -1290,7 +1297,7 @@ mod tests {
                 compose_protocol_two_comment("7b", "triage-2.md", "x", text).expect("body")
             };
             let there = |text: &str, comments: &[IdComment]| {
-                triage_there("7b", "triage-2.md", &sent(text), comments, "bot")
+                triage_there("7b", "triage-2.md", &sent(text), comments, "bot", false)
             };
             assert_eq!(there(&a, &comments[..5]), Ok(false));
             assert_eq!(there(&b, &comments), Ok(true));
@@ -1329,7 +1336,7 @@ mod tests {
         ];
         let there = |text: &str, comments: &[IdComment]| {
             let sent = compose_protocol_two_comment("7b", "triage-2.md", "x", text).expect("body");
-            triage_there("7b", "triage-2.md", &sent, comments, "bot")
+            triage_there("7b", "triage-2.md", &sent, comments, "bot", false)
         };
         assert_eq!(there(&good, &used), Ok(false));
         assert_eq!(

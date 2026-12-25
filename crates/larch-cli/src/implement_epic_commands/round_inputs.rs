@@ -5,7 +5,7 @@
 use super::{
     Run,
     cleaning::clones_dir,
-    file_names,
+    file_names, posting,
     publishing::{Destination, establish},
     read_optional_file,
     round_files::{self, check_pr},
@@ -337,9 +337,40 @@ pub(super) async fn held(
     associated(forge, run, step, &dir, &files, &[change]).await
 }
 
+/// Settle each post of round `round`'s record and additions that is not
+/// confirmed and whose outcome is unknown, or whose comment is there after all
+/// (#9525): the files, and the lines of what is still not on the PR.
+async fn settle_posts(
+    forge: &dyn RunForge,
+    to: &Destination,
+    round: u32,
+) -> Result<(Vec<String>, Vec<String>), String> {
+    let mut open = posting::open_posts(&to.dir)?;
+    open.retain(|name| name.starts_with("inputs-") && rounds::round_of_any(name) == Some(round));
+    let mut lines = Vec::new();
+    if open.is_empty() {
+        return Ok((open, lines));
+    }
+    let there = round_files::counting_files(forge, &to.step, &to.pr).await?;
+    let mut settled = Vec::new();
+    for file in open {
+        if !posting::is_unknown(&to.dir, &file)? && !there.contains_key(&file) {
+            continue;
+        }
+        let text = to.read(&file);
+        let (posted, _) = round_files::post_text(forge, to, &file, text.as_deref()).await;
+        if !posted.starts_with("posted ") {
+            lines.push(posted);
+        }
+        settled.push(file);
+    }
+    Ok((settled, lines))
+}
+
 /// Post what the first PR of round `round`'s record lacks of it and its
 /// additions here, as after a post that failed; nothing for a record that is
-/// not the PR's. The lines of what is still not on it.
+/// not the PR's. A post not confirmed is settled first. The lines of what is
+/// still not on it.
 pub(super) async fn post_missing(
     forge: &dyn RunForge,
     to: &Destination,
@@ -347,6 +378,10 @@ pub(super) async fn post_missing(
 ) -> Vec<String> {
     let (step, dir) = (to.step.as_str(), to.dir.as_path());
     let record = Inputs::file(round);
+    let (settled, mut lines) = match settle_posts(forge, to, round).await {
+        Ok(ended) => ended,
+        Err(why) => return vec![format!("unposted {record} {why}")],
+    };
     let missing = async {
         let mut files = trusted(dir)?;
         let all = files.clone();
@@ -374,10 +409,12 @@ pub(super) async fn post_missing(
     };
     let missing = match missing.await {
         Ok(missing) => missing,
-        Err(why) => return vec![format!("unposted {record} {why}")],
+        Err(why) => {
+            lines.push(format!("unposted {record} {why}"));
+            return lines;
+        }
     };
-    let mut lines = Vec::new();
-    for (file, text) in &missing {
+    for (file, text) in missing.iter().filter(|(file, _)| !settled.contains(file)) {
         lines.extend(post_addition(forge, to, (file, text)).await);
     }
     lines

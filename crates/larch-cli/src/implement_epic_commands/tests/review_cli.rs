@@ -1342,6 +1342,28 @@ fi
         forge.state().before.insert("post_comment".to_owned(), hook);
     }
 
+    /// The record of a Codex call's end among the posts in `posts`.
+    fn ended_call_in(posts: &Path) -> Option<String> {
+        let mut names = crate::implement_epic_commands::file_names(posts).into_iter();
+        names.find(|name| name.starts_with("inputs-1-codex-codex-1-"))
+    }
+
+    /// The first post of a call's end lands and is answered by nothing, and
+    /// the two reads after it fail.
+    fn unread_post_of_an_end(forge: &std::sync::Arc<FakeRunForge>, posts: PathBuf) {
+        let next = std::sync::Arc::clone(forge);
+        let hook = CallHook(Box::new(move || {
+            if ended_call_in(&posts).is_some() {
+                let mut state = next.state();
+                state.landed_refusals = 1;
+                state.fail_times.insert("comments".to_owned(), 2);
+            } else {
+                unread_post_of_an_end(&next, posts);
+            }
+        }));
+        forge.state().before.insert("post_comment".to_owned(), hook);
+    }
+
     /// Whether a comment is of a round's record or an addition to it (#9764).
     fn of_record(comment: &Comment) -> bool {
         comment.body.starts_with("<!-- implement-epic:s1:inputs-")
@@ -3454,6 +3476,23 @@ fi
             before_post_when(&forge, record, Box::new(then));
         }
 
+        /// The forge refuses the first post of the call's session.
+        fn refuse_session_post(&self) {
+            let forge = std::sync::Arc::clone(&self.world.forge);
+            self.before_post_of("session-codex.md", move || {
+                forge.state().denied.insert("post_comment".to_owned());
+            });
+        }
+
+        /// Make the call `args`, whose record of its end lands on the PR with
+        /// no answer and unread: that file, whose post is unknown.
+        fn ended_call_posted_unknown(&self, args: &ReviewCliArgs) -> String {
+            let posts = self.dir().join("posting");
+            unread_post_of_an_end(&self.world.forge, posts.clone());
+            assert_eq!(last(&self.outcome(args)), "wrote findings-1-codex.md");
+            ended_call_in(&posts).expect("the call's end")
+        }
+
         /// The next post on the forge goes through, and every read of
         /// comments after it fails.
         fn fail_reads_after_post(&self) {
@@ -4174,7 +4213,13 @@ fi
                                 state.denied.insert("post_comment".to_owned());
                                 return;
                             }
-                            _ => {}
+                            // The session's read-back succeeds, and the
+                            // answer's own first read fails.
+                            _ => {
+                                state.pass_first.insert("comments".to_owned(), 1);
+                                state.fail_times.insert("comments".to_owned(), 1);
+                                return;
+                            }
                         }
                         // The session is posted, and nothing is read after it.
                         state.failing.insert("comments".to_owned());
@@ -4184,6 +4229,12 @@ fi
                     assert_eq!(last(&outcome), format!("unconfirmed {FILE}"));
                     assert_eq!(outcome.code, 5, "{:?}", outcome.lines);
                     assert_eq!(setup.on_pr(&pr, FILE), 0);
+                    if failure == "lookup" {
+                        assert!(outcome.lines.contains(&format!("same {SESSION}")));
+                        let line = format!("unposted {FILE} the PR's comments could not be read: ");
+                        let read = outcome.lines.iter().any(|said| said.starts_with(&line));
+                        assert!(read, "{:?}", outcome.lines);
+                    }
                     let answer = read(&setup.dir(), FILE);
                     fs::remove_file(setup.record.with_extension("started")).expect("started");
                     setup.forge_down(false);
@@ -4234,6 +4285,159 @@ fi
                     })
                     .expect("a round");
                 }
+            }
+        }
+    }
+
+    /// #9525: an owed answer that came to a successor without its session file
+    /// is posted once the session its writer record names is on the PR, and is
+    /// kept and owed, its call `unconfirmed`, while it can't be.
+    #[test]
+    fn an_owed_answer_is_not_posted_without_its_writers_session() {
+        const FILE: &str = "findings-1-codex.md";
+        const SESSION: &str = "session-codex.md";
+        const OTHER: &str = "019ae1c2-0000-7000-8000-000000000099";
+        for kind in KINDS {
+            for case in ["none", "same", "another", "no record"] {
+                let setup = setup(kind);
+                let clone = setup.clone();
+                let pr = setup.prs[0].clone();
+                let mut args = setup.args(&clone, "review", "1");
+                args.post = Some(pr.clone());
+                setup.refuse_session_post();
+                assert_eq!(setup.outcome(&args).code, 5);
+                let answer = read(&setup.dir(), FILE);
+                fs::remove_file(setup.record.with_extension("started")).expect("started");
+                setup.forge_down(false);
+                fs::remove_file(setup.dir().join(SESSION)).expect("session");
+                if case == "no record" {
+                    setup.step_file(&format!("owed-{FILE}"), "-\n");
+                }
+
+                let run = setup.continued("run-b");
+                args.run = Some(run.dir.clone());
+                let dir = run.step_dir("s1").expect("dir");
+                match case {
+                    "same" => setup.own_comment(&pr, SESSION, &format!("{THREAD}\n")),
+                    "another" => setup.own_comment(&pr, SESSION, &format!("{OTHER}\n")),
+                    _ => {}
+                }
+                let outcome = setup
+                    .outcome_in(&run, &args, std::future::pending())
+                    .expect("a call");
+                assert!(!setup.started(), "no CLI called");
+                assert_eq!(read(&dir, FILE), answer);
+                if matches!(case, "none" | "same") {
+                    assert_eq!(last(&outcome), format!("kept {FILE}"), "{case}");
+                    assert_eq!(read(&dir, SESSION), format!("{THREAD}\n"));
+                    for file in [SESSION, FILE] {
+                        assert_eq!(setup.on_pr(&pr, file), 1, "{case} {file}");
+                    }
+                } else {
+                    assert_eq!(last(&outcome), format!("unconfirmed {FILE}"), "{case}");
+                    assert_eq!(outcome.code, 5, "{:?}", outcome.lines);
+                    assert_eq!(setup.on_pr(&pr, FILE), 0, "{case}");
+                    setup.held_for(&run, FILE);
+                }
+            }
+        }
+    }
+
+    /// #9525: an answer whose obligation could not be saved is kept all the
+    /// same; it holds the round, and the same call posts it with no CLI.
+    #[test]
+    fn an_obligation_that_was_not_saved_loses_no_answer() {
+        const FILE: &str = "findings-1-codex.md";
+        for kind in KINDS {
+            let setup = setup(kind);
+            let clone = setup.clone();
+            let pr = setup.prs[0].clone();
+            let mut args = setup.args(&clone, "review", "1");
+            args.post = Some(pr.clone());
+            let owed = setup.dir().join(format!("owed-{FILE}"));
+            fs::create_dir(&owed).expect("in its place");
+            let outcome = setup.outcome(&args);
+            assert_eq!(last(&outcome), format!("unconfirmed {FILE}"));
+            assert_eq!(outcome.code, 5, "{:?}", outcome.lines);
+            assert_eq!(setup.on_pr(&pr, FILE), 0);
+            let answer = read(&setup.dir(), FILE);
+            let writer = read(&setup.dir(), ".findings-1-codex.md.writer");
+            assert_eq!(writer, format!("codex {THREAD}\n"));
+            setup.held_for(&setup.run, FILE);
+
+            fs::remove_dir(&owed).expect("freed");
+            fs::remove_file(setup.record.with_extension("started")).expect("started");
+            let outcome = setup.outcome(&args);
+            assert_eq!(
+                last(&outcome),
+                format!("kept {FILE}"),
+                "{:?}",
+                outcome.lines
+            );
+            assert_eq!(read(&setup.dir(), FILE), answer);
+            assert_eq!(setup.on_pr(&pr, FILE), 1);
+            assert!(!owed.exists(), "nothing is owed");
+            assert!(!setup.started(), "no CLI called");
+        }
+    }
+
+    /// #9525: the same call settles the round's own record and additions once
+    /// a post of them whose outcome was unknown is listed, a successor's too.
+    #[test]
+    fn a_kept_answer_settles_an_inputs_post_listed_late() {
+        for kind in KINDS {
+            for continued in [false, true] {
+                let setup = setup(kind);
+                let clone = setup.clone();
+                let pr = setup.prs[0].clone();
+                let mut args = setup.args(&clone, "review", "1");
+                args.post = Some(pr.clone());
+                let name = setup.ended_call_posted_unknown(&args);
+                let run = if continued {
+                    setup.continued("run-b")
+                } else {
+                    Run {
+                        dir: setup.run.dir.clone(),
+                    }
+                };
+                args.run = Some(run.dir.clone());
+                fs::remove_file(setup.record.with_extension("started")).expect("started");
+                setup.held_for(&run, &name);
+                let landed = setup.drop_comment(&pr, &name);
+                assert_eq!(landed.len(), 1, "it landed");
+                // `bodies` leaves out a round's record and additions.
+                let marker = rounds::marker("s1", &name);
+                let count = || {
+                    let comments = setup.world.forge.state().changes[&pr].comments.clone();
+                    let own = comments.iter().filter(|own| own.body.starts_with(&marker));
+                    own.count()
+                };
+                let call = || {
+                    setup
+                        .outcome_in(&run, &args, std::future::pending())
+                        .expect("a call")
+                };
+                // Not listed yet: the question, and nothing is sent.
+                let outcome = call();
+                let asks = format!("pending {name} ");
+                assert!(outcome.lines.iter().any(|line| line.starts_with(&asks)));
+                assert_eq!(count(), 0);
+                setup.held_for(&run, &name);
+
+                let mut state = setup.world.forge.state();
+                let change = state.changes.get_mut(&pr).expect("pr");
+                change.comments.extend(landed);
+                drop(state);
+                let outcome = call();
+                assert_eq!(last(&outcome), "kept findings-1-codex.md");
+                assert_eq!(count(), 1);
+                assert!(!setup.started(), "no CLI called");
+                round_review(&RoundFetchArgs {
+                    run: run.dir,
+                    step: "s1".to_owned(),
+                    prs: setup.prs.to_vec(),
+                })
+                .expect("a round");
             }
         }
     }

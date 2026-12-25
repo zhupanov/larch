@@ -15,10 +15,11 @@ mod round_files_tests {
         binding::{Pace, set_test_forge},
         bindings::set_test_var,
         looping::record_answer,
+        posting,
         publishing::establish,
         round_files::{
-            post_and_adopt, read_carried, round, round_adopt, round_count, round_fetch, round_post,
-            round_review, trusted_files, write_carried,
+            RoundLock, post_and_adopt, read_carried, round, round_adopt, round_count, round_fetch,
+            round_post, round_review, trusted_files, write_carried,
         },
         steps::{settle, waiting_add},
         waitlist::ask_once,
@@ -26,6 +27,7 @@ mod round_files_tests {
     use larch_core::implement_epic::{
         cost::cli::total_file_name,
         forge::{Account, Comment, FailureKind, ForgeKind, RunForge},
+        inputs::{Inputs, PrInput},
         panel_pins::Role,
         rounds::{compose_comment, compose_protocol_two_comment, parse_comment},
         table::{StateTable, Step, StepKind, StepState},
@@ -943,6 +945,16 @@ mod round_files_tests {
         }
 
         fn new(kind: ForgeKind, answer: &str) -> Self {
+            Self::with_record(kind, answer, |_| {})
+        }
+
+        /// [`Asked::new`], its record changed as `change` says before the
+        /// question is asked, which then is about the record as changed.
+        fn with_record(
+            kind: ForgeKind,
+            answer: &str,
+            change: impl FnOnce(&mut serde_json::Value),
+        ) -> Self {
             let asked = Self::start(kind);
             let fails = ("post_comment".to_owned(), 1);
             let forge = &asked.looped.world.forge;
@@ -950,8 +962,19 @@ mod round_files_tests {
             let outcome = round_post(&asked.args("s1", ANSWERS, false)).expect("outcome");
             let line = outcome.lines.concat();
             let start = format!("pending {} {ANSWERS} ", asked.pr);
-            let question = line.strip_prefix(&start).expect("pending");
-            ask_once(&asked.run, &["s1".to_owned()], question).expect("asked");
+            let mut question = line.strip_prefix(&start).expect("pending").to_owned();
+            let record = asked.record();
+            let text = fs::read_to_string(&record).expect("record");
+            let mut rows: serde_json::Value = serde_json::from_str(&text).expect("json");
+            let was = rows[0].clone();
+            change(&mut rows[0]);
+            for key in ["pr", "digest"] {
+                let text = |row: &serde_json::Value| row[key].as_str().expect(key).to_owned();
+                question = question.replace(&text(&was), &text(&rows[0]));
+            }
+            question = question.replace("step s1's", &format!("step {}'s", step_of(&rows[0])));
+            fs::write(&record, rows.to_string()).expect("record");
+            ask_once(&asked.run, &["s1".to_owned()], &question).expect("asked");
             let pace = Pace::fake(0);
             record_answer(&asked.looped.dir(), "q1", answer, None, &pace).expect("answer");
             asked
@@ -972,6 +995,22 @@ mod round_files_tests {
             }
         }
 
+        /// The record of the step's answers.
+        fn record(&self) -> PathBuf {
+            let dir = self.run.step_dir("s1").expect("dir");
+            dir.join("posting").join(ANSWERS).join("record.json")
+        }
+
+        /// The operator's answer posts nothing and leaves its question: why.
+        fn refused(&self, args: &RoundPostArgs) -> String {
+            let why = round_post(args).map(drop).expect_err("refused");
+            assert_eq!(self.waiting(), ["q1"], "{why}");
+            for change in self.looped.world.forge.state().changes.values() {
+                assert_eq!(change.comments.len(), 0, "{why}");
+            }
+            why
+        }
+
         fn waiting(&self) -> Vec<String> {
             let rows = self.run.waiting().expect("waiting");
             rows.into_iter().map(|row| row.reference).collect()
@@ -984,15 +1023,7 @@ mod round_files_tests {
     fn an_answer_sends_nothing_but_the_post_it_is_about() {
         for kind in KINDS {
             let asked = Asked::new(kind, "post again");
-            let refused = |step: &str, file: &str| {
-                let args = asked.args(step, file, true);
-                let why = round_post(&args).map(drop).expect_err("refused");
-                assert_eq!(asked.waiting(), ["q1"], "{why}");
-                for change in asked.looped.world.forge.state().changes.values() {
-                    assert_eq!(change.comments.len(), 0, "{why}");
-                }
-                why
-            };
+            let refused = |step: &str, file: &str| asked.refused(&asked.args(step, file, true));
             let dir = asked.run.step_dir("s1").expect("dir");
             for name in ["../../answers-1.md", "log.md", "brief-own.md"] {
                 assert!(refused("s1", name).contains("no public round file"));
@@ -1000,7 +1031,7 @@ mod round_files_tests {
             assert!(!dir.join("answers-1.md").is_dir() && !dir.join("posting/log.md").exists());
 
             // The same record at another file's place, then at another step's.
-            let record = dir.join("posting").join(ANSWERS).join("record.json");
+            let record = asked.record();
             let kept = fs::read_to_string(&record).expect("record");
             let other = asked.run.step_dir("s2").expect("dir");
             for (step, dir, file) in [("s1", &dir, "answers-2.md"), ("s2", &other, ANSWERS)] {
@@ -1011,19 +1042,81 @@ mod round_files_tests {
                 assert!(why.contains("its record is not of step"), "{why}");
             }
 
-            // Another body, then one of another file with its own digest.
-            let marked = |body: &str| body.replace("answers-1.md", "answers-3.md");
+            // Another body than the digest's, its marker the file's.
             let mut rows: serde_json::Value = serde_json::from_str(&kept).expect("json");
             let body = rows[0]["body"].as_str().expect("body").to_owned();
-            for other in [body.replace("later", "fixed"), marked(&body)] {
-                rows[0]["body"] = other.into();
-                fs::write(&record, rows.to_string()).expect("record");
-                let why = refused("s1", ANSWERS);
-                assert!(why.contains("its record is not of step"), "{why}");
-            }
+            rows[0]["body"] = body.replace("later", "fixed").into();
+            fs::write(&record, rows.to_string()).expect("record");
+            let why = refused("s1", ANSWERS);
+            assert!(why.contains("its record is not of step"), "{why}");
             fs::write(&record, &kept).expect("record");
             let posted = lines(round_post(&asked.args("s1", ANSWERS, true)));
             assert_eq!(posted, [format!("posted {} {ANSWERS}", asked.pr)]);
+        }
+    }
+
+    fn step_of(row: &serde_json::Value) -> &str {
+        row["step"].as_str().expect("step")
+    }
+
+    /// #9525: the operator's answer sends nothing from a record that is of
+    /// another post in one thing alone, though the question is about just that
+    /// record: the marker of its body, its step, or its PR.
+    #[test]
+    fn an_answer_checks_each_part_of_the_record_by_itself() {
+        for kind in KINDS {
+            // The body of another file, under its own digest.
+            let marked = |row: &mut serde_json::Value| {
+                let body = row["body"].as_str().expect("body");
+                let body = body.replace("answers-1.md", "answers-3.md");
+                row["digest"] = hex_lower(&Sha256::digest(body.as_bytes())).into();
+                row["body"] = body.into();
+            };
+            let step = |row: &mut serde_json::Value| row["step"] = "s2".into();
+            let pr = |row: &mut serde_json::Value| {
+                let pr = row["pr"].as_str().expect("pr").replace('7', "8");
+                row["pr"] = pr.into();
+            };
+            let changes: [&dyn Fn(&mut serde_json::Value); 3] = [&marked, &step, &pr];
+            for change in changes {
+                let asked = Asked::with_record(kind, "post again", change);
+                let why = asked.refused(&asked.args("s1", ANSWERS, true));
+                assert!(why.contains("its record is not of step s1's post"), "{why}");
+            }
+        }
+    }
+
+    /// #9525: the operator's answer sends nothing on a PR that is not the one
+    /// the file's round is on.
+    #[test]
+    fn an_answer_sends_nothing_where_the_round_is_on_another_pr() {
+        for kind in KINDS {
+            let asked = Asked::new(kind, "post again");
+            let args = asked.args("s1", ANSWERS, true);
+            let head = "a".repeat(40);
+            let other = PrInput {
+                reference: asked.pr.replace('7', "8"),
+                head: head.clone(),
+                base: "main".to_owned(),
+                source_project: names(kind).lib.to_owned(),
+                source_branch: "s2".to_owned(),
+                target: "main".to_owned(),
+                target_revision: head,
+                merge_commit: "-".to_owned(),
+                merged: false,
+            };
+            let inputs = Inputs {
+                step: "s1".to_owned(),
+                round: 1,
+                role: "review".to_owned(),
+                panel: vec!["codex".to_owned()],
+                prs: vec![other],
+                ..Inputs::default()
+            };
+            let dir = asked.run.step_dir("s1").expect("dir");
+            fs::write(dir.join("inputs-1.md"), inputs.text()).expect("inputs");
+            let why = asked.refused(&args);
+            assert!(why.contains("inputs-1.md is step s1's, on "), "{why}");
         }
     }
 
@@ -1107,6 +1200,77 @@ mod round_files_tests {
             own(&world, &pr, THREAD, "## 1. b\n");
             assert!(thread(&world, &pr, &format!("a {token}")).starts_with("posted "));
             assert_eq!(bodies(&world, &pr).len(), 4);
+        }
+    }
+
+    /// #9525: a triage its round has used, redacted by another rule, is the
+    /// post, with no record of it or with one of the same text; a triage whose
+    /// text changed is still refused.
+    #[test]
+    fn a_used_triage_of_another_redaction_rule_is_the_post() {
+        const TRIAGE: &str = "triage-1.md";
+        for kind in KINDS {
+            for recorded in [false, true] {
+                let (world, pr, _) = world(kind);
+                let token = format!("ghp_{}", "a1".repeat(18));
+                let place = |text: &str| {
+                    fs::write(dir(&world).join(TRIAGE), text).expect("file");
+                };
+                own(&world, &pr, "findings-1-codex.md", "## 1. blocking: a\n");
+                lines(round_fetch(&fetch_args(&world, &[])));
+                place(&triage("codex", &format!("no, {token}")));
+                let hidden = triage("codex", "no, (hidden)");
+                if recorded {
+                    assert_eq!(ended(&world, &pr, TRIAGE), format!("posted {pr} {TRIAGE}"));
+                    let mut state = world.forge.state();
+                    let comments = &mut state.changes.get_mut(&pr).expect("pr").comments;
+                    let body = &mut comments.last_mut().expect("triage").body;
+                    let from = body.find("no, ").expect("text") + 4;
+                    let to = from + body[from..].find('\n').expect("line");
+                    body.replace_range(from..to, "(hidden)");
+                    drop(state);
+                } else {
+                    own(&world, &pr, TRIAGE, &hidden);
+                }
+                own(&world, &pr, THREAD, "## 1. a\n");
+                for _ in 0..2 {
+                    assert_eq!(ended(&world, &pr, TRIAGE), format!("there {pr} {TRIAGE}"));
+                }
+                place(&triage("codex", "yes"));
+                let why = try_post(&world, &pr, TRIAGE).map(drop).expect_err("used");
+                assert!(why.contains("a later triage would change nothing"), "{why}");
+                assert_eq!(bodies(&world, &pr).len(), 3);
+            }
+        }
+    }
+
+    /// #9525: an answer linked while `round` waits for the round lock holds it.
+    #[test]
+    fn a_round_sees_the_answer_linked_before_its_lock() {
+        const FILE: &str = "findings-1-codex.md";
+        for kind in KINDS {
+            let (world, pr, _) = world(kind);
+            let dir = dir(&world);
+            let lock = RoundLock::take(&dir, "review-cli", 5.0).expect("lock");
+            posting::owe(&dir, FILE, None).expect("owed");
+            let forge: Arc<dyn RunForge> = world.forge.clone();
+            let args = round_args(&world.run, &[&pr]);
+            let why = std::thread::scope(|scope| {
+                let call = scope.spawn(move || {
+                    set_test_forge(Some(forge));
+                    let ended = round(&args).map(drop);
+                    set_test_forge(None);
+                    ended
+                });
+                // Long enough for it to come to the lock.
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                assert!(!call.is_finished(), "it waits for the lock");
+                fs::write(dir.join(FILE), "result: none\n").expect("linked");
+                drop(lock);
+                call.join().expect("call").expect_err("held")
+            });
+            assert!(why.contains(FILE), "{why}");
+            assert_eq!(reservations(&world), Vec::<String>::new());
         }
     }
 

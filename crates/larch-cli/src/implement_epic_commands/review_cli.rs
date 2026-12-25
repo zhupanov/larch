@@ -1152,7 +1152,9 @@ impl Target {
         let text = text?;
         self.link_writer(writer)?;
         if request.post.is_some() {
-            posting::owe(&self.dir, &self.file, Some(writer))?;
+            // A failure loses no paid answer: the post saves it again first,
+            // and with none saved ends `unconfirmed`.
+            let _ = posting::owe(&self.dir, &self.file, Some(writer));
         }
         make_own(&self.dir, &self.file)?;
         match locks::link_whole(&path, &text)
@@ -1247,17 +1249,19 @@ impl Target {
         let (Some(pr), Some(to)) = (&request.post, &self.to) else {
             return Posted::Done;
         };
-        let pr_session = if fs::symlink_metadata(self.dir.join(&session.file)).is_ok() {
-            match self
-                .post_session(forge, request, pr, &session.file, lines)
-                .await
-            {
+        let recovered = match self.recover_session(forge, request, pr).await {
+            Ok(recovered) => recovered,
+            Err(why) => {
+                lines.push(format!("unposted {} {why}", self.file));
+                return Posted::Unconfirmed;
+            }
+        };
+        let file = recovered.as_ref().unwrap_or(&session.file);
+        let pr_session = if fs::symlink_metadata(self.dir.join(file)).is_ok() {
+            match self.post_session(forge, request, pr, file, lines).await {
                 Ok(id) => Some(id),
                 Err(Unconfirmed::Not(why)) => {
-                    lines.push(format!(
-                        "unposted {} its session {} {why}",
-                        self.file, session.file
-                    ));
+                    lines.push(format!("unposted {} its session {file} {why}", self.file));
                     return Posted::Unconfirmed;
                 }
                 Err(Unconfirmed::Refused(why)) => return Posted::Failed(why),
@@ -1301,6 +1305,59 @@ impl Target {
         };
         let posted = post_text_and_adopt(forge, to, &self.file, &local, self.seconds).await;
         self.extend_adopted(lines, posted)
+    }
+
+    /// Whether the file is a vote's failed-party marker, no session's work.
+    fn is_marker(&self, request: &Request) -> bool {
+        request.role == Role::Discuss
+            && read_evidence(&self.path())
+                .is_ok_and(|text| text.is_some_and(|text| rounds::is_marker_vote(&text)))
+    }
+
+    /// The session of a carried answer that is owed, when no session file of
+    /// its reviewer came with it (#9525): put back from the writer record, in
+    /// the PR's file of it if there is one. Its name when it is the call's own.
+    ///
+    /// # Errors
+    /// No record names the session, the PR's is another, or the PR has none of
+    /// a substitute's: the answer is not posted as the work of no session.
+    async fn recover_session(
+        &self,
+        forge: &dyn RunForge,
+        request: &Request,
+        pr: &str,
+    ) -> Result<Option<String>, String> {
+        if !self.carries_owed() || self.is_marker(request) {
+            return Ok(None);
+        }
+        let own = request.cli.as_str();
+        let writer = self.writer();
+        let cli = writer.as_ref().map_or(own, |writer| writer.cli.as_str());
+        let names = file_names(&self.dir);
+        if panel_sessions::last_session_file(cli, names.iter().map(String::as_str)).is_some() {
+            return Ok(None);
+        }
+        let writer = writer.as_ref().ok_or("nothing here names its session")?;
+        let files = round_files::counting_files(forge, &request.step, pr)
+            .await
+            .map_err(|why| format!("the PR's comments could not be read: {why}"))?;
+        let last = panel_sessions::last_session_file(cli, files.keys().map(String::as_str));
+        let there = last
+            .as_ref()
+            .map(|file| panel_sessions::session_id(file, &files[file]))
+            .transpose()?;
+        if there
+            .as_ref()
+            .map_or(cli != own, |id| *id != writer.session)
+        {
+            let session = &writer.session;
+            return Err(format!(
+                "the PR's session of {cli} is not {session}, its writer"
+            ));
+        }
+        let file = last.unwrap_or_else(|| panel_sessions::session_file(cli, 0));
+        self.link_session(&file, &writer.session)?;
+        Ok((cli == own).then_some(file))
     }
 
     /// Post a session file and read it back: the id the PR holds, else
@@ -1420,10 +1477,7 @@ impl Target {
             })?;
             // A recorded failure is no session's work: none is set aside for a
             // ballot, and a carried one is refused its post below.
-            let marker = request.role == Role::Discuss
-                && read_evidence(&self.path())
-                    .is_ok_and(|text| text.is_some_and(|text| rounds::is_marker_vote(&text)));
-            if marker {
+            if self.is_marker(request) {
                 return self.checked(to, lines);
             }
             if is_carried(&self.dir, &self.file).unwrap_or(false) && !self.carries_owed() {

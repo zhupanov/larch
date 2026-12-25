@@ -633,8 +633,11 @@ pub fn round(args: &RoundArgs) -> Verb {
     let mut lines = with_forge(&opened.epic(), async |forge, _| {
         fetch(forge, &opened, &context).await
     })?;
+    let lock = RoundLock::take(&context.dir, &format!("round of {step}"), seconds)?;
+    // Under the lock an answer is linked under, so none is linked in between.
     hold_unconfirmed(&context)?;
-    let number = reserve_locked(&context, seconds)?;
+    let number = reserve(&context)?;
+    drop(lock);
     lines.push(format!("round {number}"));
     Ok(Outcome::ok(lines))
 }
@@ -645,14 +648,9 @@ pub fn round(args: &RoundArgs) -> Verb {
 /// # Errors
 /// Names an unknown step, a lock not taken, or a reservation not written.
 pub(super) fn reserve_round(run: &Run, step: &str) -> Result<u32, String> {
-    reserve_locked(&Context::new(run, step, &[])?, lock_seconds()?)
-}
-
-fn reserve_locked(context: &Context, seconds: f64) -> Result<u32, String> {
-    let lock = RoundLock::take(&context.dir, &format!("round of {}", context.step), seconds)?;
-    let number = reserve(context)?;
-    drop(lock);
-    Ok(number)
+    let context = Context::new(run, step, &[])?;
+    let _lock = RoundLock::take(&context.dir, &format!("round of {step}"), lock_seconds()?)?;
+    reserve(&context)
 }
 
 /// Refuse a further round while a post of the step's is not confirmed (#9525).
@@ -724,21 +722,22 @@ pub(super) async fn post_once(
     } else {
         None
     };
-    let there = |kept: Option<&str>, comments: &[rounds::IdComment], account: &str| {
-        let Some(kept) = kept else {
-            return Ok(false);
+    let there =
+        |kept: Option<&str>, comments: &[rounds::IdComment], account: &str, redacted: bool| {
+            let Some(kept) = kept else {
+                return Ok(false);
+            };
+            triages.as_ref().map_or_else(
+                || {
+                    let comments = public_comments(comments.to_vec());
+                    Ok(rounds::posted_already(step, kept, &comments, account))
+                },
+                |triages| {
+                    rounds::triage_there(step, file, kept, triages, account, redacted)
+                        .map_err(|why| format!("{file} was not posted: {why}"))
+                },
+            )
         };
-        triages.as_ref().map_or_else(
-            || {
-                let comments = public_comments(comments.to_vec());
-                Ok(rounds::posted_already(step, kept, &comments, account))
-            },
-            |triages| {
-                rounds::triage_there(step, file, kept, triages, account)
-                    .map_err(|why| format!("{file} was not posted: {why}"))
-            },
-        )
-    };
     let done = posting::publish(
         forge,
         to,
@@ -891,7 +890,7 @@ pub(super) async fn post_text(
     file: &str,
     local: Result<&str, &String>,
 ) -> (String, Result<Option<String>, String>) {
-    let there = |_: Option<&str>, comments: &[rounds::IdComment], account: &str| {
+    let there = |_: Option<&str>, comments: &[rounds::IdComment], account: &str, _: bool| {
         Ok(rounds::select(&to.step, comments, account)
             .files
             .contains_key(file))

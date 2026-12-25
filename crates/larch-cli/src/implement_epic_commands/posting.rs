@@ -4,7 +4,7 @@
 //! the PR's comments and never sent again without the operator's word.
 
 use super::{
-    Outcome, RoundPostArgs, Run, Verb,
+    Outcome, RoundPostArgs, Run, Verb, all_file_names,
     binding::{Pace, with_forge},
     publishing::{Destination, establish},
     recovering::answered_question,
@@ -26,13 +26,14 @@ use larch_core::{
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
-use std::{fmt, fs, io::ErrorKind, path::Path, time::Duration};
+use std::{collections::BTreeSet, fmt, fs, io::ErrorKind, path::Path, time::Duration};
 
 /// The step's directory of the records, one directory a file.
 const DIR: &str = "posting";
 const RECORD: &str = "record.json";
-/// Beside the record of a reviewer's answer: it is still to be posted.
-const OWED: &str = "owed";
+/// The start of the name of the file beside a reviewer's answer that says it
+/// is still to be posted. Where the answer can be written, it can be too.
+const OWED: &str = "owed-";
 
 /// The exit of a command whose post is not confirmed.
 pub(super) const UNCONFIRMED_EXIT: u8 = 5;
@@ -108,9 +109,10 @@ pub(super) enum Confirmed {
 }
 
 /// Whether a comment of the PR stands for the post `kept`, its public text,
-/// among the comments, by the account.
+/// among the comments, by the account; also one that differs only as another
+/// rule of redaction would have it, when told that no record says otherwise.
 pub(super) type There<'a> =
-    &'a (dyn Fn(Option<&str>, &[IdComment], &str) -> Result<bool, String> + Sync);
+    &'a (dyn Fn(Option<&str>, &[IdComment], &str, bool) -> Result<bool, String> + Sync);
 
 fn digest(text: &str) -> String {
     hex_lower(&Sha256::digest(text.as_bytes()))
@@ -203,6 +205,17 @@ impl Posting {
             "{file} was not posted: its record is not of step {}'s post of it on {}",
             to.step, to.pr
         ))
+    }
+
+    /// Confirm a refused post by another comment of the file that counts, so
+    /// that it is not owed: whether it was one.
+    fn give_way(&mut self, comments: &[IdComment]) -> bool {
+        let gives = self.state == State::Refused && gives_way(&self.file);
+        if gives {
+            let mut chosen = rounds::select(&self.step, comments, &self.account).chosen;
+            self.confirm(chosen.remove(&self.file));
+        }
+        gives
     }
 
     fn confirm(&mut self, comment: Option<String>) {
@@ -378,7 +391,9 @@ pub(super) async fn publish(
             return Ok(Confirmed::There);
         }
     }
-    let stands = there(kept, &comments, &account)?;
+    let source = composed.as_ref().ok().map(|(_, source)| source);
+    let redacted = last.is_none_or(|at| Some(&rows[at].source) == source);
+    let stands = there(kept, &comments, &account, redacted)?;
     if stands && kept.is_none() {
         return Ok(Confirmed::There);
     }
@@ -416,6 +431,8 @@ pub(super) async fn publish(
             row.import(&own, at);
             rows.push(row);
             save(&to.dir, file, &rows)?;
+        } else if last.is_some_and(|at| rows[at].give_way(&comments)) {
+            save(&to.dir, file, &rows)?;
         }
         return Ok(Confirmed::There);
     }
@@ -452,6 +469,31 @@ pub(super) async fn publish(
     send(forge, &to.dir, &mut rows, at).await
 }
 
+/// The names in `dir`, in order; none when it isn't there.
+fn names_in(dir: &Path) -> Result<Vec<String>, String> {
+    let mut names = match all_file_names(dir) {
+        Err(error) if error.kind() == ErrorKind::NotFound => Vec::new(),
+        names => names.map_err(|error| format!("{}: {error}", dir.display()))?,
+    };
+    names.sort();
+    Ok(names)
+}
+
+/// The files of the step in `dir` whose last post is not confirmed.
+///
+/// # Errors
+/// Names a record that can't be read.
+pub(super) fn open_posts(dir: &Path) -> Result<Vec<String>, String> {
+    let mut open = Vec::new();
+    for name in names_in(&dir.join(DIR))? {
+        let rows = read(dir, &name)?;
+        if rows.last().is_some_and(|row| row.state != State::Posted) {
+            open.push(name);
+        }
+    }
+    Ok(open)
+}
+
 /// Whether nothing says yet if the last post of `file` is there.
 ///
 /// # Errors
@@ -469,29 +511,30 @@ pub(super) fn is_unknown(dir: &Path, file: &str) -> Result<bool, String> {
 /// # Errors
 /// Names a record that can't be read.
 pub(super) fn unconfirmed(dir: &Path) -> Result<Option<String>, String> {
-    let Ok(entries) = fs::read_dir(dir.join(DIR)) else {
-        return Ok(None);
-    };
-    let mut names: Vec<String> = entries
-        .filter_map(Result::ok)
-        .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .filter(|name| !name.starts_with("usage-"))
+    let files = names_in(dir)?;
+    let owing: BTreeSet<&str> = files
+        .iter()
+        .filter_map(|name| name.strip_prefix(OWED))
         .collect();
-    names.sort();
+    let posts = names_in(&dir.join(DIR))?;
+    let names: BTreeSet<&str> = posts
+        .iter()
+        .map(String::as_str)
+        .filter(|name| !name.starts_with("usage-"))
+        .chain(owing.iter().copied())
+        .collect();
     for name in names {
-        let state = read(dir, &name)?.last().map(|row| row.state);
-        let answer = dir.join(&name).is_file() && owed(dir, &name)?.is_some();
+        let state = read(dir, name)?.last().map(|row| row.state);
+        let answer = dir.join(name).is_file() && owing.contains(name);
         let owed = match state {
             Some(State::Unknown) => true,
             Some(State::Refused) => {
-                !name.starts_with("session-")
-                    && dir.join(&name).is_file()
-                    && !is_carried(dir, &name)?
+                !name.starts_with("session-") && dir.join(name).is_file() && !is_carried(dir, name)?
             }
             _ => false,
         };
         if owed || answer {
-            let again = if by_review_cli(&name) {
+            let again = if by_review_cli(name) {
                 "make the same `review-cli` call again"
             } else {
                 "run `round-post` for it again"
@@ -636,7 +679,7 @@ pub(super) fn adopted(
 /// Names the file that could not be written.
 pub(super) fn owe(dir: &Path, file: &str, writer: Option<&Writer>) -> Result<(), String> {
     let text = writer.map_or_else(|| "-\n".to_owned(), Writer::text);
-    write_durable(dir, &format!("{DIR}/{file}/{OWED}"), text.as_bytes(), None)
+    write_durable(dir, &format!("{OWED}{file}"), text.as_bytes(), None)
 }
 
 /// What [`owe`] saved of `file`, as written; `None` when nothing is owed.
@@ -644,7 +687,7 @@ pub(super) fn owe(dir: &Path, file: &str, writer: Option<&Writer>) -> Result<(),
 /// # Errors
 /// Names a file that can't be read.
 pub(super) fn owed(dir: &Path, file: &str) -> Result<Option<String>, String> {
-    read_optional(&dir.join(DIR).join(file).join(OWED))
+    read_optional(&dir.join(format!("{OWED}{file}")))
 }
 
 /// End what [`owe`] saved: the PR has `file`, or it was set aside.
@@ -652,7 +695,7 @@ pub(super) fn owed(dir: &Path, file: &str) -> Result<Option<String>, String> {
 /// # Errors
 /// Names a file that can't be removed.
 pub(super) fn paid(dir: &Path, file: &str) -> Result<(), String> {
-    let path = dir.join(DIR).join(file).join(OWED);
+    let path = dir.join(format!("{OWED}{file}"));
     match fs::remove_file(&path) {
         Err(error) if error.kind() != ErrorKind::NotFound => {
             Err(format!("{}: {error}", path.display()))
