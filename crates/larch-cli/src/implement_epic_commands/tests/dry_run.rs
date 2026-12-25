@@ -324,7 +324,7 @@ mod dry_run_tests {
                 .get("r2")
                 .expect("r2")
                 .note,
-            "reformat: no block"
+            "reformat failed: no block"
         );
     }
 

@@ -31,6 +31,7 @@ use super::{
     outstanding::Started,
     publishing::{Destination, establish},
     read_file, real_dir,
+    restricting::{Limited, prove},
     reviewers::read_pins,
     round_files::{
         self, RoundLock, adopt_text, counting, is_carried, make_own, post_and_adopt, post_once,
@@ -2069,6 +2070,18 @@ async fn stage(
     clone.check(changes, &heads, &bases, request.before.as_deref())?;
     let bases = clone.stacked_bases(changes, &heads, bases)?;
     let dir = run.step_dir(&request.step)?;
+    if let Some(paths) = &request.paths {
+        let limited = Limited {
+            step: &request.step,
+            issue_body: &read.issue.body,
+            paths,
+            changes,
+            heads: &heads,
+            bases: &bases,
+            clone: &request.clone,
+        };
+        prove(&dir, &limited)?;
+    }
     let tips = round_inputs::tips(forge, changes).await?;
     let call = call_inputs(&dir, request, changes, &heads, &bases, &tips, source)?;
     let inputs = round_inputs::bind(forge, run, &call, changes).await?;
@@ -2501,13 +2514,7 @@ impl ReviewClone {
     /// their parents, the oldest first, as `git log --remerge-diff` shows it,
     /// then each path git left in conflict against both parents: a fix patch
     /// hides a side that a resolution dropped (#9910).
-    async fn resolutions(
-        &self,
-        base: &str,
-        before: &str,
-        head: &str,
-        paths: &[String],
-    ) -> Result<String, String> {
+    async fn resolutions(&self, base: &str, before: &str, head: &str) -> Result<String, String> {
         let merges = {
             let repository = self.repository()?;
             let id = |name: &str| {
@@ -2546,12 +2553,8 @@ impl ReviewClone {
                 .cli()?
                 .merge_tree(request, &self.git.cancellation)
                 .await;
-            let (made, mut conflicts) = merged_tree(made)?;
-            conflicts.retain(|path| {
-                let within = |limit: &String| paths_collide(path.as_bytes(), limit.as_bytes());
-                paths.is_empty() || paths.iter().any(within)
-            });
-            let diff = self.diff(&made, &merge, paths, false).await?;
+            let (made, conflicts) = merged_tree(made)?;
+            let diff = self.diff(&made, &merge, &[], false).await?;
             if diff.is_empty() && conflicts.is_empty() {
                 continue;
             }
@@ -2577,7 +2580,8 @@ impl ReviewClone {
     }
 
     /// Each open PR's `diff-<i>.patch`, with `--paths` its `diff-<i>.stat`,
-    /// and for a check its `fix-<i>.patch` and `resolution-<i>.patch`.
+    /// and for a check its `fix-<i>.patch` and `resolution-<i>.patch`, which
+    /// no `--paths` limits: a fix can be anywhere (#9789).
     async fn stage_texts(
         &self,
         request: &Request,
@@ -2604,12 +2608,12 @@ impl ReviewClone {
                 files.push((format!("diff-{number}.stat"), shortstat(&numstat)));
             }
             if let Some(Some(before)) = request.before.as_ref().map(|before| &before[index]) {
-                let fix = self.diff(before, head, &paths, false).await?;
+                let fix = self.diff(before, head, &[], false).await?;
                 files.push((
                     format!("fix-{number}.patch"),
                     String::from_utf8_lossy(&fix).into_owned(),
                 ));
-                let resolved = self.resolutions(base, before, head, &paths).await?;
+                let resolved = self.resolutions(base, before, head).await?;
                 if !resolved.is_empty() {
                     files.push((format!("resolution-{number}.patch"), resolved));
                 }

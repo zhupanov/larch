@@ -7,9 +7,10 @@ use larch_core::implement_epic::{
     cost::cli::USAGE_HEADER,
     forge::{ChangeState, ForgeKind},
     inputs::{Inputs, PrInput, assignment, ended_call},
+    reformat::{Recheck, instructions, parse_command},
     reviewed::{Step, Verdict, judge},
     rounds::finding_heading,
-    table::StepKind,
+    table::{StepKind, list},
 };
 use larch_test_support::FakeRunForge;
 use std::{
@@ -166,6 +167,7 @@ impl World {
         heads: &[&str],
     ) -> Result<Verdict, larch_core::implement_epic::forge::Failure> {
         let heads: Vec<String> = heads.iter().map(|head| (*head).to_owned()).collect();
+        let issue = format!("{}#2", self.project);
         let step = Step {
             name: "s1",
             kind: self.kind,
@@ -175,6 +177,7 @@ impl World {
             heads: &heads,
             migrated: false,
             recheck: self.recheck.as_deref(),
+            issue: Some(&issue),
         };
         block_on(judge(&self.forge, &step))
     }
@@ -703,14 +706,13 @@ fn a_forge_read_that_fails_is_an_error_not_a_verdict() {
 }
 
 #[test]
-fn other_kinds_ask_no_review_and_a_reformat_step_passes_on_its_recheck() {
+fn other_kinds_ask_no_review() {
     for kind in KINDS {
         let mut world = World::new(kind);
         for (step_kind, how) in [
             (StepKind::Skill, "a skill step, which asks no review"),
             (StepKind::Chore, "a chore step, which asks no review"),
             (StepKind::Person, "a person step, which asks no review"),
-            (StepKind::Reformat, "a reformat step: its own recheck is its gate"),
         ] {
             world.kind = step_kind;
             assert_eq!(reviewed(&world.judge(&[&sha('a')])), how);
@@ -1356,6 +1358,79 @@ fn a_merged_list_owes_every_checker_s_answer() {
     }
 }
 
+/// A recheck of the step's first PR at `head`, which found `paths` beyond the
+/// output of `make fmt`.
+fn recheck(world: &World, head: &str, base: &str, paths: &str) -> String {
+    let commands = [parse_command("make fmt").expect("command")];
+    let recheck = Recheck {
+        step: "s1".to_owned(),
+        pr: world.prs[0].clone(),
+        head: head.to_owned(),
+        target: "main".to_owned(),
+        base: base.to_owned(),
+        commands: instructions(&commands),
+        rest: "rest".to_owned(),
+        paths: list(paths),
+    };
+    format!("{}\n", recheck.line())
+}
+
+/// #9789: a reformat step lands only what its recheck found to be the
+/// formatters' output, by the issue's block as it is, from the PR's merge base
+/// onto its target.
+#[test]
+fn a_reformat_step_lands_only_the_head_its_recheck_matched() {
+    const BASE: &str = "ba5e000";
+    const BLOCK: &str = "```reformat\nmake fmt\n```\n";
+    for kind in KINDS {
+        let mut world = World::new(kind);
+        world.kind = StepKind::Reformat;
+        let issue = format!("{}#2", world.project);
+        world.forge.add_issue(&issue, "Format", BLOCK);
+        let why = |world: &World, head: char| blocked(&world.judge(&[&sha(head)])).to_owned();
+        assert!(why(&world, 'a').starts_with("no recheck shows"));
+        for none in [
+            format!("match {} {}\n", world.prs[0], sha('a')),
+            recheck(&world, &sha('a'), BASE, "src/a.rs"),
+            recheck(&world, &sha('a'), BASE, "-").replace(" s1 ", " s2 "),
+        ] {
+            world.recheck = Some(none);
+            assert!(why(&world, 'a').starts_with("no recheck shows"));
+        }
+        world.recheck = Some(recheck(&world, &sha('a'), BASE, "-"));
+        let own = "a reformat step: its own recheck is its gate";
+        assert_eq!(reviewed(&world.judge(&[&sha('a')])), own);
+
+        // A push past the recheck lands only as the same change.
+        world.change(&sha('a'), "formatted");
+        world.change(&sha('b'), "formatted");
+        world.change(&sha('c'), "more");
+        for head in ['b', 'c'] {
+            world.merge_base("main", &sha(head), BASE);
+        }
+        world.merge_base("main", &sha('a'), BASE);
+        assert!(reviewed(&world.judge(&[&sha('b')])).contains("makes the change its recheck found"));
+        assert!(why(&world, 'c').starts_with("its recheck was at"));
+
+        // Another block, target or merge base than the recheck's.
+        world.forge.add_issue(&issue, "Format", &BLOCK.replace("fmt", "format"));
+        assert!(why(&world, 'a').contains("block is not the one"));
+        world.forge.add_issue(&issue, "Format", BLOCK);
+        let pr = world.prs[0].clone();
+        let set = |edit: &dyn Fn(&mut larch_test_support::FakeChange)| {
+            edit(world.forge.state().changes.get_mut(&pr).expect("change"));
+        };
+        set(&|change| change.base = "other".to_owned());
+        assert!(why(&world, 'a').contains("target is not the one"));
+        set(&|change| change.base = "main".to_owned());
+        set(&|change| change.merge_base = Some("0ld".to_owned()));
+        assert!(why(&world, 'a').contains("merge base is not the one"));
+        // Once it merged, its merge base says nothing.
+        set(&|change| change.state = ChangeState::Merged);
+        assert_eq!(reviewed(&world.judge(&[&sha('a')])), own);
+    }
+}
+
 /// #9765: a round limited to some paths reads the change whole only by the
 /// scripted reformat's recheck.
 #[test]
@@ -1369,10 +1444,18 @@ fn a_path_limit_needs_the_recheck_of_a_scripted_reformat() {
         world.file("inputs-1.md", &record);
         let why = world.judge(&[&sha('a')]);
         assert!(blocked(&why).starts_with("round 1 read only the paths"), "{why:?}");
-        world.recheck = Some(format!("differs {pr} {} src/a.rs,src/b.rs\n", sha('a')));
-        assert!(blocked(&world.judge(&[&sha('a')])).starts_with("round 1 read only"));
-        let recheck = format!("differs {pr} {} src/a.rs\n", sha('a'));
-        world.recheck = Some(recheck.clone());
+        for none in [
+            format!("differs {pr} {} src/a.rs\n", sha('a')),
+            recheck(&world, &sha('a'), "main", "src/a.rs,src/b.rs"),
+            recheck(&world, &sha('a'), "main", "-"),
+            recheck(&world, &sha('a'), "older", "src/a.rs"),
+            recheck(&world, &sha('a'), "main", "src/a.rs").replace(" s1 ", " s2 "),
+        ] {
+            world.recheck = Some(none);
+            assert!(blocked(&world.judge(&[&sha('a')])).starts_with("round 1 read only"));
+        }
+        let first = recheck(&world, &sha('a'), "main", "src/a.rs");
+        world.recheck = Some(first.clone());
         let verdict = world.judge(&[&sha('a')]);
         assert!(matches!(verdict, Verdict::Reviewed(_)), "{verdict:?}");
         // The rest was verified at that head alone: a limited reading of
@@ -1382,7 +1465,7 @@ fn a_path_limit_needs_the_recheck_of_a_scripted_reformat() {
         world.file("inputs-3.md", &other);
         let why = world.judge(&[&sha('b')]);
         assert!(blocked(&why).starts_with("round 3 read only the paths"), "{why:?}");
-        world.recheck = Some(format!("{recheck}differs {pr} {} src/a.rs\n", sha('b')));
+        world.recheck = Some(first + &recheck(&world, &sha('b'), "main", "src/a.rs"));
         let verdict = world.judge(&[&sha('b')]);
         assert!(matches!(verdict, Verdict::Reviewed(_)), "{verdict:?}");
     }

@@ -674,7 +674,6 @@ fi
             args.answers = Some(answers);
             args.only = Some("2,7".to_owned());
             args.before = Some(format!("{},{before}", setup.head("low")));
-            args.paths = Some("up.txt,low.txt".to_owned());
             setup.call(&args).expect("check");
             let dir = stage(&clone, "review-check-2-codex-1");
             assert_eq!(
@@ -683,9 +682,7 @@ fi
                     "answers.md",
                     "brief.md",
                     "diff-1.patch",
-                    "diff-1.stat",
                     "diff-2.patch",
-                    "diff-2.stat",
                     "findings.md",
                     "fix-1.patch",
                     "fix-2.patch",

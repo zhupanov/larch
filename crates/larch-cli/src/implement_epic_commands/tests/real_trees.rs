@@ -360,6 +360,7 @@ mod real_trees_tests {
             heads: std::slice::from_ref(head),
             migrated: false,
             recheck: None,
+            issue: None,
         };
         let forge = step.world.dyn_forge();
         block_on(gate_rules::verify_fix(forge, &judged, &fix)).expect("read")

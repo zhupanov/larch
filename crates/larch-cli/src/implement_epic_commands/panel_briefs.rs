@@ -6,9 +6,9 @@
 //! to `brief-<role>-<reviewer>-<round>.md`. Each of these briefs gets the
 //! issue's URL and one line per PR (branch, target branch and head, `-` for
 //! a merged one) from the forge, the step's note line, left out with no note
-//! and no context, and under a `reformat:` note the paths rule.
+//! and no context, and under a path limit a recheck proved the paths rule.
 
-use super::{BriefArgs, Run, binding::with_forge};
+use super::{BriefArgs, Run, binding::with_forge, restricting};
 use larch_core::implement_epic::{
     brief::{self, Role},
     clone::parse_prs,
@@ -97,7 +97,15 @@ pub(super) fn panel(
         (None, None)
     };
     values.insert("note_line", brief::panel_note_line(&step.note, context));
-    values.insert("reformat_line", brief::reformat_line(role, &step.note));
+    let paths = if ours {
+        restricting::recorded(run, step)?
+    } else {
+        Vec::new()
+    };
+    values.insert(
+        "reformat_line",
+        brief::reformat_line(role, &step.note, &paths),
+    );
     let changes = if template.contains("{{pr_lines}}") || template.contains("{{issue_url}}") {
         let (url, lines, read) = forge_lines(run, step, set.get("prs").map(String::as_str))?;
         values.insert("issue_url", url);

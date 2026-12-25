@@ -22,7 +22,7 @@ use larch_core::implement_epic::{
     read_evidence,
     reviewed::{self, Resolution, Verdict},
     rounds,
-    table::{Step, StepKind},
+    table::{Step, StepKind, StepState},
 };
 use std::path::Path;
 
@@ -50,6 +50,18 @@ pub(super) async fn gate(
     heads: &[String],
     fetch: bool,
 ) -> Result<Verdict, String> {
+    if step.kind == StepKind::Reformat
+        && (step.state != StepState::Agreed || step.mr != prs || step.head != heads)
+    {
+        return Ok(Verdict::Blocked {
+            head: heads.join(","),
+            why: format!(
+                "a reformat step lands only agreed and at the head its recheck recorded, and the step is {} at [{}]",
+                step.state,
+                step.head.join(",")
+            ),
+        });
+    }
     let dir = run.step_dir(&step.name)?;
     if fetch && step.kind == StepKind::Issue {
         let files = round_files::trusted_files(&dir, || round_files::read_carried(&dir))
@@ -197,12 +209,14 @@ type Read = (Files, Option<String>, Option<String>, Vec<String>);
 /// # Errors
 /// Names a file that is there and can't be read: it is not an absent one.
 fn inputs(step: &Step, dir: &Path) -> Result<Read, String> {
-    if step.kind != StepKind::Issue {
-        return Ok(Read::default());
+    let text = |name: &str| read_evidence(&dir.join(name));
+    match step.kind {
+        StepKind::Issue => {}
+        StepKind::Reformat => return Ok((Files::new(), None, text(RECHECK_FILE)?, Vec::new())),
+        _ => return Ok(Read::default()),
     }
     let mut files = round_files::evidence_files(dir)?;
     let strays = drop_strays(&step.name, &mut files);
-    let text = |name: &str| read_evidence(&dir.join(name));
     Ok((files, text(USAGE_FILE)?, text(RECHECK_FILE)?, strays))
 }
 
@@ -223,6 +237,7 @@ fn judged<'a>(
         heads,
         migrated,
         recheck,
+        issue: step.issue.as_deref(),
     }
 }
 

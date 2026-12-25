@@ -101,7 +101,7 @@ use super::{
     Outcome, Run,
     binding::{Pace, set_test_forge},
     bindings::{set_test_env, set_test_var},
-    scripted::{Formatted, LocalFuture, MergedTarget, Workspace, reformat_recheck},
+    scripted::{Compared, Formatted, LocalFuture, MergedTarget, Workspace, reformat_recheck},
 };
 use larch_core::implement_epic::{
     ci::{Check, CheckState, Conclusion, Optional, Producer},
@@ -163,8 +163,11 @@ impl Workspace for FakeWorkspace {
         _: &'a str,
         _: &'a str,
         _: &'a [Command],
-    ) -> LocalFuture<'a, Vec<String>> {
-        Box::pin(std::future::ready(Ok(self.differs.clone())))
+    ) -> LocalFuture<'a, Compared> {
+        Box::pin(std::future::ready(Ok(Compared {
+            paths: self.differs.clone(),
+            rest: "rest".to_owned(),
+        })))
     }
 }
 

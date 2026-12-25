@@ -48,6 +48,7 @@ mod recovering;
 mod replying;
 mod reports;
 mod resolving;
+mod restricting;
 pub mod review_cli;
 pub mod reviewers;
 mod reviewing;
@@ -1049,7 +1050,8 @@ pub struct ReviewCliArgs {
     /// A vote's discussion thread.
     #[arg(long)]
     thread: Option<PathBuf>,
-    /// The only paths the diffs and fix patches hold, comma-separated.
+    /// The only paths `diff-<i>.patch` holds, comma-separated: all that a
+    /// scripted reformat's recheck found beyond the formatters (#9789).
     #[arg(long)]
     paths: Option<String>,
     /// The PR the reviewer's file is posted on.

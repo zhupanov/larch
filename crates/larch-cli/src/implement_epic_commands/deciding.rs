@@ -97,6 +97,7 @@ fn verified(
             heads: &heads,
             migrated,
             recheck: None,
+            issue: row.issue.as_deref(),
         };
         reviewed::verify_fix(forge, &step, fix)
             .await
