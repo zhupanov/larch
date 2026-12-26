@@ -9,7 +9,10 @@ use crate::timestamp::parse_rfc3339_with_offset;
 use crate::{
     OrderedJson, bounded_ascii_identifier,
     gitlab::{GitLabProjectPath, GitLabReference},
-    issue::{first_line_opens_leaf, first_line_opens_new_leaf},
+    issue::{
+        PLAN_MARKER, first_line_opens_leaf, first_line_opens_new_leaf,
+        is_protected_dependency_target, opens_larch_marker,
+    },
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
@@ -284,6 +287,9 @@ pub enum AuditProposalViolation {
     LeafOpening { leaf: usize, title: String },
     /// One leaf body contained a protected `larch:plan` marker.
     LeafPlanMarker { leaf: usize, title: String },
+    /// One leaf that another item blocks opened a larch marker, so its edge
+    /// could never be written: a dependency write refuses such a target.
+    BlockedLeafMarker { leaf: usize, title: String },
     /// One required leaf section was missing or empty.
     LeafSection {
         leaf: usize,
@@ -363,6 +369,7 @@ impl AuditProposalViolation {
             Self::LeafBodyShape { .. } => "leaf-body-shape",
             Self::LeafOpening { .. } => "leaf-opening",
             Self::LeafPlanMarker { .. } => "leaf-plan-marker",
+            Self::BlockedLeafMarker { .. } => "blocked-leaf-marker",
             Self::LeafSection { .. } => "leaf-section",
             Self::LeafNumberedScope { .. } => "leaf-numbered-scope",
             Self::LeafGapIdsEmpty { .. } => "leaf-gap-ids-empty",
@@ -395,6 +402,7 @@ impl AuditProposalViolation {
             | Self::LeafBodyShape { leaf, .. }
             | Self::LeafOpening { leaf, .. }
             | Self::LeafPlanMarker { leaf, .. }
+            | Self::BlockedLeafMarker { leaf, .. }
             | Self::LeafSection { leaf, .. }
             | Self::LeafNumberedScope { leaf, .. }
             | Self::LeafGapIdsEmpty { leaf, .. }
@@ -418,6 +426,7 @@ impl AuditProposalViolation {
             | Self::LeafBodyShape { title, .. }
             | Self::LeafOpening { title, .. }
             | Self::LeafPlanMarker { title, .. }
+            | Self::BlockedLeafMarker { title, .. }
             | Self::LeafSection { title, .. }
             | Self::LeafNumberedScope { title, .. }
             | Self::LeafGapIdsEmpty { title, .. }
@@ -996,6 +1005,7 @@ pub fn diagnose_audit_proposal(
         &expected_numbers,
         &known_new,
     )?;
+    diagnose_blocked_leaves(&leaves, &draft.dependencies)?;
     let proposal = AuditProposal {
         version: AUDIT_PROPOSAL_VERSION,
         repository: snapshot.repository.clone(),
@@ -1547,7 +1557,7 @@ fn diagnose_leaf_draft(
             title: leaf.title.clone(),
         });
     }
-    if leaf.body.contains("<!-- larch:plan") {
+    if opens_larch_marker(&leaf.body, PLAN_MARKER) {
         return Err(AuditProposalViolation::LeafPlanMarker {
             leaf: leaf_index,
             title: leaf.title.clone(),
@@ -1690,7 +1700,32 @@ fn validate_audit_proposal(
         &proposal.remove_dependencies,
         &expected_numbers,
         &known_new,
-    )
+    )?;
+    diagnose_blocked_leaves(&proposal.leaves, &proposal.dependencies)
+        .map_err(|violation| violation.refusal())
+}
+
+/// Refuse, before anything is filed, an unfiled leaf that `dependencies` block
+/// and that the dependency write would refuse as protected once it is filed.
+fn diagnose_blocked_leaves(
+    leaves: &[AuditLeaf],
+    dependencies: &[AuditDependency],
+) -> Result<(), AuditProposalViolation> {
+    for (index, leaf) in leaves.iter().enumerate() {
+        let blocked = dependencies.iter().any(|edge| {
+            matches!(&edge.dependent, AuditDependencyNode::New { identity } if *identity == leaf.identity)
+        });
+        if blocked
+            && leaf.state == AuditLeafState::Pending
+            && is_protected_dependency_target(true, &[], &leaf.title, &leaf.body)
+        {
+            return Err(AuditProposalViolation::BlockedLeafMarker {
+                leaf: index + 1,
+                title: leaf.title.clone(),
+            });
+        }
+    }
+    Ok(())
 }
 
 fn validate_proposal_leaves(
@@ -2360,6 +2395,13 @@ mod tests {
                 "leaf-plan-marker",
             ),
             (
+                AuditProposalViolation::BlockedLeafMarker {
+                    leaf: 1,
+                    title: title(),
+                },
+                "blocked-leaf-marker",
+            ),
+            (
                 AuditProposalViolation::LeafSection {
                     leaf: 1,
                     title: title(),
@@ -2377,7 +2419,7 @@ mod tests {
         ];
         assert_proposal_violation_contract(&violations);
 
-        let section = &violations[5].0;
+        let section = &violations[6].0;
         assert_eq!(section.leaf_index(), Some(1));
         assert_eq!(section.leaf_title(), Some(title().as_str()));
         assert_eq!(section.section(), Some("## Scope"));
@@ -2970,12 +3012,15 @@ mod tests {
             Err(INVALID_AUDIT_PROPOSAL)
         );
 
-        let mut protected_marker = valid.clone();
-        protected_marker.body.push_str("\n<!-- larch:plan v1 -->\n");
-        assert_eq!(
-            validate_leaf_draft(&protected_marker, snapshot.epic.number),
-            Err(INVALID_AUDIT_PROPOSAL)
-        );
+        for marker in ["<!-- larch:plan v1 -->", "<!--  larch:plan:start -->"] {
+            let mut protected_marker = valid.clone();
+            protected_marker.body = format!("{}\n{marker}\n", valid.body);
+            assert_eq!(
+                validate_leaf_draft(&protected_marker, snapshot.epic.number),
+                Err(INVALID_AUDIT_PROPOSAL),
+                "{marker}"
+            );
+        }
 
         let mut duplicate_gaps = valid.clone();
         duplicate_gaps
@@ -3243,6 +3288,41 @@ mod tests {
                 .constraint(),
             "leaf-gap-ids-too-many"
         );
+    }
+
+    #[test]
+    fn a_blocked_leaf_that_opens_a_marker_is_refused_before_it_is_filed() {
+        let snapshot = snapshot();
+        let ledger = ledger(&snapshot);
+        let build = |quote: &str, blocked: bool| {
+            let mut draft = gap_draft(&snapshot, &ledger);
+            let leaf = &mut draft.leaves[0];
+            leaf.body.push_str(quote);
+            if blocked {
+                draft.dependencies = vec![AuditDependency {
+                    dependent: AuditDependencyNode::New {
+                        identity: audit_leaf_identity(&leaf.title, &leaf.body),
+                    },
+                    prerequisite: AuditDependencyNode::Existing { number: 41 },
+                }];
+            }
+            diagnose_audit_proposal(&snapshot, &ledger, &draft)
+        };
+        let marker = "\nQuotes `<!--  larch:design-pause:start -->`.\n";
+        let violation = build(marker, true).expect_err("the edge would be refused after filing");
+        assert_eq!(violation.constraint(), "blocked-leaf-marker");
+        assert_eq!(violation.leaf_index(), Some(1));
+        let mut stored = build(marker, false).expect("an unblocked leaf may quote a marker");
+        let _ = build("\nQuotes nothing.\n", true).expect("a blocked leaf without a marker");
+
+        // A proposal stored before this rule is refused too, until it is filed.
+        stored.dependencies = vec![AuditDependency {
+            dependent: AuditDependencyNode::New {
+                identity: stored.leaves[0].identity.clone(),
+            },
+            prerequisite: AuditDependencyNode::Existing { number: 41 },
+        }];
+        assert_eq!(render_audit_proposal(&stored), Err(INVALID_AUDIT_PROPOSAL));
     }
 
     #[test]

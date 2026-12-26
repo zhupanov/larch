@@ -1204,8 +1204,8 @@ pub(super) fn on_gitlab<T>(
     with_gitlab_client(origin, async |client, cancellation| {
         let host = LiveAuditHost {
             client,
+            forge: GitLabEpicForge::new(client).with_lifecycle(lifecycle.clone()),
             owner: GitLabIssueMutationOwner::new(client, lifecycle),
-            forge: GitLabEpicForge::new(client),
             origin,
             project: ForgeProject::GitLab(origin.project.clone()),
             cancellation,

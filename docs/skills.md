@@ -69,7 +69,7 @@ permissions or hooks only to silence the compatibility warning.
 
 **Source**: [`skills/block-issue/SKILL.md`](../skills/block-issue/SKILL.md)
 
-Express a native GitHub blocked-by relationship between two issues using the `addBlockedBy` GraphQL mutation. ISSUE_A is marked as blocked by ISSUE_B. Repo is auto-detected from `gh repo view` when `--repo` is omitted. Live mutation requires `--operator-invoked`. Triage-controlled calls also require the target's expected timestamp, recheck security and protected lifecycle state immediately before mutation, verify the exact relation, and return a fresh timestamp. On a GitLab `origin`, ISSUE_A and ISSUE_B are issue iids of the `origin` project, the relationship is an `is_blocked_by` link, and a project without blocking links is refused; triage-controlled calls stay GitHub-only.
+Express a native GitHub blocked-by relationship between two issues using the `addBlockedBy` GraphQL mutation. ISSUE_A is marked as blocked by ISSUE_B. Repo is auto-detected from `gh repo view` when `--repo` is omitted. Live mutation requires `--operator-invoked`. Every call rechecks ISSUE_A's protected state immediately before mutation and verifies the exact relation. Triage-controlled calls also require the target's expected timestamp, recheck security, and return a fresh timestamp. On a GitLab `origin`, ISSUE_A and ISSUE_B are issue iids of the `origin` project, the relationship is an `is_blocked_by` link, and a project without blocking links is refused; triage-controlled calls stay GitHub-only.
 
 No command scans the backlog for missing dependencies. They are found in three places:
 

@@ -79,7 +79,7 @@ larch ships **public skills** with the plugin (`skills/`); **private** skills li
       <td><a href="docs/skills.md#block-issue"><code>/block-issue</code></a></td>
       <td><code>&lt;ISSUE_A&gt; &lt;ISSUE_B&gt; [--repo owner/name] --operator-invoked [--triage-controlled --expected-updated-at TIMESTAMP]</code></td>
     </tr>
-    <tr><td colspan="2">Express and verify a native blocked-by relationship between two issues: GitHub's <code>addBlockedBy</code> GraphQL mutation, or a GitLab <code>is_blocked_by</code> link on a GitLab <code>origin</code>. Live mutation requires explicit operator invocation. Triage-controlled calls add exact target freshness, protected-state, security, relation read-back, and fresh-timestamp checks. Dependencies are otherwise found when <code>/issue</code> files an issue and when a plan is made; no command scans the backlog for missing ones.</td></tr>
+    <tr><td colspan="2">Express and verify a native blocked-by relationship between two issues: GitHub's <code>addBlockedBy</code> GraphQL mutation, or a GitLab <code>is_blocked_by</code> link on a GitLab <code>origin</code>. Live mutation requires explicit operator invocation. Every call refuses a protected target and reads the relation back. Triage-controlled calls add exact target freshness, security, and fresh-timestamp checks. Dependencies are otherwise found when <code>/issue</code> files an issue and when a plan is made; no command scans the backlog for missing ones.</td></tr>
     <tr><td colspan="2"><hr></td></tr>
     <tr>
       <td><a href="docs/skills.md#file-bug"><code>/file-bug</code></a></td>

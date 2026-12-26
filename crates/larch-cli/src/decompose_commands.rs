@@ -19,7 +19,7 @@ use std::{
 
 use larch_adapters::{
     github::{
-        DependencyEdge as GhDependencyEdge, DependencySecurityCheck, GitHubOperationError,
+        DependencyEdge as GhDependencyEdge, DependencyTargetCheck, GitHubOperationError,
         IssueMutationOwner, LiveMutationRequest, check_live_mutation_auth,
     },
     validate_design_tmpdir,
@@ -389,6 +389,24 @@ pub fn annotate_main(arguments: &[OsString]) -> ExitCode {
 /// The GitHub-backed dependency graph the production migration runs against.
 struct GithubGraph {
     repo: GitHubRepositoryRef,
+    /// The issue the calling `/design` run is splitting.
+    original_issue: u64,
+    /// The pieces that run filed.
+    pieces: Vec<u64>,
+}
+
+impl GithubGraph {
+    /// The run holds the original's lifecycle, and its own pieces may discuss
+    /// security work. Every other blocked issue may belong to another run.
+    fn target_check(&self, blocked: u64) -> DependencyTargetCheck {
+        if blocked == self.original_issue {
+            DependencyTargetCheck::OwnTarget
+        } else if self.pieces.contains(&blocked) {
+            DependencyTargetCheck::SkipKeywordTriage
+        } else {
+            DependencyTargetCheck::Enforce
+        }
+    }
 }
 
 fn sorted_unique(mut numbers: Vec<u64>) -> Vec<u64> {
@@ -452,7 +470,7 @@ impl DependencyGraph for GithubGraph {
                 client_issue: blocked,
                 blocker_id,
                 expected_updated_at: None,
-                security_check: DependencySecurityCheck::Enforce,
+                target_check: self.target_check(blocked),
             };
             let receipt = if remove {
                 service
@@ -551,11 +569,28 @@ fn record_migration_failure(design_tmpdir: &Path, phase: &str, detail: &str) -> 
     "failed".to_owned()
 }
 
-fn migrate_with(
+/// Read the pieces the run filed from its annotation sentinel, which must be a
+/// regular file.
+fn read_filed_pieces(design_tmpdir: &Path, repo: &str) -> Result<Vec<FiledPiece>, String> {
+    let sentinel = design_tmpdir.join(".decompose-issues-filed");
+    match fs::symlink_metadata(&sentinel) {
+        Ok(metadata) if metadata.is_file() => {
+            let text = fs::read_to_string(&sentinel).map_err(|error| {
+                format!("migrate-deps: unreadable annotation sentinel: {error}")
+            })?;
+            parse_filed_pieces(&text, repo)
+        }
+        _ => Err("migrate-deps: missing complete annotation sentinel".to_owned()),
+    }
+}
+
+/// Authorize, then read the filed mapping once and migrate over the graph that
+/// `graph` builds from it, so one mapping drives the edges and their checks.
+fn migrate_with<G: DependencyGraph>(
     design_tmpdir: &Path,
     original_issue: u64,
     repo: &str,
-    graph: &dyn DependencyGraph,
+    graph: impl FnOnce(&[FiledPiece]) -> G,
     authorized: Result<(), String>,
 ) -> String {
     if let Err(reason) = authorized {
@@ -563,7 +598,12 @@ fn migrate_with(
         emit_kv("DECOMPOSE_DEPS_AUTH_REASON", &reason);
         return "authorization-denied".to_owned();
     }
-    let result = migrate_inner(design_tmpdir, original_issue, repo, graph);
+    let result = read_filed_pieces(design_tmpdir, repo)
+        .map_err(read_failure)
+        .and_then(|pieces| {
+            let graph = graph(&pieces);
+            migrate_inner(design_tmpdir, original_issue, repo, &pieces, &graph)
+        });
     match result {
         Ok(status) => status,
         Err((phase, detail)) => record_migration_failure(design_tmpdir, &phase, &detail),
@@ -574,20 +614,9 @@ fn migrate_inner(
     design_tmpdir: &Path,
     original_issue: u64,
     repo: &str,
+    pieces: &[FiledPiece],
     graph: &dyn DependencyGraph,
 ) -> Result<String, (String, String)> {
-    let sentinel_read = || {
-        let sentinel = design_tmpdir.join(".decompose-issues-filed");
-        match fs::symlink_metadata(&sentinel) {
-            Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {
-                Ok(fs::read_to_string(&sentinel).unwrap_or_default())
-            }
-            _ => Err("migrate-deps: missing complete annotation sentinel".to_owned()),
-        }
-    };
-    let pieces = sentinel_read()
-        .and_then(|text| parse_filed_pieces(&text, repo))
-        .map_err(|detail| ("dependency-read".to_owned(), detail))?;
     let manifest_path = migration_manifest_path(design_tmpdir);
     let migration = if manifest_path.is_file() {
         let migration = load_migration(&manifest_path)
@@ -617,7 +646,7 @@ fn migrate_inner(
             schema_version: "1".to_owned(),
             original_issue,
             repo: repo.to_owned(),
-            pieces: pieces.clone(),
+            pieces: pieces.to_owned(),
             incoming: incoming_numbers
                 .into_iter()
                 .map(|number| PartitionEdge {
@@ -639,7 +668,7 @@ fn migrate_inner(
     };
 
     let sentinel = design_tmpdir.join(".decompose-deps-migrated");
-    let intra = intra_piece_edges(design_tmpdir, &pieces).map_err(read_failure)?;
+    let intra = intra_piece_edges(design_tmpdir, pieces).map_err(read_failure)?;
     let ready = intra_piece_postcondition(graph, &intra).map_err(read_failure)?;
     if ready
         && sentinel.is_file()
@@ -714,8 +743,12 @@ fn migrate_dependencies(design_tmpdir: &Path, original_issue: &str, repo: &str) 
         breadcrumb("decompose migrate-deps: migrate-deps: invalid issue or repository");
         return "invalid".to_owned();
     };
-    let graph = GithubGraph { repo: reference };
-    migrate_with(design_tmpdir, issue, repo, &graph, authorized)
+    let graph = |pieces: &[FiledPiece]| GithubGraph {
+        repo: reference,
+        original_issue: issue,
+        pieces: pieces.iter().map(|piece| piece.issue).collect(),
+    };
+    migrate_with(design_tmpdir, issue, repo, graph, authorized)
 }
 
 /// `decompose migrate-deps` entrypoint.
@@ -922,6 +955,8 @@ fn close_original(design_tmpdir: &Path, original_issue: &str, repo: &str) -> Str
     };
     let graph = GithubGraph {
         repo: reference.clone(),
+        original_issue: issue,
+        pieces: Vec::new(),
     };
     let closer = GithubCloser { repo: reference };
     close_with(design_tmpdir, issue, repo, &graph, &closer)
@@ -1820,10 +1855,12 @@ mod tests {
     use super::*;
     use std::cell::RefCell;
     use std::collections::{BTreeMap, BTreeSet};
+    use std::rc::Rc;
     use tempfile::TempDir;
 
+    #[derive(Clone)]
     struct FakeGraph {
-        blocked_by: RefCell<BTreeMap<u64, BTreeSet<u64>>>,
+        blocked_by: Rc<RefCell<BTreeMap<u64, BTreeSet<u64>>>>,
     }
 
     impl FakeGraph {
@@ -1833,7 +1870,7 @@ mod tests {
                 map.insert(*issue, blockers.iter().copied().collect());
             }
             Self {
-                blocked_by: RefCell::new(map),
+                blocked_by: Rc::new(RefCell::new(map)),
             }
         }
     }
@@ -1979,9 +2016,27 @@ mod tests {
     #[test]
     fn migrate_denied_touches_no_graph_and_no_sentinel() {
         let (_dir, root) = design_dir();
-        let status = migrate_with(&root, 99, "o/r", &PanicGraph, Err("denied".to_owned()));
+        let unread = |_: &[FiledPiece]| -> PanicGraph { panic!("read before authorization") };
+        let status = migrate_with(&root, 99, "o/r", unread, Err("denied".to_owned()));
         assert_eq!(status, "authorization-denied");
         assert!(!root.join(".decompose-deps-migrated").exists());
+    }
+
+    #[test]
+    fn migrate_builds_its_graph_from_a_regular_sentinel_only() {
+        let (_dir, root) = design_dir();
+        let sentinel = root.join(".decompose-issues-filed");
+        let unread = |_: &[FiledPiece]| -> PanicGraph { panic!("an unusable sentinel was used") };
+        assert_eq!(migrate_with(&root, 99, "o/r", unread, Ok(())), "failed");
+        write_filed_mapping(&root, &[(1, 101), (2, 102)]);
+        let elsewhere = root.join("mapping");
+        fs::rename(&sentinel, &elsewhere).expect("move the mapping");
+        std::os::unix::fs::symlink(&elsewhere, &sentinel).expect("symlink");
+        assert_eq!(migrate_with(&root, 99, "o/r", unread, Ok(())), "failed");
+        fs::remove_file(&sentinel).expect("drop the symlink");
+        fs::create_dir(&sentinel).expect("directory");
+        assert_eq!(migrate_with(&root, 99, "o/r", unread, Ok(())), "failed");
+        assert!(!root.join("decompose/dependency-migration.json").exists());
     }
 
     #[test]
@@ -1990,7 +2045,18 @@ mod tests {
         write_filed_mapping(&root, &[(1, 101), (2, 102)]);
         fs::write(root.join("decompose/partition-deps.tsv"), "1\t2\n").expect("deps");
         let graph = FakeGraph::new(&[(99, &[7]), (101, &[]), (102, &[101]), (8, &[99])]);
-        let status = migrate_with(&root, 99, "o/r", &graph, Ok(()));
+        let mut mapped = Vec::new();
+        let status = migrate_with(
+            &root,
+            99,
+            "o/r",
+            |pieces| {
+                mapped = pieces.iter().map(|piece| piece.issue).collect();
+                graph.clone()
+            },
+            Ok(()),
+        );
+        assert_eq!(mapped, [101, 102]);
         assert_eq!(status, "ok");
         let map = graph.blocked_by.borrow();
         assert_eq!(map[&101], BTreeSet::from([7]));
@@ -2030,7 +2096,7 @@ mod tests {
         write_migration(&migration_manifest_path(&root), &manifest).expect("manifest");
         // Live graph shows 99 blocked by 8, not the persisted 7: drift.
         let graph = FakeGraph::new(&[(99, &[8])]);
-        assert_eq!(migrate_with(&root, 99, "o/r", &graph, Ok(())), "failed");
+        assert_eq!(migrate_with(&root, 99, "o/r", |_| graph, Ok(())), "failed");
     }
 
     fn seed_close_fixture(root: &Path, close_ok: bool) -> RecordingCloser {
@@ -2283,9 +2349,28 @@ mod tests {
             Arc::new(move || OctocrabGitHubService::with_test_base(&base));
         let graph = GithubGraph {
             repo: GitHubRepositoryRef::new("o", "r").expect("repository"),
+            original_issue: 99,
+            pieces: vec![101],
         };
         let result = with_test_github_service(factory, || graph.read_dependencies(99));
         assert_eq!(result, Ok((vec![7], vec![8])));
+    }
+
+    #[test]
+    fn a_split_rechecks_every_target_but_the_issue_it_is_splitting() {
+        let graph = GithubGraph {
+            repo: GitHubRepositoryRef::new("o", "r").expect("repository"),
+            original_issue: 99,
+            pieces: vec![101],
+        };
+        assert_eq!(
+            [99, 101, 10].map(|blocked| graph.target_check(blocked)),
+            [
+                DependencyTargetCheck::OwnTarget,
+                DependencyTargetCheck::SkipKeywordTriage,
+                DependencyTargetCheck::Enforce,
+            ]
+        );
     }
 
     #[test]
@@ -2310,6 +2395,8 @@ mod tests {
         with_test_github_service(factory, || {
             let graph = GithubGraph {
                 repo: GitHubRepositoryRef::new("o", "r").expect("repository"),
+                original_issue: 99,
+                pieces: vec![101],
             };
             assert!(!graph.mutate(false, 101, 99));
             assert!(!graph.mutate(true, 101, 99));

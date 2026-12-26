@@ -29,7 +29,9 @@ use crate::{
     blocker_commands::resolve_repo_for,
     github_repository_resolution::repository_ref,
     github_service::{ServiceFailure, with_github_service, with_github_service_policy},
-    gitlab_service::{current_gitlab_origin, require_origin_project, with_gitlab_filing},
+    gitlab_service::{
+        current_gitlab_origin, require_origin_project, with_gitlab_filing, with_gitlab_owner,
+    },
     issue_create_commands::FilingTarget,
     issue_mutation_support::{
         EXIT_MUTATION_REFUSED, MUTATION_REFUSAL_STATUS, authorization_request, authorized,
@@ -39,7 +41,7 @@ use crate::{
 use larch_adapters::{
     forge::GitLabOrigin,
     github::{
-        DependencyEdge, DependencySecurityCheck, GitHubOperationError, LiveMutationRequest,
+        DependencyEdge, DependencyTargetCheck, GitHubOperationError, LiveMutationRequest,
         OctocrabGitHubService, SubIssueEdge,
     },
     gitlab::GitLabIssueMutationOwner,
@@ -392,6 +394,8 @@ pub struct LiveEdge {
     pub run_id: String,
     pub trusted_root: String,
     pub operator_invoked: bool,
+    /// What the write rechecks on the blocked issue.
+    pub target_check: DependencyTargetCheck,
 }
 
 /// Validate one scanned command line and resolve its repository.
@@ -452,6 +456,7 @@ fn plan_edge(arguments: &EdgeArguments, options: EdgeOptions) -> Result<LiveEdge
         run_id: arguments.run_id.clone(),
         trusted_root: arguments.trusted_root.clone(),
         operator_invoked: arguments.operator_invoked,
+        target_check: DependencyTargetCheck::Enforce,
     })
 }
 
@@ -546,6 +551,7 @@ pub fn in_process_edge(
     repository: GitHubRepositoryRef,
     client: u64,
     blocker: u64,
+    target_check: DependencyTargetCheck,
     authorization: EdgeAuthorization<'_>,
 ) -> LiveEdge {
     in_process_edge_with_id(
@@ -553,17 +559,22 @@ pub fn in_process_edge(
         client,
         blocker,
         None,
+        target_check,
         authorization,
     )
 }
 
 /// Compose one in-process blocked-by edge with an optional cached blocker id.
+///
+/// `target_check` is [`DependencyTargetCheck::OwnTarget`] only for a client the
+/// calling operation created itself or whose lifecycle it holds.
 #[must_use]
 pub fn in_process_edge_with_id(
     target: FilingTarget,
     client: u64,
     blocker: u64,
     blocker_id: Option<u64>,
+    target_check: DependencyTargetCheck,
     authorization: EdgeAuthorization<'_>,
 ) -> LiveEdge {
     let (context_file, run_id, trusted_root, operator_invoked) = match authorization {
@@ -583,6 +594,7 @@ pub fn in_process_edge_with_id(
         run_id: run_id.to_owned(),
         trusted_root: trusted_root.to_owned(),
         operator_invoked,
+        target_check,
     }
 }
 
@@ -640,7 +652,7 @@ fn apply_blocked_by_edge(
             client_issue: edge.subject,
             blocker_id,
             expected_updated_at: None,
-            security_check: DependencySecurityCheck::Enforce,
+            target_check: edge.target_check,
         };
         with_retries(|| service.add_blocked_by(cancellation, &authorization, dependency))
             .await
@@ -651,12 +663,13 @@ fn apply_blocked_by_edge(
 
 /// Link one GitLab issue as blocked by another after proving the project
 /// offers blocking links. The blocker id is a GitHub notion and is unused.
+/// Only a write that checks its target needs the lifecycle settings.
 fn apply_gitlab_blocked_by(
     origin: &GitLabOrigin,
     edge: &LiveEdge,
     authorization: &LiveMutationRequest<'_>,
 ) -> Result<(), EdgeFailure> {
-    let outcome = with_gitlab_filing(origin, async |owner, cancellation| {
+    let link = async |owner: &GitLabIssueMutationOwner<'_>, cancellation: &Cancellation| {
         match require_gitlab_blocking_links(owner, origin, cancellation).await {
             Ok(()) => {}
             Err(BlockingLinksRefusal::Unavailable(detail)) => {
@@ -676,12 +689,18 @@ fn apply_gitlab_blocked_by(
                 &origin.project,
                 (edge.subject, edge.object),
                 true,
+                edge.target_check,
             )
         })
         .await
         .map(drop)
         .map_err(|error| EdgeFailure::new(&error.to_string(), 2)))
-    });
+    };
+    let outcome = if edge.target_check == DependencyTargetCheck::OwnTarget {
+        with_gitlab_filing(origin, link)
+    } else {
+        with_gitlab_owner(origin, link)
+    };
     match outcome {
         Ok(result) => result,
         Err(ServiceFailure::Setup(detail) | ServiceFailure::Operation(detail)) => {
@@ -998,6 +1017,16 @@ fn is_rfc3339_timestamp(value: &str) -> bool {
     value.ends_with('Z') && larch_core::timestamp::parse_rfc3339(value).is_some()
 }
 
+/// What `/block-issue` rechecks on its target. Keyword security triage is part
+/// of the triage contract; an edge the operator named directly skips it.
+const fn block_issue_target_check(arguments: &BlockIssueArguments) -> DependencyTargetCheck {
+    if arguments.triage_controlled {
+        DependencyTargetCheck::Enforce
+    } else {
+        DependencyTargetCheck::SkipKeywordTriage
+    }
+}
+
 /// Apply one `/block-issue` mutation and return the fresh target timestamp.
 ///
 /// The timestamp is published only for a triage-controlled mutation, which is
@@ -1046,7 +1075,7 @@ fn mutate_block_issue(
             client_issue: arguments.issue,
             blocker_id: blocker.id,
             expected_updated_at: expected.as_deref(),
-            security_check: DependencySecurityCheck::Enforce,
+            target_check: block_issue_target_check(arguments),
         };
         let receipt = if remove {
             service
@@ -1079,7 +1108,7 @@ fn mutate_gitlab_block_issue(
     authorization: &LiveMutationRequest<'_>,
     remove: bool,
 ) -> Result<(), EdgeFailure> {
-    let outcome = with_gitlab_filing(origin, async |owner, cancellation| {
+    let outcome = with_gitlab_owner(origin, async |owner, cancellation| {
         if !remove {
             match require_gitlab_blocking_links(owner, origin, cancellation).await {
                 Ok(()) => {}
@@ -1101,6 +1130,7 @@ fn mutate_gitlab_block_issue(
                 &origin.project,
                 (arguments.issue, arguments.blocker),
                 !remove,
+                block_issue_target_check(arguments),
             )
             .await
             .map(drop)
@@ -1160,6 +1190,7 @@ mod tests {
         parse_block_issue_arguments, parse_edge_arguments, pause_before, plan_edge,
         resolve_block_issue_repo, transient, with_retries,
     };
+    use larch_adapters::github::DependencyTargetCheck;
     use larch_adapters::github::GitHubOperationError;
     use larch_core::{GitHubRepositoryRef, SafeText};
     use std::{cell::Cell, ffi::OsString, process::ExitCode, time::Duration};
@@ -1342,6 +1373,7 @@ mod tests {
             GitHubRepositoryRef::new("o", "r").expect("repository"),
             1,
             2,
+            DependencyTargetCheck::Enforce,
             EdgeAuthorization::Session {
                 context_file: "",
                 run_id: "",
@@ -1578,8 +1610,11 @@ mod gitlab_tests {
         block_issue_add, block_issue_remove, gitlab_block_issue_failure, in_process_edge_with_id,
         mutate_block_issue, resolve_block_issue_repo,
     };
-    use crate::{gitlab_service::with_test_gitlab, issue_create_commands::FilingTarget};
-    use larch_adapters::forge::GitLabOrigin;
+    use crate::{
+        gitlab_service::{with_test_gitlab, with_test_lifecycle},
+        issue_create_commands::FilingTarget,
+    };
+    use larch_adapters::{forge::GitLabOrigin, github::DependencyTargetCheck};
     use larch_core::{
         epic_forge::{EpicForgeError, EpicForgeErrorKind},
         gitlab::{GitLabHost, GitLabProjectPath},
@@ -1606,6 +1641,7 @@ mod gitlab_tests {
             client,
             blocker,
             None,
+            DependencyTargetCheck::Enforce,
             EdgeAuthorization::OperatorInvoked,
         )
     }
@@ -1636,6 +1672,62 @@ mod gitlab_tests {
                 .contains("GitHub-only")
         );
         served.stub.finish().expect("stub");
+    }
+
+    #[test]
+    fn a_checked_link_reads_its_target_by_the_configured_lifecycle_names() {
+        use larch_core::env;
+        let arguments = |values: &[&str]| {
+            values
+                .iter()
+                .map(std::ffi::OsString::from)
+                .collect::<Vec<_>>()
+        };
+        let edge_verb = arguments(&[
+            "--client-issue",
+            "3",
+            "--blocker-issue",
+            "1",
+            "--operator-invoked",
+        ]);
+        let block_issue = arguments(&["3", "1", "--operator-invoked"]);
+        let status: &[_] = &[(env::LARCH_GITLAB_STATUS_IMPLEMENTING, "Building")];
+        let label: &[_] = &[(env::LARCH_GITLAB_LABEL_IMPLEMENTING, "wip")];
+        // A comma makes the label setting malformed.
+        let invalid: &[_] = &[(env::LARCH_GITLAB_LABEL_IMPLEMENTING, "a,b")];
+        for (settings, held_by_status, held_by_label) in [
+            (status, Some("Building"), None),
+            (label, None, Some("wip")),
+            (invalid, None, None),
+        ] {
+            let mut tracker = IssueTracker::with_open_issues(3);
+            let target = tracker.issues.get_mut(&3).expect("target");
+            target.status = held_by_status.map(str::to_owned);
+            target.labels = held_by_label.into_iter().map(str::to_owned).collect();
+            let served = serve_gitlab(tracker).expect("tracker");
+            let run = |action: &dyn Fn() -> ExitCode| {
+                with_test_gitlab(origin(), served.stub.base_url(), || {
+                    with_test_lifecycle(settings, action)
+                })
+            };
+            let links = || served.snapshot().issues[&3].blocked_by.clone();
+            assert_ne!(run(&|| add_blocked_by(&edge_verb)), ExitCode::SUCCESS);
+            assert_ne!(run(&|| block_issue_add(&block_issue)), ExitCode::SUCCESS);
+            assert_eq!(links(), [] as [u64; 0], "{settings:?}");
+
+            // The batch's own new issue is not checked, so no setting stops it.
+            let own = super::LiveEdge {
+                target_check: DependencyTargetCheck::OwnTarget,
+                ..edge(3, 1)
+            };
+            let linked = with_test_gitlab(origin(), served.stub.base_url(), || {
+                with_test_lifecycle(settings, || apply_blocked_by(&own))
+            });
+            assert_eq!(linked, Ok(()), "{settings:?}");
+            assert_ne!(run(&|| block_issue_remove(&block_issue)), ExitCode::SUCCESS);
+            assert_eq!(links(), [1], "{settings:?}");
+            served.stub.finish().expect("stub");
+        }
     }
 
     #[test]

@@ -50,6 +50,10 @@ mod gitlab_epic_forge_tests {
         /// Accept every write but change nothing, so read-backs fail.
         drop_writes: bool,
         no_epic_type: bool,
+        /// The status by item, for an item that has the status widget.
+        statuses: BTreeMap<u64, Option<&'static str>>,
+        /// Fields to answer in place of an item's own.
+        answers: BTreeMap<u64, Value>,
         /// Answer like GitLab 18.1, whose schema lacks `availableFeatures`.
         old_version: bool,
     }
@@ -112,7 +116,7 @@ mod gitlab_epic_forge_tests {
 
         fn work_item(&self, id: u64) -> Value {
             let item = &self.items[&id];
-            json!({
+            let mut value = json!({
                 "id": gid(id),
                 "iid": item.iid.to_string(),
                 "title": item.title,
@@ -121,10 +125,25 @@ mod gitlab_epic_forge_tests {
                 "workItemType": { "name": item.kind },
                 "widgets": [
                     { "type": "DESCRIPTION", "description": item.description },
+                    { "type": "LABELS", "labels": Self::connection(&[]) },
                     { "type": "HIERARCHY", "parent": item.parent.map(|parent| json!({ "id": gid(parent) })) },
                     { "type": "NOTES" },
                 ],
-            })
+            });
+            if let Some(name) = self.statuses.get(&id) {
+                let status =
+                    name.map(|name| json!({ "id": "gid://gitlab/Status/1", "name": name }));
+                value["widgets"]
+                    .as_array_mut()
+                    .expect("widgets")
+                    .push(json!({ "type": "STATUS", "status": status }));
+            }
+            if let Some(Value::Object(answer)) = self.answers.get(&id) {
+                for (field, answered) in answer {
+                    value[field] = answered.clone();
+                }
+            }
+            value
         }
 
         fn connection(nodes: &[Value]) -> Value {
@@ -402,7 +421,8 @@ mod gitlab_epic_forge_tests {
     async fn the_gitlab_epic_forge_passes_the_shared_scenarios() {
         let world = EpicScenarioWorld::gitlab();
         let (model, stub, client) = start(Model::seeded()).await;
-        let forge = GitLabEpicForge::new(&client);
+        let forge = GitLabEpicForge::new(&client)
+            .with_lifecycle(larch_core::gitlab::GitLabLifecycleConfig::default());
         run_epic_forge_scenarios(&forge, &world).await;
         let model = model.lock().expect("model");
         // GitLab never makes a leaf block its epic: the only link is between leaves,
@@ -417,7 +437,8 @@ mod gitlab_epic_forge_tests {
     async fn the_gitlab_epic_forge_refuses_personal_namespaces_and_non_epics() {
         let world = EpicScenarioWorld::gitlab();
         let (model, stub, client) = start(Model::seeded()).await;
-        let forge = GitLabEpicForge::new(&client);
+        let forge = GitLabEpicForge::new(&client)
+            .with_lifecycle(larch_core::gitlab::GitLabLifecycleConfig::default());
         let cancel = &NeverCancelled;
         let EpicRef::GitLab { group, .. } = &world.epic else {
             unreachable!("gitlab world");
@@ -480,6 +501,122 @@ mod gitlab_epic_forge_tests {
     }
 
     #[tokio::test]
+    async fn a_blocker_write_reads_the_configured_status_of_its_target() {
+        let (model, stub, client) = start(Model::seeded()).await;
+        let lifecycle = larch_core::gitlab::GitLabLifecycleConfig::from_lookup(|name| {
+            (name == "LARCH_GITLAB_STATUS_DONE").then(|| "Released".to_owned())
+        })
+        .expect("lifecycle");
+        let unbound = GitLabEpicForge::new(&client);
+        let forge = GitLabEpicForge::new(&client).with_lifecycle(lifecycle);
+        let cancel = &NeverCancelled;
+        let project = larch_core::gitlab::GitLabProjectPath::parse("g/p").expect("project");
+        let item = |iid| EpicChildRef::GitLab {
+            project: project.clone(),
+            iid,
+        };
+        assert_eq!(
+            kind(unbound.add_leaf_blocker(&item(2), &item(3), cancel).await),
+            EpicForgeErrorKind::Conflict,
+            "without the configured names the lifecycle is unread"
+        );
+        for status in [Some("In progress"), Some("released"), Some(" "), None] {
+            model.lock().expect("model").statuses.insert(202, status);
+            assert_eq!(
+                kind(forge.add_leaf_blocker(&item(2), &item(3), cancel).await),
+                EpicForgeErrorKind::Conflict,
+                "{status:?}"
+            );
+        }
+        assert_eq!(
+            model.lock().expect("model").blocked_by,
+            [] as [(u64, u64); 0]
+        );
+        model
+            .lock()
+            .expect("model")
+            .statuses
+            .insert(202, Some("To do"));
+        assert_eq!(
+            forge
+                .add_leaf_blocker(&item(2), &item(3), cancel)
+                .await
+                .expect("an open target gains the blocker"),
+            larch_core::epic_forge::EpicMutation::Applied
+        );
+        stub.finish().expect("stub");
+    }
+
+    #[tokio::test]
+    async fn a_blocker_write_needs_complete_evidence_of_the_item_it_changes() {
+        let (model, stub, client) = start(Model::seeded()).await;
+        let forge = GitLabEpicForge::new(&client)
+            .with_lifecycle(larch_core::gitlab::GitLabLifecycleConfig::default());
+        let cancel = &NeverCancelled;
+        let project = larch_core::gitlab::GitLabProjectPath::parse("g/p").expect("project");
+        let item = |iid| EpicChildRef::GitLab {
+            project: project.clone(),
+            iid,
+        };
+        let labels = |connection: Value| json!({ "type": "LABELS", "labels": connection });
+        let text = json!({ "type": "DESCRIPTION", "description": "x" });
+        let null_text = json!({ "type": "DESCRIPTION", "description": null });
+        let whole = labels(Model::connection(&[]));
+        let status = |name| json!({ "type": "STATUS", "status": { "id": "gid://gitlab/Status/1", "name": name } });
+        let refused = [
+            json!({ "id": gid(203) }),
+            json!({ "iid": "3" }),
+            json!({ "title": "" }),
+            json!({ "widgets": [] }),
+            json!({ "widgets": [{ "type": "DESCRIPTION" }, whole] }),
+            json!({ "widgets": [text] }),
+            json!({ "widgets": [text, { "type": "LABELS" }] }),
+            json!({ "widgets": [text, labels(Value::Null)] }),
+            json!({ "widgets": [text, labels(json!({ "nodes": [] }))] }),
+            json!({ "widgets": [text, labels(json!({ "pageInfo": { "hasNextPage": false } }))] }),
+            json!({ "widgets": [text, labels(json!({
+                "pageInfo": { "hasNextPage": true }, "nodes": [],
+            }))] }),
+            json!({ "widgets": [text, text, whole] }),
+            json!({ "widgets": [text, whole, whole] }),
+            json!({ "widgets": [text, whole, status("In progress"), status("To do")] }),
+            json!({ "widgets": [text, whole, {}] }),
+        ];
+        // Both the add and the remove check; the seeded link gives each a write.
+        for (present, links) in [(true, vec![]), (false, vec![(202, 203)])] {
+            model.lock().expect("model").blocked_by.clone_from(&links);
+            for answer in &refused {
+                model
+                    .lock()
+                    .expect("model")
+                    .answers
+                    .insert(202, answer.clone());
+                let outcome = if present {
+                    forge.add_leaf_blocker(&item(2), &item(3), cancel).await
+                } else {
+                    forge.remove_leaf_blocker(&item(2), &item(3), cancel).await
+                };
+                assert_eq!(kind(outcome), EpicForgeErrorKind::Conflict, "{answer}");
+                assert_eq!(model.lock().expect("model").blocked_by, links, "{answer}");
+            }
+        }
+        model.lock().expect("model").blocked_by.clear();
+        model
+            .lock()
+            .expect("model")
+            .answers
+            .insert(202, json!({ "widgets": [null_text, whole] }));
+        assert_eq!(
+            forge
+                .add_leaf_blocker(&item(2), &item(3), cancel)
+                .await
+                .expect("a null description is an empty one"),
+            larch_core::epic_forge::EpicMutation::Applied
+        );
+        stub.finish().expect("stub");
+    }
+
+    #[tokio::test]
     // One stateful conversation walks every fail-closed branch in order.
     #[allow(clippy::too_many_lines)]
     async fn the_gitlab_epic_forge_fails_closed_on_unproven_and_unsupported_shapes() {
@@ -490,7 +627,8 @@ mod gitlab_epic_forge_tests {
         seeded.insert(task);
         seeded.insert(Item::epic(10, "Empty"));
         let (model, stub, client) = start(seeded).await;
-        let forge = GitLabEpicForge::new(&client);
+        let forge = GitLabEpicForge::new(&client)
+            .with_lifecycle(larch_core::gitlab::GitLabLifecycleConfig::default());
         let cancel = &NeverCancelled;
         let project = larch_core::gitlab::GitLabProjectPath::parse("g/p").expect("project");
         let item = |iid| EpicChildRef::GitLab {

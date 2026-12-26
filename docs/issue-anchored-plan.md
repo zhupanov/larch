@@ -233,6 +233,12 @@ The marker is written by `/larch:pause` through
 the pause marker stripped; resume warns with `WARN=body-drift` on mismatch and
 continues because the marker is the authoritative snapshot pointer.
 
+`design route`, `design pause-load`, and the write that clears the pause find
+the block with one reader, the named-block parser that also reads the plan. A
+marker quoted in prose or inside a balanced code fence is no pause: it neither
+routes to `pause-load` nor is loaded or cleared. A live block that is unpaired
+or repeated still routes there and is refused as `malformed-pause-marker`.
+
 `ISSUE_NUMBER` must match the caller's `--issue`. `REPO`, when present, must
 match the caller repo (explicit `--repo` or resolved current repo). `RUN_ID`,
 `STEP`, and `LOG_RECOVERY_BRANCH` are validated before any git operation.

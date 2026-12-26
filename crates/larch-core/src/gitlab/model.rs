@@ -784,6 +784,9 @@ pub struct GitLabWorkItem {
     pub parent: Option<GitLabWorkItemId>,
     /// `None` when the item has no labels widget.
     pub labels: Option<Vec<GitLabLabel>>,
+    /// Why the widgets GitLab returned cannot prove what the item holds, when
+    /// one is incomplete or repeated. A read that decides no write ignores it.
+    pub evidence_gap: Option<&'static str>,
 }
 
 /// One child from a work item's hierarchy widget: an issue in any project

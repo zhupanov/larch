@@ -8,7 +8,7 @@
 //! issue-mutation owner.
 
 use super::{
-    DependencyEdge, DependencyMutation, DependencySecurityCheck, GitHubOperationError,
+    DependencyEdge, DependencyMutation, DependencyTargetCheck, GitHubOperationError,
     IssueMutationOwner, LiveMutationRequest, OctocrabGitHubService, SubIssueEdge,
 };
 use larch_core::{
@@ -289,7 +289,12 @@ impl<'a> GitHubEpicForge<'a> {
             .add_blocked_by(
                 cancellation,
                 &self.authorization,
-                dependency_edge(&repository, parent.number, issue.id),
+                // The epic is the caller's own: it is under implementation or
+                // done when it gains a leaf, and this edge only gates its close.
+                DependencyEdge {
+                    target_check: DependencyTargetCheck::OwnTarget,
+                    ..dependency_edge(&repository, parent.number, issue.id)
+                },
             )
             .await?
             .outcome();
@@ -420,7 +425,7 @@ fn dependency_edge(
         client_issue: blocked,
         blocker_id,
         expected_updated_at: None,
-        security_check: DependencySecurityCheck::Enforce,
+        target_check: DependencyTargetCheck::SkipKeywordTriage,
     }
 }
 

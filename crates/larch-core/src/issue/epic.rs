@@ -26,6 +26,7 @@ use crate::{
     },
     forge::{EpicRef, Forge},
     gitlab::{GitLabReference, escape_quick_actions as gitlab_escape_quick_actions},
+    issue::body::{PLAN_MARKER, opens_larch_marker},
     issue::{
         DONE_PREFIX, EPIC_PREFIX, IMPLEMENTING_PREFIX, UMBRELLA_PREFIX,
         input::{InputMode, parse_issue_input},
@@ -62,8 +63,6 @@ pub const CHIEF_EPIC_TITLE_PREFIXES: [&str; 2] = ["[CHIEF UMBRELLA] ", "[CHIEF E
 pub const ADOPTED_UMBRELLA_SOURCE: &str = "adopted-umbrella";
 /// Snapshot source value for an external epic accepted for first adoption.
 pub const ADOPTED_EPIC_SOURCE: &str = "adopted-epic";
-/// Marker that proves a body carries an implementation plan block.
-const PLAN_BLOCK_TOKEN: &str = "<!-- larch:plan";
 /// Title prefix reserved for a pull request the epic flow cannot convert.
 const PULL_REQUEST_PREFIX: &str = "[PR]";
 /// The two managed lifecycle titles the prepared-partition carve-out accepts.
@@ -124,6 +123,9 @@ pub const LEAF_ALREADY_RESOLVED: EpicRefusal = EpicRefusal("leaf-already-resolve
 pub const AMBIGUOUS_IN_FLIGHT_RECOVERY: EpicRefusal = EpicRefusal("ambiguous-in-flight-recovery");
 /// The parent partition is not one bounded, generic, well-formed batch.
 pub const INVALID_PREPARED_PARTITION: EpicRefusal = EpicRefusal("invalid-prepared-partition");
+/// A leaf another leaf blocks opens a larch marker, so its edge could never be
+/// written: a dependency write refuses a target that holds one.
+pub const BLOCKED_LEAF_HOLDS_MARKER: EpicRefusal = EpicRefusal("blocked-leaf-holds-larch-marker");
 /// The parent partition or its edge list is larger than the bound.
 pub const PREPARED_PARTITION_TOO_LARGE: EpicRefusal = EpicRefusal("prepared-partition-too-large");
 /// A prepared edge row is not two distinct in-range one-based indices.
@@ -579,7 +581,7 @@ pub fn classify_epic_source(
         return Err(INCOMPATIBLE_MANAGED_PARTITION);
     }
     if title.starts_with(PULL_REQUEST_PREFIX)
-        || (body.contains(PLAN_BLOCK_TOKEN) && !managed_partition && !compatible_epic)
+        || (opens_larch_marker(body, PLAN_MARKER) && !managed_partition && !compatible_epic)
     {
         return Err(INCOMPATIBLE_INPUT);
     }
@@ -837,6 +839,26 @@ pub fn parse_drafted_proposal(text: &str) -> Result<ProposalRecord, EpicRefusal>
         return Err(MISSING_LEAF_OPENING);
     }
     Ok(record)
+}
+
+/// Refuse, before anything is filed, an unfiled blocked leaf whose body opens a
+/// larch marker, since wiring its edge would refuse it once it is filed.
+///
+/// # Errors
+/// Returns [`BLOCKED_LEAF_HOLDS_MARKER`] for such a leaf.
+pub fn refuse_marked_blocked_leaf(record: &ProposalRecord) -> Result<(), EpicRefusal> {
+    let marked = record.leaves.iter().any(|leaf| {
+        leaf.state == LeafState::Pending
+            && opens_larch_marker(&leaf.body, "")
+            && record
+                .dependency_edges
+                .iter()
+                .any(|edge| edge.blocked == leaf.identity)
+    });
+    if marked {
+        return Err(BLOCKED_LEAF_HOLDS_MARKER);
+    }
+    Ok(())
 }
 
 /// Refuse a duplicated, self-referential, dangling, or cyclic edge set.
@@ -1518,11 +1540,11 @@ pub const fn check_leaf_cap(record: &ProposalRecord) -> Result<(), EpicRefusal> 
 #[cfg(test)]
 mod tests {
     use super::{
-        ADOPTED_EPIC_SOURCE, AMBIGUOUS_IN_FLIGHT_RECOVERY, BAD_STATE, CLOSED_INPUT,
-        COMPLETION_SENTINEL_VERSION, CandidateIssue, CompletionSentinel, DependencyEdge,
-        EpicSnapshot, EpicSourceKind, ExpectedLeaf, IDENTITY_MISMATCH, INCOMPATIBLE_EPIC,
-        INCOMPATIBLE_INPUT, INCOMPATIBLE_MANAGED_PARTITION, INCOMPLETE_GRAPH_STATE,
-        INVALID_COMPLETION_SENTINEL, INVALID_EPIC_REF, INVALID_FINAL_EPIC,
+        ADOPTED_EPIC_SOURCE, AMBIGUOUS_IN_FLIGHT_RECOVERY, BAD_STATE, BLOCKED_LEAF_HOLDS_MARKER,
+        CLOSED_INPUT, COMPLETION_SENTINEL_VERSION, CandidateIssue, CompletionSentinel,
+        DependencyEdge, EpicSnapshot, EpicSourceKind, ExpectedLeaf, IDENTITY_MISMATCH,
+        INCOMPATIBLE_EPIC, INCOMPATIBLE_INPUT, INCOMPATIBLE_MANAGED_PARTITION,
+        INCOMPLETE_GRAPH_STATE, INVALID_COMPLETION_SENTINEL, INVALID_EPIC_REF, INVALID_FINAL_EPIC,
         INVALID_PREPARED_DEPENDENCIES, INVALID_PREPARED_PARTITION, INVALID_PROPOSAL_RECORD,
         LEAF_ALREADY_RESOLVED, LeafState, MANAGED_PARTITION_PREFIXES, MISSING_LEAF_OPENING,
         MISSING_LEAF_PREFIX, PREPARED_DEPENDENCY_CYCLE, PREPARED_PARTITION_TOO_LARGE,
@@ -1531,8 +1553,9 @@ mod tests {
         expected_completion_sentinel, has_proposal_token, is_controlling_epic_title, leaf_identity,
         mark_leaf_in_flight, parse_drafted_proposal, parse_gitlab_proposal, parse_proposal,
         prepare_gitlab_proposal, prepare_proposal_from_batch, reconcile_in_flight,
-        record_leaf_resolved, render_proposal, render_snapshot, strip_epic_title_prefix,
-        umbrella_leaf_opening_text, validate_final_epic, verify_graph_state,
+        record_leaf_resolved, refuse_marked_blocked_leaf, render_proposal, render_snapshot,
+        strip_epic_title_prefix, umbrella_leaf_opening_text, validate_final_epic,
+        verify_graph_state,
     };
 
     fn snapshot() -> EpicSnapshot {
@@ -2407,6 +2430,19 @@ mod tests {
         for graph in [&prepared, &legacy_prepared, &mixed] {
             assert_eq!(verify_graph_state(graph, &remote_rows(graph)), Ok(()));
         }
+    }
+
+    #[test]
+    fn a_blocked_leaf_that_quotes_a_marker_is_refused_before_it_is_filed() {
+        let batch = "### A\n\nQuotes `<!--  larch:plan:start -->`.\n\n### B\n\nB.\n";
+        let check = |deps| {
+            let (record, _) =
+                prepare_proposal_from_batch(&snapshot(), batch, deps).expect("partition");
+            refuse_marked_blocked_leaf(&record)
+        };
+        assert_eq!(check("2\t1\n"), Err(BLOCKED_LEAF_HOLDS_MARKER));
+        assert_eq!(check("1\t2\n"), Ok(()), "the quoting leaf is not blocked");
+        assert_eq!(check(""), Ok(()));
     }
 
     #[test]

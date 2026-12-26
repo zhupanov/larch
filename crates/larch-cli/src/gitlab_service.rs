@@ -27,6 +27,34 @@ std::thread_local! {
     /// Per-test substitute for the `origin` remote and the GitLab it names:
     /// the origin and the loopback base URL a fake GitLab listens on.
     static TEST_GITLAB: RefCell<Option<(GitLabOrigin, String)>> = const { RefCell::new(None) };
+    /// Per-test lifecycle settings, read in place of the environment.
+    static TEST_LIFECYCLE: RefCell<Option<Vec<(&'static str, &'static str)>>> =
+        const { RefCell::new(None) };
+}
+
+/// Run one command-unit-test action with only `settings` as the lifecycle
+/// settings [`with_gitlab_owner`] reads.
+#[cfg(test)]
+pub fn with_test_lifecycle<T>(
+    settings: &[(&'static str, &'static str)],
+    action: impl FnOnce() -> T,
+) -> T {
+    let _ = TEST_LIFECYCLE.replace(Some(settings.to_vec()));
+    let outcome = action();
+    let _ = TEST_LIFECYCLE.replace(None);
+    outcome
+}
+
+/// Read one lifecycle setting.
+fn lifecycle_setting(name: &str) -> Option<String> {
+    #[cfg(test)]
+    if let Some(settings) = TEST_LIFECYCLE.with(|slot| slot.borrow().clone()) {
+        return settings
+            .iter()
+            .find(|(setting, _)| *setting == name)
+            .map(|(_, value)| (*value).to_owned());
+    }
+    env::var(name).ok()
 }
 
 /// Run one command-unit-test action against a loopback GitLab at `base_url`,
@@ -133,7 +161,7 @@ pub fn with_gitlab_owner<T>(
     origin: &GitLabOrigin,
     operation: impl AsyncFnOnce(&GitLabIssueMutationOwner<'_>, &Cancellation) -> Result<T, String>,
 ) -> Result<T, ServiceFailure> {
-    let lifecycle = GitLabLifecycleConfig::from_lookup(|name| env::var(name).ok())
+    let lifecycle = GitLabLifecycleConfig::from_lookup(lifecycle_setting)
         .map_err(|error| ServiceFailure::Setup(error.to_string()))?;
     with_gitlab_client(origin, async |client, cancellation| {
         operation(
@@ -144,10 +172,15 @@ pub fn with_gitlab_owner<T>(
     })
 }
 
-/// Run one `/issue` filing operation on the GitLab issue-mutation owner.
+/// Run one `/issue` operation that reads and writes no lifecycle state on the
+/// GitLab issue-mutation owner: filing, or a link on an issue the same batch
+/// just filed ([`DependencyTargetCheck::OwnTarget`]).
 ///
-/// Filing reads and writes no lifecycle state, so the lifecycle settings are
-/// not consulted and a malformed one does not stop it.
+/// The lifecycle settings are not consulted, so a malformed one does not stop
+/// it. A dependency write that checks its target needs the configured names and
+/// goes through [`with_gitlab_owner`].
+///
+/// [`DependencyTargetCheck::OwnTarget`]: larch_adapters::github::DependencyTargetCheck::OwnTarget
 ///
 /// # Errors
 /// As [`with_gitlab_owner`], without the lifecycle-settings refusal.
