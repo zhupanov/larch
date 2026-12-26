@@ -117,32 +117,42 @@ fn issue_of<'a>(table: &'a StateTable, name: &str) -> Result<&'a str, String> {
         .ok_or_else(|| format!("`{name}` has no issue"))
 }
 
-/// The note up to its first `left: ` entry, which is where a split's own
-/// entry names its parts.
+/// The note's entry of a hand-back's `text`, up to its steps. A `|`, which no
+/// note may hold, is written as `/`.
+fn entry_start(text: &str) -> String {
+    format!("left: {}, in step ", flat(text).replace('|', "/"))
+}
+
+/// The note up to its first entry [`noted`] wrote: one of a text that `tsv`,
+/// the step's `left.tsv`, keeps.
 ///
 /// A step is split before its first hand-back with a `left`, and [`noted`]
 /// writes each such text after what the note held, so nothing a hand-back
-/// says is read as a split's entry (#9922).
-fn before_left(note: &str) -> &str {
-    if note.starts_with("left: ") {
-        return "";
-    }
-    note.split_once("; left: ").map_or(note, |(own, _)| own)
+/// says is read as a split's entry. Any other `left: ` cuts nothing (#9922).
+fn before_left<'a>(note: &'a str, tsv: &str) -> &'a str {
+    let cut = tsv
+        .lines()
+        .filter_map(|line| line.rsplit_once('\t'))
+        .filter_map(|(text, _)| {
+            let entry = entry_start(text);
+            if note.starts_with(&entry) {
+                Some(0)
+            } else {
+                note.find(&format!("; {entry}"))
+            }
+        })
+        .min();
+    cut.map_or(note, |at| &note[..at])
 }
 
 /// The steps that hold the rest of `name`'s issue, in this order: the steps
-/// `recorded` for the text that are still issue steps on the issue, in any
-/// status; else every other issue step on the issue not `merged`, `done` or
-/// `dropped`, in table order; else the split parts the note names that the
-/// state has, in any status.
-///
-fn holding(
-    table: &StateTable,
-    name: &str,
-    recorded: Option<&[String]>,
-) -> Result<Vec<String>, String> {
+/// `tsv`, its `left.tsv`, records for `text` that are still issue steps on the
+/// issue, in any status; else every other issue step on the issue not
+/// `merged`, `done` or `dropped`, in table order; else the split parts the
+/// note names that the state has, in any status.
+fn holding(table: &StateTable, name: &str, text: &str, tsv: &str) -> Result<Vec<String>, String> {
     let issue = issue_of(table, name)?;
-    if let Some(recorded) = recorded {
+    if let Some(recorded) = recorded(tsv, text) {
         let still: Vec<String> = recorded
             .iter()
             .filter(|kept| table.get(kept).is_some_and(|step| on_issue(step, issue)))
@@ -168,7 +178,7 @@ fn holding(
         return Ok(open);
     }
     let note = table.get(name).map_or("", |step| step.note.as_str());
-    Ok(noted_parts(before_left(note))
+    Ok(noted_parts(before_left(note, tsv))
         .unwrap_or_default()
         .into_iter()
         .filter(|part| table.get(part).is_some())
@@ -189,16 +199,13 @@ pub fn rest_name(table: &StateTable, step: &str) -> String {
     name
 }
 
-/// Who holds the rest of `name`'s issue after its hand-back's `left`.
+/// Who holds the rest of `name`'s issue after its hand-back's `left`, `text`,
+/// with `tsv` the step's `left.tsv`.
 ///
 /// # Errors
 /// Names a step the table does not hold, or one with no issue.
-pub fn holders(
-    table: &StateTable,
-    name: &str,
-    recorded: Option<&[String]>,
-) -> Result<Holders, String> {
-    let held = holding(table, name, recorded)?;
+pub fn holders(table: &StateTable, name: &str, text: &str, tsv: &str) -> Result<Holders, String> {
+    let held = holding(table, name, text, tsv)?;
     Ok(if held.is_empty() {
         Holders::Add(rest_name(table, name))
     } else {
@@ -220,11 +227,10 @@ fn line(holders: &Holders, issue: &str, name: &str, text: &str) -> String {
 }
 
 /// The step's note with `left: <text>, in step <steps>` after what it held,
-/// `; ` between, or `None` when the note holds that entry already. A `|`,
-/// which no note may hold, is written as `/`.
+/// `; ` between, or `None` when the note holds that entry already.
 #[must_use]
 pub fn noted(note: &str, text: &str, steps: &[String]) -> Option<String> {
-    let entry = format!("left: {}, in step {}", flat(text), steps.join(",")).replace('|', "/");
+    let entry = format!("{}{}", entry_start(text), steps.join(","));
     if note.contains(&entry) {
         None
     } else if note.is_empty() || note == "-" {
@@ -235,7 +241,8 @@ pub fn noted(note: &str, text: &str, steps: &[String]) -> Option<String> {
 }
 
 /// Link `name`'s `left` to the steps that hold the rest, or name the step
-/// the session adds, and note it in the step's row once.
+/// the session adds, and note it in the step's row once; `tsv` is the step's
+/// `left.tsv`.
 ///
 /// Gives the session's line and the steps chosen, which `left.tsv` records for the text.
 ///
@@ -245,10 +252,10 @@ pub fn link(
     table: &mut StateTable,
     name: &str,
     text: &str,
-    recorded: Option<&[String]>,
+    tsv: &str,
 ) -> Result<(String, Vec<Chosen>), String> {
     let issue = issue_of(table, name)?.to_owned();
-    let found = holders(table, name, recorded)?;
+    let found = holders(table, name, text, tsv)?;
     let chosen: Vec<Chosen> = match &found {
         Holders::Linked(steps) => steps
             .iter()
@@ -306,6 +313,7 @@ pub fn link_again(
 }
 
 /// On a replay: the `remainder add` line again, while nothing holds the rest.
+/// Nothing when `tsv`, the step's `left.tsv`, records no step for the text.
 ///
 /// That is while no issue step on the issue is the recorded target, no other
 /// step holds the rest, and no split part does. Gives the line and the step
@@ -318,13 +326,16 @@ pub fn replay(
     table: &StateTable,
     name: &str,
     text: &str,
-    recorded: &[String],
+    tsv: &str,
 ) -> Result<Option<(String, String)>, String> {
+    let Some(recorded) = recorded(tsv, text) else {
+        return Ok(None);
+    };
     let issue = issue_of(table, name)?;
-    if !holding(table, name, Some(recorded))?.is_empty() {
+    if !holding(table, name, text, tsv)?.is_empty() {
         return Ok(None);
     }
-    let new = match recorded {
+    let new = match &recorded[..] {
         [kept] if table.get(kept).is_none() => kept.clone(),
         _ => rest_name(table, name),
     };

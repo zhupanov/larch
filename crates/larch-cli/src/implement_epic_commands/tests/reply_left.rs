@@ -518,19 +518,22 @@ mod reply_left_tests {
         let replay = lines(record(&world, "s4", None));
         assert_eq!(replay.last(), Some(&add("s4-rest2")), "{replay:?}");
 
-        let world = self::world(kind, vec![step(kind, "s4-p2", 20, StepState::Merged)]);
-        let split = format!(
-            "split: part 1 of the split posted on {}; parts s4-p2; left: parts s4-p2",
-            issue(kind, 4)
-        );
-        set_note(&world, "s4", &split);
-        write_handback(&world, "s4", &merged(kind, LEFT));
-        assert_eq!(
-            lines(record(&world, "s4", None)).last().map(String::as_str),
-            Some("remainder linked s4-p2")
-        );
-        let replay = lines(record(&world, "s4", None));
-        assert_eq!(replay.len(), 1, "{replay:?}");
+        // A `left: ` the note held before the split hides no part.
+        for held in ["", "left: docs; "] {
+            let world = self::world(kind, vec![step(kind, "s4-p2", 20, StepState::Merged)]);
+            let split = format!(
+                "{held}split: part 1 of the split posted on {}; parts s4-p2; left: parts s4-p2",
+                issue(kind, 4)
+            );
+            set_note(&world, "s4", &split);
+            write_handback(&world, "s4", &merged(kind, LEFT));
+            assert_eq!(
+                lines(record(&world, "s4", None)).last().map(String::as_str),
+                Some("remainder linked s4-p2")
+            );
+            let replay = lines(record(&world, "s4", None));
+            assert_eq!(replay.len(), 1, "{replay:?}");
+        }
     }
 
     #[test]
