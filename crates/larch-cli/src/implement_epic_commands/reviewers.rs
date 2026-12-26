@@ -1,10 +1,11 @@
 //! `reviewers`: probe the review panel's CLIs against the pins in
 //! `reviewers.tsv` (#9176). A new command, read by protocol 2 only.
 
-use super::{Outcome, Run, Verb, read_file};
+use super::{Outcome, Run, Verb, account::EpicAccount, read_file};
 use crate::agent_commands::with_reviewer_probe;
 use larch_adapters::{
-    NoopProcessObserver, PanelProbeContext, TokioProcessRunner, probe_panel, runtime::Cancellation,
+    NoopProcessObserver, PanelProbeContext, TokioProcessRunner, account_health::AccountAdmission,
+    probe_panel, runtime::Cancellation,
 };
 use larch_core::implement_epic::{
     panel_pins::{PanelPins, ReviewerProbe, report_lines},
@@ -28,15 +29,24 @@ pub const LOG: &str = "reviewers.log";
 /// # Errors
 /// Refuses, probing nothing, a `--run` that is no run directory, a malformed
 /// probe setting, or a pins file that is missing or broken.
-pub fn reviewers(run: Option<&Path>) -> Verb {
+pub fn reviewers(run: Option<&Path>, replace_account: bool) -> Verb {
     let run = run.map(Run::open).transpose()?;
     let lookup = |name: &str| super::bindings::env(name);
     let limits = probe_limits(lookup)?;
     let pins = read_pins(reviewers_setting(lookup))?;
-    if let Some(run) = &run {
-        super::review_cli::bind_account(&run.dir, &super::review_cli::call_environment().accounts)?;
+    let account = run.as_ref().map(EpicAccount::of).transpose()?;
+    if let Some(account) = &account {
+        let accounts = super::review_cli::call_environment().accounts;
+        if replace_account {
+            account.replace(&accounts)?;
+        }
+        account.bind(&accounts)?;
     }
-    let probes = probe(&pins, &limits)?;
+    let probes = probe(&pins, &limits, |admission| {
+        account
+            .as_ref()
+            .map_or(Ok(()), |account| account.bind_identities(admission))
+    })?;
     let lines = report_lines(&probes);
     if let Some(run) = run {
         append_log(&run.dir.join(LOG), &utc_now(), &lines)?;
@@ -64,8 +74,13 @@ pub fn read_pins(path: Option<String>) -> Result<PanelPins, String> {
 ///
 /// # Errors
 /// Names a probe that could not start: no runtime, working directory,
-/// temporary root, or `HOME`. Under configured accounts each login is also asked who it is.
-pub fn probe(pins: &PanelPins, limits: &ProbeLimits) -> Result<Vec<ReviewerProbe>, String> {
+/// temporary root, or `HOME`; or why `admit` refused what the logins said.
+/// Under configured accounts each login is asked who it is first.
+pub fn probe(
+    pins: &PanelPins,
+    limits: &ProbeLimits,
+    admit: impl FnOnce(&AccountAdmission) -> Result<(), String>,
+) -> Result<Vec<ReviewerProbe>, String> {
     with_reviewer_probe(
         "implement-epic reviewers",
         false,
@@ -86,9 +101,10 @@ pub fn probe(pins: &PanelPins, limits: &ProbeLimits) -> Result<Vec<ReviewerProbe
             for line in &admission.warnings {
                 eprintln!("{line}");
             }
-            runtime.block_on(probe_panel(&runner, pins, context, &cancellation))
+            admit(admission)?;
+            Ok(runtime.block_on(probe_panel(&runner, pins, context, &cancellation)))
         },
-    )
+    )?
 }
 
 /// Append `- <time> <line>` for each line.

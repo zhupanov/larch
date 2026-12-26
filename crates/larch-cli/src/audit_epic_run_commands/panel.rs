@@ -387,6 +387,7 @@ fn unavailable(request: &Request) -> Result<Option<String>, String> {
     let probes = probe(
         &request.pins.only(request.pin.role, request.cli),
         &request.probe_limits,
+        |_| Ok(()),
     )?;
     Ok(probes
         .into_iter()

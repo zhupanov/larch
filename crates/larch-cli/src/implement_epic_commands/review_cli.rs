@@ -21,7 +21,9 @@
 //! run counts only its own tokens.
 
 use super::{
-    Outcome, ReviewCliArgs, Run, Verb, all_file_names,
+    Outcome, ReviewCliArgs, Run, Verb,
+    account::{EpicAccount, held_by_another},
+    all_file_names,
     binding::with_forge,
     bindings,
     clone::{Git, failed, git_ref},
@@ -45,7 +47,7 @@ use super::{
 use larch_adapters::{
     CheckoutRequest, ExactDiffRequest, GitPath, GixRepository, MergeTreeRequest,
     NoopProcessObserver, TokioProcessRunner,
-    accounts::{AccountContext, AccountError, decide, key_under, require_vendor},
+    accounts::{AccountContext, AccountError, decide, forget_evidence, key_under, require_vendor},
     runtime::Cancellation,
     vendor_reviewers::{PanelCall, PanelCallResult, run_panel_call},
 };
@@ -78,7 +80,6 @@ use larch_core::{
     },
     reviewer_panel::{Outcome as CallOutcome, PanelUsage, check_request},
 };
-use sha2::{Digest as _, Sha256};
 use std::{
     collections::BTreeSet,
     ffi::OsString,
@@ -131,8 +132,19 @@ pub fn review_cli_verb(args: &ReviewCliArgs) -> Verb {
     let limits = cli_limits(lookup)?;
     let pins = read_pins(reviewers_setting(lookup))?;
     let given = call_environment();
-    require_vendor(&given.accounts, cli_of(args)?.program())?;
-    bind_account(&run.dir, &given.accounts)?;
+    let cli = cli_of(args)?;
+    require_vendor(&given.accounts, cli.program())?;
+    let account = EpicAccount::of(&run)?;
+    account.bind(&given.accounts)?;
+    account.recheck(&given.accounts, cli)?;
+    let step_dir = args
+        .step
+        .as_deref()
+        .map(|step| run.step_dir(step))
+        .transpose()?;
+    if let Some(step_dir) = &step_dir {
+        account.retire_conversation(step_dir, cli)?;
+    }
     let setup = CallSetup {
         pins: &pins,
         limits: &limits,
@@ -140,9 +152,15 @@ pub fn review_cli_verb(args: &ReviewCliArgs) -> Verb {
         codex_env_key: given.codex_env_key,
         codex_route: given.codex_route,
     };
-    with_forge(&run.epic(), async |forge, _| {
+    let outcome = with_forge(&run.epic(), async |forge, _| {
         review_cli(forge, &run, args, &setup, stop_signal()).await
-    })
+    });
+    if let Some(step_dir) = &step_dir
+        && let Err(why) = account.keep_conversation(step_dir, cli)
+    {
+        eprintln!("review-cli: {why}");
+    }
+    outcome
 }
 
 /// What a call takes beyond its arguments: the pins, the time limits, and
@@ -216,36 +234,6 @@ pub fn call_environment() -> CallEnvironment {
         codex_env_key,
         codex_route,
         accounts,
-    }
-}
-
-/// The run's file that says which account it works under.
-const ACCOUNT_FILE: &str = "account";
-
-/// Hold a run to the account it began under: the first call records it, and
-/// each later one must have the same. So no conversation goes on under
-/// another account. The file keeps a digest, never the label.
-///
-/// # Errors
-/// Refuses another account than the run's, or a record that can't be kept.
-pub fn bind_account(
-    dir: &Path,
-    accounts: &Result<AccountDecision, AccountError>,
-) -> Result<(), String> {
-    let decision = accounts.as_ref().map_err(ToString::to_string)?;
-    let mine = decision.label.as_ref().map_or_else(
-        || "unconfigured\n".to_owned(),
-        |label| format!("{}\n", larch_core::hex_lower(&Sha256::digest(label))),
-    );
-    let path = dir.join(ACCOUNT_FILE);
-    let failed = |error: std::io::Error| format!("{}: {error}", path.display());
-    if !path.try_exists().map_err(failed)? {
-        write_atomic(&path, &mine)?;
-    }
-    if fs::read_to_string(&path).map_err(failed)? == mine {
-        Ok(())
-    } else {
-        Err("this run began under another account; go on from a session of that account".to_owned())
     }
 }
 
@@ -1000,6 +988,9 @@ impl Session {
         };
         let text = read_evidence(&dir.join(&file))?.ok_or_else(|| format!("no {file}"))?;
         let id = panel_sessions::session_id(&file, &text)?;
+        if held_by_another(dir, cli, &id) {
+            return Ok(Self::replacing(dir, request.cli, id));
+        }
         let lost = fs::read_to_string(dir.join(panel_sessions::lost_file(cli)))
             .ok()
             .map(|text| text.trim().to_owned());
@@ -2509,6 +2500,10 @@ pub async fn run_call<F: Future<Output = ()>>(
         result = &mut called => result,
     }
     .map_err(|refused| refused.0)?;
+    if matches!(result.outcome, CallOutcome::NotLoggedIn) {
+        // The next call asks the login again before it starts.
+        forget_evidence(call.cli.auth_tool());
+    }
     let seconds = started.elapsed().as_secs();
     let answer = call.output_dir.join("answer.md");
     let unwritten = fs::write(&answer, &result.answer).err().map(|error| {

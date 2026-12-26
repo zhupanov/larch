@@ -7,6 +7,7 @@
 //! never interpret issue text, comments, or hand-backs beyond their fixed
 //! grammars. Only the session agent writes the state tables.
 
+mod account;
 mod allowance;
 mod approvals;
 mod attempts;
@@ -481,9 +482,15 @@ pub struct TableArgs {
 
 #[derive(Args)]
 pub struct ReviewersArgs {
-    /// Also append each line to `<run>/reviewers.log` with its UTC time.
+    /// Also append each line to `<run>/reviewers.log` with its UTC time, and
+    /// hold the run's epic to the account and identities it began with.
     #[arg(long)]
     run: Option<PathBuf>,
+    /// Go on with the epic under this session's account in place of the
+    /// earlier one, only when the operator said so. Each reviewer starts a
+    /// new conversation.
+    #[arg(long, requires = "run")]
+    replace_account: bool,
 }
 
 #[derive(Args)]
@@ -1765,7 +1772,7 @@ fn dispatch_verb(command: ImplementEpicCommand) -> Verb {
         C::Resolution(args) => resolving::resolution(&args),
         C::LiftCarry(args) => lift_carry::lift_carry(&args),
         C::Rule(args) => rule::rule(&args),
-        C::Reviewers(args) => reviewers::reviewers(args.run.as_deref()),
+        C::Reviewers(args) => reviewers::reviewers(args.run.as_deref(), args.replace_account),
         C::Panel(args) => steps::panel(&args),
         C::WorkRound(args) => work::work_round(&args),
         C::Table(args) => cost_table::table_verb(&args),

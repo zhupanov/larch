@@ -141,6 +141,8 @@ pub fn start(args: &LoopStartArgs) -> Verb {
             probe(
                 &read_pins(reviewers_setting(lookup))?,
                 &probe_limits(lookup)?,
+                // The session it starts holds the epic to its account.
+                |_| Ok(()),
             )
         },
     )?;
