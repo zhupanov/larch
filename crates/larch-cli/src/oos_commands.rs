@@ -35,24 +35,25 @@ use std::{
 
 use larch_adapters::git::GixRepository;
 use larch_core::{
-    ACCEPTED_OOS_FILENAMES, DispositionCounters, DispositionState, DuplicatePolicy,
+    ACCEPTED_OOS_FILENAMES, AcceptedSource, DispositionCounters, DispositionState, DuplicatePolicy,
     FILE_CONFLICT_DEFAULT_CLUSTER_CAP, FILE_CONFLICT_DEFAULT_GLOBAL_CAP, IssueCapError, KvDocument,
-    ManifestObservation, ParseOptions, RepositoryRead as _, Revision, apply_issue_cap,
-    count_filed_urls_strict_files, count_filed_urls_union_files, count_inline_triage_occurrences,
-    count_non_security_oos_blocks, count_rejected_oos_markers_from_ndjson, existing_oos_identities,
-    has_unclosed_fence, next_oos_number, normalize_oos_block_header, normalize_title,
-    parse_conflict_cap, parse_issue_input, plan_file_conflict_deps, python_str,
-    read_universal_newlines, render_deps_tsv, review::read_finding_text, serialize_accepted_oos,
-    universal_newlines,
+    ManifestObservation, ParseOptions, RepositoryRead as _, Revision, accepted_stable_ids,
+    apply_issue_cap, count_filed_urls_strict_files, count_filed_urls_union_files,
+    count_inline_triage_occurrences, count_non_security_oos_blocks,
+    count_rejected_oos_markers_from_ndjson, existing_oos_identities, has_unclosed_fence,
+    next_oos_number, normalize_oos_block_header, normalize_title, parse_conflict_cap,
+    parse_issue_input, plan_file_conflict_deps, python_str, read_universal_newlines,
+    render_deps_tsv, review::read_finding_text, serialize_accepted_oos, universal_newlines,
 };
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::{
     argparse_compat::{
         ascii_digits, missing, parse_with_flags, python_io_error, read_stdin,
         usage_error as argparse_usage_error, write_stdout,
     },
+    oos_filing_journal::Journal,
     run_log_entry_commands::append_execution_issue,
 };
 
@@ -377,8 +378,12 @@ pub fn materialize_manifest(arguments: &[OsString]) -> ExitCode {
 
 /// Read the per-run cap, refusing every spelling that is not a positive count.
 pub fn issue_cap_value() -> Result<usize, String> {
-    let raw = env::var("OOS_ISSUES_PER_RUN_CAP").unwrap_or_else(|_missing| "1".to_owned());
-    parse_conflict_cap(&raw)
+    issue_cap_from(env::var("OOS_ISSUES_PER_RUN_CAP").ok().as_deref())
+}
+
+/// Resolve the per-run cap from the knob's value, or from its absence.
+pub fn issue_cap_from(raw: Option<&str>) -> Result<usize, String> {
+    parse_conflict_cap(raw.unwrap_or("1"))
         .ok_or_else(|| "OOS_ISSUES_PER_RUN_CAP must be a positive integer".to_owned())
 }
 
@@ -662,6 +667,26 @@ impl GateGit for RepositoryGateGit {
     }
 }
 
+/// Read the stem and the text of every accepted-OOS artifact that exists.
+pub fn accepted_texts(paths: &[PathBuf]) -> Vec<(String, String)> {
+    paths
+        .iter()
+        .filter(|path| path.is_file())
+        .filter_map(|path| {
+            let stem = path.file_stem()?.to_string_lossy().into_owned();
+            Some((stem, read_universal_newlines(path)?))
+        })
+        .collect()
+}
+
+/// Borrow artifact texts as the sources the record parser reads.
+pub fn accepted_sources(texts: &[(String, String)]) -> Vec<AcceptedSource<'_>> {
+    texts
+        .iter()
+        .map(|(source_key, text)| AcceptedSource { source_key, text })
+        .collect()
+}
+
 /// Everything one gate evaluation reads, already resolved to paths.
 pub struct GateInputs<'a> {
     /// Accepted-OOS markdown files, in the order the audit reads them.
@@ -715,6 +740,19 @@ pub fn gate_counters(
             "jq parse failure while reading oos-issues.ndjson; refusing disposition".to_owned(),
         );
     }
+    // The filer keeps its journal in the session directory, beside its inputs.
+    let directories: BTreeSet<&Path> =
+        [inputs.accepted, inputs.filed_urls, inputs.filed_urls_strict]
+            .into_iter()
+            .flatten()
+            .filter_map(|path| path.parent())
+            .collect();
+    let accepted_texts = accepted_texts(inputs.accepted);
+    let accepted_ids = accepted_stable_ids(&accepted_sources(&accepted_texts), false);
+    let mut unfinished_filing = false;
+    for directory in directories {
+        unfinished_filing |= Journal::load(directory)?.unfinished(&accepted_ids);
+    }
     let mut loose: Vec<&Path> = inputs.filed_urls.iter().map(PathBuf::as_path).collect();
     loose.extend(ndjson_paths);
     let strict: Vec<&Path> = inputs
@@ -734,6 +772,7 @@ pub fn gate_counters(
             + count_filed_urls_strict_files(&strict),
         inline_triage: count_inline_triage_occurrences(&git.commit_messages(inputs.commit_range)?),
         rejected_markers: rejected,
+        unfinished_filing,
     })
 }
 
@@ -1460,7 +1499,7 @@ mod tests {
 
     #[test]
     fn the_default_cap_knob_is_one_and_refuses_every_other_spelling() {
-        assert_eq!(super::issue_cap_value(), Ok(1));
+        assert_eq!(super::issue_cap_from(None), Ok(1));
     }
 
     #[test]
@@ -1657,6 +1696,68 @@ mod tests {
         let filed = gate_counters(&inputs, &FixedGit::new(""), "").expect("counters");
         assert_eq!(filed.filed_urls, 1);
         assert!(filed.cleared());
+    }
+
+    #[test]
+    fn unfinished_filing_outweighs_another_items_url() {
+        let dir = TempDir::new().expect("session directory");
+        let accepted = dir.path().join("oos-accepted-main-agent.md");
+        write(&accepted, "### OOS_1: One\n- **Description**: a\n");
+        let sentinel = dir.path().join("oos-issues-created.md");
+        write(&sentinel, "https://github.com/o/r/issues/1\n");
+        let inputs = GateInputs {
+            accepted: &[accepted],
+            filed_urls: &[sentinel],
+            filed_urls_strict: &[],
+            ndjson: None,
+            commit_range: "HEAD",
+        };
+        let git = FixedGit::new("");
+        let cleared = || gate_counters(&inputs, &git, "").map(|counters| counters.cleared());
+        assert_eq!(cleared(), Ok(true));
+        let journal = dir.path().join("oos-filing-journal.json");
+        write(&journal, r#"{"pending":["OOS_2"],"receipts":[]}"#);
+        assert_eq!(cleared(), Ok(false));
+        write(&journal, "not json");
+        assert!(cleared().is_err());
+    }
+
+    #[test]
+    fn a_strict_only_gate_reads_the_journal() {
+        let dir = TempDir::new().expect("session directory");
+        let accepted = [dir.path().join("oos-accepted-main-agent.md")];
+        write(
+            &accepted[0],
+            "### OOS_1: One\n- **Description**: a\n- **Filed URL**: https://github.com/o/r/issues/1\n",
+        );
+        let elsewhere = TempDir::new().expect("other directory");
+        let strict = [elsewhere.path().join("filed.md")];
+        write(
+            &strict[0],
+            "- **Filed URL**: https://github.com/o/r/issues/1\n",
+        );
+        let inputs = GateInputs {
+            accepted: &accepted,
+            filed_urls: &[],
+            filed_urls_strict: &strict,
+            ndjson: None,
+            commit_range: "HEAD",
+        };
+        let git = FixedGit::new("");
+        let cleared = || gate_counters(&inputs, &git, "").map(|counters| counters.cleared());
+        assert_eq!(cleared(), Ok(true));
+        // Beside the accepted file, then beside the strict one.
+        for directory in [&dir, &elsewhere] {
+            let journal = directory.path().join("oos-filing-journal.json");
+            write(&journal, r#"{"pending":["OOS_2"],"receipts":[]}"#);
+            assert_eq!(cleared(), Ok(false));
+            // A held record that left the accepted file was disposed of.
+            write(
+                &journal,
+                r#"{"pending":["OOS_2"],"held":["OOS_2"],"receipts":[]}"#,
+            );
+            assert_eq!(cleared(), Ok(true));
+        }
     }
 
     #[test]

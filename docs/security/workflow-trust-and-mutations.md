@@ -1424,7 +1424,8 @@ title and body part after capping, sanitizing, and splitting. It writes every
 body file and reads all of them back once the last is written, before the first
 issue is created. A flagged unit, a combine answer that cannot be read, or a
 batch whose items are not its records holds the whole pass, because its sources
-are unknown. A sidecar that exists and cannot be read files nothing.
+are unknown. A flagged combine answer is kept with the batch it was made from,
+since it may omit a record. A sidecar that exists and cannot be read files nothing.
 
 To finish after private disposition, remove each disposed record from the
 accepted file, since a flagged record left there returns to the sidecar on the
@@ -1446,6 +1447,18 @@ owned by `oos_commands.rs` and `larch_core::issue::oos_disposition` behind
 `scripts/larch.sh oos disposition-checkpoint`; the Rust filing driver in
 `crates/larch-cli/src/oos_file_commands.rs` refuses post-checkpoint completion
 while the sidecar remains.
+
+`oos file` saves a receipt in `oos-filing-journal.json` before and after each
+create, and puts a hidden key on the issue. The key is a digest of the
+repository, run, source records, and body part, so it publishes none of them. A
+rerun settles each uncertain create or close by reading GitHub, and files nothing
+while one stays unsettled or a filing record cannot be read. Only an issue whose
+body ends with the key counts as the filer's, and two such issues are refused. A
+private-key block that never ends holds the pass, because its redaction would
+drop the public text after it. Only issues whose
+every part has its label and links count as filed. While other work is
+incomplete, withdrawn, or unresolved, a filed URL does not clear the disposition
+gate. The high-risk label goes only to issues that record a high-risk source.
 
 Design Step 5b preparation and annotation are Rust-owned by
 `crates/larch-cli/src/design_oos_commands.rs` behind

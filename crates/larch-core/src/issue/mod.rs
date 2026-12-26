@@ -22,6 +22,7 @@ mod ground_truth;
 mod input;
 mod lease;
 mod oos_batch;
+mod oos_compose;
 mod oos_conflict;
 mod oos_disposition;
 mod oos_filing;
@@ -97,10 +98,11 @@ pub use lease::{
     render_implementation_lease, upsert_implementation_lease,
 };
 pub use oos_batch::{
-    IssueCapError, ManifestObservation, apply_issue_cap, description_lines,
+    IssueCapError, ManifestObservation, apply_issue_cap, cap_groups, description_lines,
     existing_oos_identities, has_private_item, next_oos_number, normalize_title,
     observation_is_security, sanitize_public_text, validate_issue_cap_input,
 };
+pub use oos_compose::{Composition, FilingSlot, render_tagged_blocks};
 pub use oos_conflict::{
     ConflictPlan, FILE_CONFLICT_DEFAULT_CLUSTER_CAP, FILE_CONFLICT_DEFAULT_GLOBAL_CAP,
     FileConflictEdge, FileConflictError, FileConflictRecord, item_file_records, parse_conflict_cap,
@@ -115,12 +117,12 @@ pub use oos_disposition::{
 };
 pub use oos_filing::combined_oos_blocks;
 pub use oos_filing::{
-    AcceptedBlock, AcceptedSource, FiledIssue, LEGACY_PRIMARY_OOS_SOURCE, bare_oos_item_suffix,
-    combined_block_count, dedupe_filed, is_capped_rollup_body, issue_covers_stable_id,
-    ndjson_filed_evidence, normalized_title, priority_by_combined_item, priority_urls,
-    render_blocks, render_oos_ndjson, render_recovery_evidence, render_sentinel, sentinel_urls,
-    split_persisted_matches, split_to_github_limit, stable_identifier, stable_ids_by_combined_item,
-    summarize_to_github_limit, working_batch, wrap_oos_body,
+    AcceptedBlock, AcceptedSource, FiledIssue, LEGACY_PRIMARY_OOS_SOURCE, accepted_stable_ids,
+    bare_oos_item_suffix, combined_block_count, dedupe_filed, heading_stable_ids,
+    issue_covers_stable_id, ndjson_filed_evidence, normalized_title, priority_urls,
+    redact_oos_batch, render_blocks, render_oos_ndjson, render_recovery_evidence, render_sentinel,
+    sentinel_urls, split_persisted_matches, split_to_github_limit, stable_identifier,
+    unrecorded_issues, working_batch, wrap_oos_body,
 };
 pub use oos_priority::{
     HIGH_RISK_FOCUS_VALUES, OOS_CORRECTNESS_LABEL, OOS_CORRECTNESS_LABEL_COLOR,

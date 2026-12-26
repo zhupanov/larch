@@ -31,6 +31,12 @@ Prepare removes security-tagged records before it writes the order file and the 
 
 Prepare exits 2 and prepares nothing when the accepted file or the aggregate pool leaves a code fence unclosed, when the batch's items are not its records one by one, or when the capped batch carries a security signal. It keeps that text in the same sidecar.
 
+## Which records a filed issue covers
+
+Prepare rolls the records past `OOS_ISSUES_PER_RUN_CAP` into the last slot of the capped batch. Annotate credits the issue of that slot to every record rolled into it, and adds each one's `Filed URL` and `OOS_FILE_MAP` row. A slot with `ISSUE_<i>_FAILED=true` credits none of its records, even when `/larch:issue` also printed a URL for it, because that filing was withdrawn. Those records stay unfiled for the next attempt.
+
+One issue can stand for several slots, as when a slot is a duplicate of another. It gets the high-risk label when any of those slots is high-risk.
+
 ## Legacy note
 
 Older prepare output could emit only `FILE_DESIGN_OOS_STATUS=`. The historical mapping was: `ready` to `file-issues`; `skip-sentinel`, `skip-already-filed-sentinel`, `skip-no-items`, and `skip-all-security` to `skip-pipeline`; every other status to `unknown-oos-status`. That mapping now belongs inside the prepare wrapper, where disagreement checks can fail closed before Step 5b.5.

@@ -131,18 +131,20 @@ pub struct DispositionCounters {
     pub inline_triage: usize,
     /// Distinct explicitly rejected `OOS_<n>` markers.
     pub rejected_markers: usize,
+    /// Whether the filer left accepted work incomplete, withdrawn or unresolved.
+    pub unfinished_filing: bool,
 }
 
 impl DispositionCounters {
     /// Report whether these counters clear the gate.
     ///
     /// Nothing accepted clears trivially. Otherwise one filed URL clears the
-    /// run, and inline triage or explicit rejection clears it only by covering
-    /// every accepted record.
+    /// run unless the filer left other work unfinished, and inline triage or
+    /// explicit rejection clears it only by covering every accepted record.
     #[must_use]
     pub const fn cleared(&self) -> bool {
         self.non_security == 0
-            || self.filed_urls > 0
+            || (self.filed_urls > 0 && !self.unfinished_filing)
             || self.inline_triage >= self.non_security
             || self.rejected_markers >= self.non_security
     }
@@ -162,8 +164,13 @@ impl DispositionCounters {
     /// Render the single diagnostic line a blocked gate reports.
     #[must_use]
     pub fn failure_line(&self, commit_range: &str) -> String {
+        let unfinished = if self.unfinished_filing {
+            " unfinished_filing=true"
+        } else {
+            ""
+        };
         format!(
-            "oos-disposition-gate: FAIL non_security_oos={} filed_urls={} inline_triage_lines={} rejected_oos_markers={} (commit-range {commit_range})",
+            "oos-disposition-gate: FAIL non_security_oos={} filed_urls={} inline_triage_lines={} rejected_oos_markers={}{unfinished} (commit-range {commit_range})",
             self.non_security, self.filed_urls, self.inline_triage, self.rejected_markers,
         )
     }
@@ -446,6 +453,14 @@ mod tests {
             .cleared()
         );
         assert!(
+            !DispositionCounters {
+                filed_urls: 1,
+                unfinished_filing: true,
+                ..base
+            }
+            .cleared()
+        );
+        assert!(
             DispositionCounters {
                 inline_triage: 2,
                 ..base
@@ -483,6 +498,7 @@ mod tests {
             filed_urls: 0,
             inline_triage: 1,
             rejected_markers: 2,
+            ..DispositionCounters::default()
         };
         assert_eq!(
             counters.failure_line("abc..HEAD"),

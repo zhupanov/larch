@@ -756,6 +756,15 @@ rolled-up item's full body verbatim, so combining items never strips their
 detail. Empty, zero, negative, or non-numeric values fail closed with a
 non-zero helper exit.
 
+`oos file` counts every published body part as one issue of the cap. It never
+cuts text to fit. When the complete text needs more issues than the cap allows,
+it files nothing, returns status `issue_cap_failed` with the number needed, and
+leaves the observations pending. Raise the cap and run it again.
+
+The cap covers the whole run. A retry subtracts the issues that earlier passes
+completed, but it always keeps room for one, so observations accepted after the
+cap is used still go out as one summary issue.
+
 On non-zero helper exit, `/implement` skips OOS batch filing and surfaces:
 `**⚠ /implement: oos-issue-cap helper failed (exit <N>) — OOS batch NOT filed; review accepted-OOS Descriptions and re-run with corrected env, or have the items filed manually**`.
 

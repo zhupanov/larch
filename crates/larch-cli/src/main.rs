@@ -122,6 +122,7 @@ mod merge_commands;
 mod migration_governance_commands;
 mod oos_commands;
 mod oos_file_commands;
+mod oos_filing_journal;
 mod plan_prompt_commands;
 mod plan_quality_commands;
 mod plan_quality_revise_commands;

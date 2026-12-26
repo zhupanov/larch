@@ -26,7 +26,7 @@ use crate::issue::oos_record::{
 use crate::redaction::redact;
 use crate::text::{fence_marker, split_text_lines, trim_python_whitespace};
 use regex::{NoExpand, Regex};
-use std::sync::LazyLock;
+use std::{ops::Range, sync::LazyLock};
 
 /// Indent applied to a rolled-up body so its field lines stay payload.
 const ROLLED_BODY_INDENT: &str = "    ";
@@ -419,20 +419,14 @@ fn indent_rolled_body(body: &str) -> String {
 
 /// One record the cap kept or rolled up: its title and its exact source bytes.
 #[derive(Clone, Debug, Eq, PartialEq)]
-struct CapRecord {
-    title: String,
-    body: String,
+pub(super) struct CapRecord {
+    pub(super) title: String,
+    pub(super) body: String,
 }
 
-/// Render the one aggregate block that carries every capped-out record.
-fn aggregate_block(seq: usize, items: &[CapRecord], cap: usize) -> String {
-    let surplus = items.len();
-    let mut lines = vec![
-        format!("### OOS_{seq}: Aggregated rollup of {surplus} capped OOS items"),
-        format!(
-            "- **Description**: Cap {cap} (OOS_ISSUES_PER_RUN_CAP) exceeded; the following {surplus} items were rolled up by the per-run OOS issue cap. Each rolled-up item's full body is preserved verbatim below:"
-        ),
-    ];
+/// Render each record verbatim, indented so none of its lines opens a field.
+pub(super) fn preserved_records(items: &[CapRecord]) -> Vec<String> {
+    let mut lines = Vec::new();
     for item in items {
         let title = {
             let normalized = normalize_rollup_text(&item.title);
@@ -459,6 +453,19 @@ fn aggregate_block(seq: usize, items: &[CapRecord], cap: usize) -> String {
             lines.push(indent_rolled_body(body));
         }
     }
+    lines
+}
+
+/// Render the one aggregate block that carries every capped-out record.
+fn aggregate_block(seq: usize, items: &[CapRecord], cap: usize) -> String {
+    let surplus = items.len();
+    let mut lines = vec![
+        format!("### OOS_{seq}: Aggregated rollup of {surplus} capped OOS items"),
+        format!(
+            "- **Description**: Cap {cap} (OOS_ISSUES_PER_RUN_CAP) exceeded; the following {surplus} items were rolled up by the per-run OOS issue cap. Each rolled-up item's full body is preserved verbatim below:"
+        ),
+    ];
+    lines.extend(preserved_records(items));
     lines.push("- **Reviewer**: Combined: capped per-run rollup".to_owned());
     lines.push(format!(
         "- **Vote tally**: N/A — capped rollup of {surplus} entries"
@@ -466,6 +473,19 @@ fn aggregate_block(seq: usize, items: &[CapRecord], cap: usize) -> String {
     lines.push("- **Phase**: implement".to_owned());
     lines.push(String::new());
     lines.join("\n")
+}
+
+/// Return which source positions each of `slots` capped records stands for.
+///
+/// The cap keeps every record but the last in place and rolls all the rest into
+/// that one. This is the only statement of that grouping, so whoever credits a
+/// filed issue to its sources agrees with the cap that composed it.
+#[must_use]
+pub fn cap_groups(total: usize, slots: usize) -> Vec<Range<usize>> {
+    let slots = slots.min(total);
+    (1..=slots)
+        .map(|slot| slot - 1..if slot == slots { total } else { slot })
+        .collect()
 }
 
 /// Apply the per-run issue cap to one batch.
@@ -491,7 +511,10 @@ pub fn apply_issue_cap(text: &str, cap: usize) -> Result<Option<String>, IssueCa
     if raw.is_empty() || raw.len() <= cap {
         return Ok(None);
     }
-    let (kept, rolled) = raw.split_at(cap.saturating_sub(1));
+    let rolled_from = cap_groups(raw.len(), cap)
+        .last()
+        .map_or(0, |group| group.start);
+    let (kept, rolled) = raw.split_at(rolled_from);
     let mut blocks: Vec<String> = kept
         .iter()
         .zip(1..)

@@ -27,7 +27,7 @@ use larch_core::{
     contains_recognized_session_tmpdir_pointer, emit_kv, execution_issue_body_keys,
     execution_issue_chunks, execution_issue_sections, existing_execution_issue_keys,
     is_round_sidecar_file, lookup_batch, normalize_run_log_text, normalized_body_sha256,
-    redact_batch_payload, redact_run_log_payload, round_artifact_included,
+    redact_batch_payload, redact_oos_batch, redact_run_log_payload, round_artifact_included,
     sanitize_diagram_capture, scan_required_files, stage_round_artifact, validate_batch_payload,
     validate_failure_counts,
 };
@@ -439,7 +439,11 @@ fn staged_payload(batch: &BatchInfo, source: &str) -> Result<String, PayloadFail
             batch.name()
         )));
     }
-    let mut redacted = redact_run_log_payload(&raw);
+    let mut redacted = if batch.name() == "oos-issues" {
+        redact_oos_batch(&raw, redact_run_log_payload)
+    } else {
+        redact_run_log_payload(&raw)
+    };
     if let Some(cap) = batch.cap_bytes()
         && redacted.len() > cap
     {
