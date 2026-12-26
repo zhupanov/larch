@@ -1149,8 +1149,11 @@ names its `DependencyTargetCheck`:
   created, the epic a leaf is attached to, the issue a `/design` run is
   splitting, and the tracking issue on which an `/implement` run records the
   follow-up of its partial-scope disposition. That last caller,
-  `implement scope-disposition record`, asks for it in process. No flag of
-  `issue add-blocked-by` lifts the check.
+  `implement scope-disposition record`, asks for it in process. Before it files
+  the follow-up or comments, it refuses a repository, tracking issue, or run id
+  that differs from the ones the run persisted in `bootstrap-routing.env`,
+  `parent-issue.md`, and `session-env.sh`. No flag of `issue add-blocked-by`
+  lifts the check.
 
 `/epic` and `/audit-epic` refuse a proposal before they file anything when a
 new leaf that something else blocks opens a larch marker, because its edge could

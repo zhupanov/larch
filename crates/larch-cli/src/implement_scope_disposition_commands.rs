@@ -25,6 +25,7 @@ use sha2::{Digest as _, Sha256};
 use crate::{
     argparse_compat::{ParsedCommandLine, parse_with_flags, usage_error},
     implement_child_seam::resolve_plugin_root,
+    implement_commands::read_kv_first,
     implement_dispatch_commands::delegate_verified_larch,
     issue_create_commands::FilingTarget,
     issue_dependency_commands::{EdgeAuthorization, apply_blocked_by, in_process_edge_with_id},
