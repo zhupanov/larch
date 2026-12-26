@@ -5,7 +5,7 @@
 mod gitlab_filing_tests {
     use super::super::{GitLabIssueCreateRequest, issue_url_matches};
     use crate::{
-        github::LiveMutationRequest,
+        github::{DependencyTargetCheck, LiveMutationRequest},
         gitlab::{
             GitLabClient, GitLabCredentialSource, GitLabIssueMutationOwner, GlabCredentialSource,
         },
@@ -187,8 +187,16 @@ mod gitlab_filing_tests {
             .expect("capabilities");
         assert!(capabilities.blocking_links);
         let (authorization, path) = (operator(), project());
-        let link =
-            |present| owner.set_blocked_by(&NeverCancelled, &authorization, &path, (2, 1), present);
+        let link = |present| {
+            owner.set_blocked_by(
+                &NeverCancelled,
+                &authorization,
+                &path,
+                (2, 1),
+                present,
+                DependencyTargetCheck::Enforce,
+            )
+        };
         assert_eq!(link(true).await, Ok(EpicMutation::Applied));
         assert_eq!(link(true).await, Ok(EpicMutation::AlreadyInDesiredState));
         assert_eq!(served.snapshot().issues[&2].blocked_by, [1]);
@@ -200,7 +208,14 @@ mod gitlab_filing_tests {
         };
         assert_eq!(
             owner
-                .set_blocked_by(&NeverCancelled, &denied, &project(), (2, 1), true)
+                .set_blocked_by(
+                    &NeverCancelled,
+                    &denied,
+                    &project(),
+                    (2, 1),
+                    true,
+                    DependencyTargetCheck::Enforce
+                )
                 .await
                 .expect_err("refused")
                 .kind(),
@@ -287,5 +302,79 @@ mod gitlab_filing_tests {
             .expect_err("missing");
         assert_eq!(error.reason(), "read-failed");
         assert!(served.snapshot().issues[&2].open);
+    }
+
+    #[tokio::test]
+    async fn a_protected_target_refuses_a_blocking_link_and_keeps_its_links() {
+        let served = serve_gitlab(IssueTracker::with_open_issues(2)).expect("tracker");
+        let client = client(served.stub.base_url()).await;
+        let owner = GitLabIssueMutationOwner::new(&client, GitLabLifecycleConfig::default());
+        let (authorization, path) = (operator(), project());
+        let label = GitLabLifecycleConfig::default()
+            .label(larch_core::gitlab::GitLabLifecycle::Implementing)
+            .expect("label")
+            .to_owned();
+        let done = GitLabLifecycleConfig::default()
+            .label(larch_core::gitlab::GitLabLifecycle::Done)
+            .expect("label")
+            .to_owned();
+        let set_link = |present, check| {
+            owner.set_blocked_by(
+                &NeverCancelled,
+                &authorization,
+                &path,
+                (2, 1),
+                present,
+                check,
+            )
+        };
+        let link = |check| set_link(true, check);
+        let set = |labels: Vec<String>, body: &str| {
+            let mut tracker = served.tracker.lock().expect("tracker");
+            let issue = tracker.issues.get_mut(&2).expect("issue");
+            issue.labels = labels.into_iter().collect();
+            issue.body = body.to_owned();
+            drop(tracker);
+        };
+        for (labels, body) in [
+            (vec![label.clone()], "plain"),
+            (vec![label.clone(), done], "plain"),
+            (vec!["needs-clarification".to_owned()], "plain"),
+            (Vec::new(), "<!--  larch:plan:start -->"),
+        ] {
+            set(labels, body);
+            for check in [
+                DependencyTargetCheck::Enforce,
+                DependencyTargetCheck::SkipKeywordTriage,
+            ] {
+                assert_eq!(
+                    link(check).await.expect_err("protected").kind(),
+                    EpicForgeErrorKind::Conflict,
+                    "{body}"
+                );
+            }
+        }
+        set(Vec::new(), "leaks a private key");
+        assert_eq!(
+            link(DependencyTargetCheck::Enforce)
+                .await
+                .expect_err("security")
+                .kind(),
+            EpicForgeErrorKind::Conflict
+        );
+        assert_eq!(served.snapshot().issues[&2].blocked_by, [] as [u64; 0]);
+        assert_eq!(
+            link(DependencyTargetCheck::SkipKeywordTriage).await,
+            Ok(EpicMutation::Applied)
+        );
+        set(vec![label], "plain");
+        assert_eq!(
+            set_link(false, DependencyTargetCheck::SkipKeywordTriage)
+                .await
+                .expect_err("protected")
+                .kind(),
+            EpicForgeErrorKind::Conflict
+        );
+        assert_eq!(served.snapshot().issues[&2].blocked_by, [1]);
     }
 }

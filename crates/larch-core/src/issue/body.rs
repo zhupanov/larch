@@ -9,7 +9,8 @@
 
 use std::{collections::BTreeSet, error::Error, fmt};
 
-use crate::text::{balanced_fence_line_indices, split_lines_keep_ends};
+use crate::issue::title::strip_prefix_ignore_ascii_case;
+use crate::text::{balanced_fence_line_indices, is_python_whitespace, split_lines_keep_ends};
 
 /// The `/design` plan marker consumed by `/implement` preflight.
 pub const PLAN_MARKER: &str = "plan";
@@ -418,6 +419,21 @@ fn marker_indexes(
         .filter(|(index, line)| !fenced.contains(index) && is_marker_line(line, &token))
         .map(|(index, _)| index)
         .collect()
+}
+
+/// Report whether `body` opens a `larch:<name>` comment anywhere, fenced or not.
+///
+/// This is the guard's reading of a marker, deliberately wider than the block
+/// parser's: a malformed, inline, or quoted marker still counts, any spacing
+/// after `<!--` is accepted, and case is ignored. An empty `name` matches every
+/// larch marker, and a prefix matches every marker that starts with it.
+#[must_use]
+pub fn opens_larch_marker(body: &str, name: &str) -> bool {
+    body.split("<!--").skip(1).any(|comment| {
+        let token = comment.trim_start_matches(is_python_whitespace);
+        strip_prefix_ignore_ascii_case(token, "larch:")
+            .is_some_and(|rest| strip_prefix_ignore_ascii_case(rest, name).is_some())
+    })
 }
 
 fn marker_token(marker: &str, kind: &str) -> String {

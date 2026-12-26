@@ -14,7 +14,7 @@
 
 use super::{GitLabIssueMutationOwner, authorize, gitlab_error, refuse_github_only_title};
 use crate::{
-    github::{IssueCreateFailure, LiveMutationRequest},
+    github::{DependencyTargetCheck, IssueCreateFailure, LiveMutationRequest},
     gitlab::{GitLabEpicForge, GitLabIssueCreate},
 };
 use larch_core::{
@@ -270,12 +270,13 @@ impl GitLabIssueMutationOwner<'_> {
     }
 
     /// Make `blocker` block `client`, two issues of `project`, idempotently and
-    /// proven by read-back.
+    /// proven by read-back. A write rechecks `client` as `target_check` says; a
+    /// link that is already as asked needs no write and no check.
     ///
     /// # Errors
     ///
     /// Refuses before contacting GitLab when live authorization is missing,
-    /// and otherwise returns the epic interface's typed error.
+    /// refuses a protected `client` as a conflict, and otherwise returns the epic interface's typed error.
     pub async fn set_blocked_by(
         &self,
         cancellation: &dyn ProcessCancellation,
@@ -283,6 +284,7 @@ impl GitLabIssueMutationOwner<'_> {
         project: &GitLabProjectPath,
         (client, blocker): (u64, u64),
         present: bool,
+        target_check: DependencyTargetCheck,
     ) -> Result<EpicMutation, EpicForgeError> {
         authorize(authorization).map_err(|error| {
             EpicForgeError::new(
@@ -295,7 +297,9 @@ impl GitLabIssueMutationOwner<'_> {
             iid,
         };
         let (client, blocker) = (item(client), item(blocker));
-        let forge = GitLabEpicForge::new(self.client);
+        let forge = GitLabEpicForge::new(self.client)
+            .with_lifecycle(self.lifecycle.clone())
+            .with_target_check(target_check);
         let _mutation = self.client.mutation_lock.lock().await;
         if present {
             forge

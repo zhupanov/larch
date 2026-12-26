@@ -1204,12 +1204,14 @@ can be built.
 Issue-dependency list, add, and remove use the shared live-mutation gate:
 operator mode, or a regular non-symlink session file directly under a canonical
 root that carries `LARCH_LIVE_MUTATION_OK=true` and the matching run ID. Writes
-are idempotent and exact-read-back verified. Triage calls require expected
-`updated_at`, re-read the client before writing, reject stale or protected
-targets, and return a new non-empty timestamp. Before each Rust dependency
-write, the triage-controlled path also rejects exact `security` or
+are idempotent and exact-read-back verified. Every write re-reads the client
+first and rejects a protected target, unless the operation owns that target.
+Triage calls also require expected `updated_at`, reject a stale target, and
+return a new non-empty timestamp. A write whose check is `Enforce`, which
+includes the triage-controlled path, also rejects exact `security` or
 `vulnerability` labels and security-sensitive terms in the title, body, or any
-comment. Comment and dependency lists follow parsed same-origin HTTPS `Link`
+comment. [Workflow trust](workflow-trust-and-mutations.md) names each caller's
+check. Comment and dependency lists follow parsed same-origin HTTPS `Link`
 continuations under shared byte, page, item, deadline, and cancellation bounds.
 Malformed or incomplete comment evidence fails closed. Unavailable APIs and
 transport errors are typed and redacted.

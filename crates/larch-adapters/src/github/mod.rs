@@ -21,9 +21,10 @@ pub use mutation_auth::{
     LIVE_MUTATION_REFUSAL_PREFIX, LiveMutationDecision, LiveMutationRequest,
     check_live_mutation_auth,
 };
+pub(crate) use operations::dependency_target_is_security_sensitive;
 pub use operations::{
     AuditPullRequest, AuditRunsService, CompanionIssue, CreatedPullRequest, DependencyEdge,
-    DependencyMutation, DependencyMutationReceipt, DependencyRef, DependencySecurityCheck,
+    DependencyMutation, DependencyMutationReceipt, DependencyRef, DependencyTargetCheck,
     GitHubOperationError, MergeStateStatus, Mergeable, PullRequest, PullRequestEdit,
     PullRequestMerge, PullRequestMergeMethod, PullRequestMergeResult, PullRequestQueueLifecycle,
     PullRequestQueueResult, PullRequestQueueState, PullRequestReviewState, PullRequestSpec,

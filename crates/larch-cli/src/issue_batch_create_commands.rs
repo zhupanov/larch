@@ -18,7 +18,9 @@ use std::{
     process::ExitCode,
 };
 
-use larch_adapters::{ConfinedPath, PathIntent, TemporaryRoot, read_utf8};
+use larch_adapters::{
+    ConfinedPath, PathIntent, TemporaryRoot, github::DependencyTargetCheck, read_utf8,
+};
 use larch_core::implement_epic::lift::carries_lift_section;
 use larch_core::{
     BatchCreateItem, BatchCreatePlan, BatchIssueReference, BatchItemVerdict, CreatedIssue,
@@ -316,6 +318,7 @@ trait BatchGateway {
         client: u64,
         blocker: u64,
         blocker_id: Option<u64>,
+        target_check: DependencyTargetCheck,
     ) -> Result<(), String>;
     fn cleanup(&self, number: u64) -> Result<(), String>;
 }
@@ -384,12 +387,14 @@ impl BatchGateway for LiveBatchGateway<'_> {
         client: u64,
         blocker: u64,
         blocker_id: Option<u64>,
+        target_check: DependencyTargetCheck,
     ) -> Result<(), String> {
         let edge = in_process_edge_with_id(
             self.target.clone(),
             client,
             blocker,
             blocker_id,
+            target_check,
             self.options.edge_authorization(),
         );
         apply_blocked_by_with_policy(&edge, self.policy())
@@ -754,7 +759,9 @@ fn apply_edges(
             Ok(target) => target,
             Err(detail) => return Err((detail, applied)),
         };
-        if let Err(detail) = gateway.add_blocked_by(created.number, number, identifier) {
+        // This batch created the blocked issue moments ago.
+        let own = DependencyTargetCheck::OwnTarget;
+        if let Err(detail) = gateway.add_blocked_by(created.number, number, identifier, own) {
             return Err((detail, applied));
         }
         applied += 1;
@@ -763,7 +770,11 @@ fn apply_edges(
         let BatchIssueReference::Existing(client) = reference else {
             continue;
         };
-        if let Err(detail) = gateway.add_blocked_by(*client, created.number, Some(created.id)) {
+        // The model chose an issue another run may own.
+        let enforce = DependencyTargetCheck::Enforce;
+        if let Err(detail) =
+            gateway.add_blocked_by(*client, created.number, Some(created.id), enforce)
+        {
             return Err((detail, applied));
         }
         applied += 1;
@@ -867,6 +878,7 @@ mod lift_refusals;
 
 #[cfg(test)]
 mod tests {
+    use larch_adapters::github::DependencyTargetCheck;
     use std::{cell::RefCell, collections::VecDeque, fs};
 
     use larch_core::{BatchCreatePlan, CreatedIssue};
@@ -887,6 +899,8 @@ mod tests {
     #[derive(Default)]
     struct FakeGateway {
         calls: RefCell<Vec<Call>>,
+        /// What each edge asked the write to recheck on its blocked issue.
+        checks: RefCell<Vec<(u64, DependencyTargetCheck)>>,
         creates: RefCell<VecDeque<Result<GatewayCreateOutcome, String>>>,
         edges: RefCell<VecDeque<Result<(), String>>>,
         cleanup_error: RefCell<Option<String>>,
@@ -925,7 +939,9 @@ mod tests {
             client: u64,
             blocker: u64,
             blocker_id: Option<u64>,
+            target_check: DependencyTargetCheck,
         ) -> Result<(), String> {
+            self.checks.borrow_mut().push((client, target_check));
             self.calls
                 .borrow_mut()
                 .push(Call::Edge(client, blocker, blocker_id));
@@ -1010,6 +1026,28 @@ mod tests {
             [
                 "▶ /issue: creating item 1/3 (topo position 1)...",
                 "▶ /issue: creating item 3/3 (topo position 3)...",
+            ]
+        );
+    }
+
+    #[test]
+    fn an_edge_enforces_the_target_policy_except_on_the_issue_the_batch_created() {
+        let plan = plan(concat!(
+            "ITEM_1_VERDICT=CREATE\n",
+            "ITEM_1_BLOCKED_BY=77\n",
+            "ITEM_1_BLOCKS=10\n",
+            "ITEM_2_VERDICT=CREATE\n",
+            "ITEM_3_VERDICT=CREATE\n",
+        ));
+        let gateway =
+            FakeGateway::with_creates(vec![Ok(created(1)), Ok(created(2)), Ok(created(3))]);
+        let report = run_batch(&plan, &bodies(), &gateway, &mut |_| {});
+        assert_eq!(report.failed, 0);
+        assert_eq!(
+            gateway.checks.into_inner(),
+            [
+                (101, DependencyTargetCheck::OwnTarget),
+                (10, DependencyTargetCheck::Enforce),
             ]
         );
     }

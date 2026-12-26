@@ -57,8 +57,9 @@ use larch_core::{
     gitlab::GitLabProjectPath,
     has_proposal_token, is_epic_title, is_managed_partition_title, is_positive_decimal,
     mark_leaf_in_flight, parse_drafted_proposal, parse_gitlab_proposal, parse_proposal,
-    prepare_proposal_from_batch, reconcile_in_flight, record_leaf_resolved, render_proposal,
-    render_snapshot, validate_final_epic, verify_graph_state,
+    prepare_proposal_from_batch, reconcile_in_flight, record_leaf_resolved,
+    refuse_marked_blocked_leaf, render_proposal, render_snapshot, validate_final_epic,
+    verify_graph_state,
 };
 use serde_json::Value;
 use std::{
@@ -481,6 +482,7 @@ pub fn persist_proposal(arguments: &[OsString]) -> ExitCode {
         }
         return match load_drafted_record(&values["--proposal"]).and_then(|record| {
             refuse_lift_section(record.leaves.iter().map(|leaf| leaf.body.as_str()))?;
+            refuse_marked_blocked_leaf(&record).map_err(larch_core::EpicRefusal::reason)?;
             persist_record(&values["--output"], &record)
         }) {
             Ok(()) => {
@@ -586,6 +588,7 @@ fn persist_standard_proposal(values: &BTreeMap<String, String>) -> Result<usize,
     let (record, issue_input) = prepare_proposal_from_batch(&snapshot, &input_text, &deps_text)
         .map_err(larch_core::EpicRefusal::reason)?;
     refuse_lift_section(record.leaves.iter().map(|leaf| leaf.body.as_str()))?;
+    refuse_marked_blocked_leaf(&record).map_err(larch_core::EpicRefusal::reason)?;
     // The proposal is the durable mutation prerequisite, so publish it last.
     // A failed companion write can leave only overwrite-safe scratch output,
     // never a proposal that appears ready for leaf filing.
@@ -700,6 +703,7 @@ fn persist_prepared_proposal(values: &BTreeMap<String, String>) -> Result<usize,
     let (record, issue_input) = prepare_proposal_from_batch(&snapshot, &input_text, &deps_text)
         .map_err(larch_core::EpicRefusal::reason)?;
     refuse_lift_section(record.leaves.iter().map(|leaf| leaf.body.as_str()))?;
+    refuse_marked_blocked_leaf(&record).map_err(larch_core::EpicRefusal::reason)?;
     for (flag, text) in [
         ("--output", render_proposal(&record)),
         ("--issue-input-output", issue_input),

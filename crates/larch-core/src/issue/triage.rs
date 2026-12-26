@@ -17,7 +17,11 @@ use regex::Regex;
 
 use crate::{
     ExternalProgram, GitCliOperation, HostUtilityProgram, VendorProgram,
-    issue::title::insert_tag_after_bug_prefix, redact_outbound,
+    issue::{
+        body::opens_larch_marker,
+        title::{LIFECYCLE_PREFIXES, insert_tag_after_bug_prefix, strip_prefix_ignore_ascii_case},
+    },
+    redact_outbound,
 };
 
 /// Opening marker of the one helper-owned block `/triage` may republish.
@@ -64,13 +68,6 @@ fn larch_marker_pattern() -> &'static Regex {
     static PATTERN: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?s)<!--[\s\x1c-\x1f]*(?i-u:larch:).*?-->")
             .expect("larch marker regex is valid")
-    });
-    &PATTERN
-}
-
-fn protected_marker_pattern() -> &'static Regex {
-    static PATTERN: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"<!--[\s\x1c-\x1f]*(?i-u:larch:)").expect("protected marker regex is valid")
     });
     &PATTERN
 }
@@ -416,7 +413,7 @@ pub fn strip_triage_lifecycle_prefixes(title: &str) -> String {
 ///
 /// Returns [`TriageBlockDefect`] for a body whose markers do not pair.
 pub fn body_has_foreign_larch_marker(body: &str) -> Result<bool, TriageBlockDefect> {
-    Ok(protected_marker_pattern().is_match(&body_without_triage_markers(body)?))
+    Ok(opens_larch_marker(&body_without_triage_markers(body)?, ""))
 }
 
 /// Return the verified title, with `[TRIAGED]` after any `[BUG]` prefix.
@@ -528,28 +525,14 @@ pub fn is_protected_dependency_target(
             .iter()
             .any(|label| label.to_ascii_lowercase().contains("clarif"))
         || protected_lifecycle_title(title)
-        || body_outside_triage_block(body)
-            .is_none_or(|body| body.to_ascii_lowercase().contains("<!-- larch:"))
+        || body_outside_triage_block(body).is_none_or(|body| opens_larch_marker(&body, ""))
 }
 
 fn protected_lifecycle_title(title: &str) -> bool {
-    let Some((prefix, remainder)) = title
-        .strip_prefix('[')
-        .and_then(|text| text.split_once("] "))
-    else {
-        return false;
-    };
-    !remainder.is_empty()
-        && matches!(
-            prefix.to_ascii_uppercase().as_str(),
-            "IMPLEMENTING"
-                | "DONE"
-                | "DESIGNING"
-                | "DESIGNED"
-                | "STALLED"
-                | "IN PROGRESS"
-                | "PLANNED"
-        )
+    LIFECYCLE_PREFIXES
+        .iter()
+        .filter_map(|prefix| strip_prefix_ignore_ascii_case(title, prefix))
+        .any(|remainder| !remainder.is_empty())
 }
 
 fn body_outside_triage_block(body: &str) -> Option<String> {
@@ -813,5 +796,50 @@ mod tests {
             "[LEAF OF 10] Work",
             "Scope."
         ));
+    }
+
+    #[test]
+    fn every_lifecycle_prefix_protects_a_dependency_target() {
+        for prefix in crate::issue::title::LIFECYCLE_PREFIXES {
+            let title = format!("{prefix}X");
+            assert!(
+                is_protected_dependency_target(true, &[], &title, ""),
+                "{title}"
+            );
+            let title = title.to_lowercase();
+            assert!(
+                is_protected_dependency_target(true, &[], &title, ""),
+                "{title}"
+            );
+        }
+        for title in ["[BUG] X", "Debating [DEBATING] X", "[EPIC] X"] {
+            assert!(
+                !is_protected_dependency_target(true, &[], title, ""),
+                "{title}"
+            );
+        }
+    }
+
+    #[test]
+    fn marker_spacing_never_hides_a_managed_block() {
+        let spaced = "<!--  larch:plan:start -->\nx\n<!--  larch:plan:end -->\n";
+        assert!(crate::parse_named_block(spaced, "plan").is_ok_and(|plan| plan.is_some()));
+        for body in [
+            spaced,
+            "<!--\tlarch:plan:start -->",
+            "<!-- LARCH:diagrams -->",
+            "<!--  larch:design-pause:start -->",
+        ] {
+            assert!(
+                is_protected_dependency_target(true, &[], "X", body),
+                "{body}"
+            );
+        }
+        for body in ["larch:plan", "<!-- other -->", "<!-- x larch:plan -->"] {
+            assert!(
+                !is_protected_dependency_target(true, &[], "X", body),
+                "{body}"
+            );
+        }
     }
 }

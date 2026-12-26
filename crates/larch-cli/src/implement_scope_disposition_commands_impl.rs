@@ -1103,11 +1103,11 @@ fn require_cli_success(
     Ok(fields)
 }
 
-/// Build the session authorization argv tail for a nested issue mutation.
-fn session_mutation_auth_args(tmpdir: &Path) -> Vec<OsString> {
+/// Return the session context file and the run id it names, when the run has one.
+fn session_mutation_context(tmpdir: &Path) -> Option<(PathBuf, String)> {
     let session_env = tmpdir.join(SESSION_ENV);
     if !session_env.is_file() {
-        return Vec::new();
+        return None;
     }
     let text = fs::read_to_string(&session_env).unwrap_or_default();
     let run_id = text
@@ -1118,6 +1118,75 @@ fn session_mutation_auth_args(tmpdir: &Path) -> Vec<OsString> {
         .unwrap_or_default()
         .trim()
         .to_owned();
+    Some((session_env, run_id))
+}
+
+/// Refuse a tracking issue that this run's persisted state does not name.
+///
+/// The session gate proves which run asks, and nothing about the issue the
+/// caller typed. Bootstrap and adoption persist the issue, repository, and run
+/// id. Every value present must agree, and a single record must tie the issue,
+/// and one the repository, to the run: values that agree only across incomplete
+/// records prove no ownership.
+fn require_own_tracking_issue(
+    tmpdir: &Path,
+    repo: &str,
+    tracking_issue: &str,
+) -> Result<(), String> {
+    let (session_env, run_id) = session_mutation_context(tmpdir)
+        .filter(|(_, run_id)| !run_id.is_empty())
+        .ok_or_else(|| "proceed-partial requires the run's session-env.sh".to_owned())?;
+    let routing = tmpdir.join("bootstrap-routing.env");
+    let sentinel = tmpdir.join("parent-issue.md");
+    let records = [
+        ["RUN_ID", "ISSUE_NUMBER", "REPO"].map(|key| read_kv_first(&routing, key)),
+        ["RUN_ID", "ISSUE_NUMBER", "REPO"].map(|key| read_kv_first(&sentinel, key)),
+        [
+            run_id.clone(),
+            String::new(),
+            read_kv_first(&session_env, "REPO"),
+        ],
+    ];
+    let asked = [
+        ("run id", run_id.as_str()),
+        ("--tracking-issue", tracking_issue),
+        ("--repo", repo),
+    ];
+    for ((label, asked), held) in records.iter().flat_map(|record| asked.iter().zip(record)) {
+        if !held.is_empty() && held != asked {
+            return Err(format!(
+                "proceed-partial refused: {label} does not match this run's persisted identity"
+            ));
+        }
+    }
+    for (label, bound) in [
+        (
+            "--tracking-issue",
+            records
+                .iter()
+                .any(|[run, issue, _]| *run == run_id && issue == tracking_issue),
+        ),
+        (
+            "--repo",
+            records
+                .iter()
+                .any(|[run, _, held]| *run == run_id && held == repo),
+        ),
+    ] {
+        if !bound {
+            return Err(format!(
+                "proceed-partial refused: no persisted record ties {label} to this run id"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Build the session authorization argv tail for a nested issue mutation.
+fn session_mutation_auth_args(tmpdir: &Path) -> Vec<OsString> {
+    let Some((session_env, run_id)) = session_mutation_context(tmpdir) else {
+        return Vec::new();
+    };
     vec![
         "--context-file".into(),
         session_env.into_os_string(),
@@ -1212,6 +1281,12 @@ fn append_cross_links(
     Ok(())
 }
 
+/// Record the follow-up as a blocker of the run's own tracking issue.
+///
+/// The run holds that issue's lifecycle, so its title and plan would protect it
+/// from this very write. `require_own_tracking_issue` has proved that the issue
+/// is this run's before the first mutation. The check is lifted here, in process, because a flag
+/// of `issue add-blocked-by` would let any caller of the verb disarm it.
 fn add_block_relation(
     tmpdir: &Path,
     repo_root: &Path,
@@ -1219,19 +1294,23 @@ fn add_block_relation(
     tracking_issue: &str,
     followup: &(String, String),
 ) -> Result<(), String> {
-    let mut args: Vec<OsString> = vec![
-        "issue".into(),
-        "add-blocked-by".into(),
-        "--client-issue".into(),
-        tracking_issue.into(),
-        "--blocker-issue".into(),
-        followup.0.clone().into(),
-        "--repo".into(),
-        repo.into(),
-    ];
-    args.extend(session_mutation_auth_args(tmpdir));
-    let _ = require_cli_success(&verified_larch(repo_root, &args)?, "issue add-blocked-by")?;
-    Ok(())
+    let number = |text: &str| {
+        text.parse::<u64>()
+            .map_err(|_error| format!("issue number is not usable: {}", safe_line(text, 80)))
+    };
+    let (context, run_id) = session_mutation_context(tmpdir).unwrap_or_default();
+    apply_blocked_by(&in_process_edge_with_id(
+        FilingTarget::resolve_at(repo_root, repo)?,
+        number(tracking_issue)?,
+        number(&followup.0)?,
+        None,
+        DependencyTargetCheck::OwnTarget,
+        EdgeAuthorization::Session {
+            context_file: &context.to_string_lossy(),
+            run_id: &run_id,
+            trusted_root: &tmpdir.to_string_lossy(),
+        },
+    ))
 }
 
 fn write_scope_run_log(
@@ -1318,6 +1397,7 @@ fn record_disposition(
         if let Some(existing) = existing_matching_followup(tmpdir, &coverage.fingerprint) {
             followup = existing;
         } else {
+            require_own_tracking_issue(tmpdir, repo, tracking_issue)?;
             followup =
                 create_followup_issue(tmpdir, repo_root, repo, tracking_issue, &coverage)?;
             append_cross_links(tmpdir, repo_root, repo, tracking_issue, &followup)?;
@@ -1459,13 +1539,14 @@ mod scope_disposition_unit_tests {
         ffi::OsString,
         fmt::Write as _,
         fs,
-        path::PathBuf,
+        path::{Path, PathBuf},
         process::ExitCode,
         sync::{Arc, Mutex},
     };
 
     use larch_core::{ProcessOutput, ProcessStatus};
-    use larch_test_support::{GitFixture, GitRepository};
+    use larch_adapters::github::OctocrabGitHubService;
+    use larch_test_support::{GitFixture, GitRepository, IssueTracker, TrackedIssue, serve_github};
     use tempfile::TempDir;
 
     use super::{
@@ -1473,6 +1554,7 @@ mod scope_disposition_unit_tests {
         is_nonblocking_full_suite_todo, load_disposition, record_disposition, scope_disposition,
         word_tokens,
     };
+    use crate::github_service::with_test_github_service;
     use crate::implement_child_seam::declare_plugin_root;
     use crate::implement_dispatch_commands::{clear_test_hooks, install_test_larch};
 
@@ -1833,10 +1915,179 @@ mod scope_disposition_unit_tests {
         );
     }
 
+    /// Copy coverage into the session of run `run-unit`, which holds `o/r#42`.
+    fn run_session(coverage_tmpdir: &Path, repo_root: &Path) -> (TempDir, PathBuf) {
+        // The live-mutation gate accepts only a session root under `/tmp`.
+        let sessions = tempfile::Builder::new()
+            .prefix("claude-implement-")
+            .tempdir_in("/tmp")
+            .expect("session root");
+        let tmpdir = fs::canonicalize(sessions.path()).expect("canonical session root");
+        for entry in fs::read_dir(coverage_tmpdir).expect("coverage artifacts") {
+            let entry = entry.expect("artifact");
+            fs::copy(entry.path(), tmpdir.join(entry.file_name())).expect("copy artifact");
+        }
+        let _ = compute_and_write(&tmpdir, repo_root, None, None).expect("coverage");
+        for (name, text) in RUN_IDENTITY {
+            fs::write(tmpdir.join(name), text).expect("run identity");
+        }
+        (sessions, tmpdir)
+    }
+
+    const RUN_IDENTITY: [(&str, &str); 3] = [
+        (
+            "session-env.sh",
+            "REPO=o/r\nLARCH_LIVE_MUTATION_OK=true\nLARCH_RUN_ID=run-unit\n",
+        ),
+        (
+            "bootstrap-routing.env",
+            "ISSUE_NUMBER=42\nREPO=o/r\nRUN_ID=run-unit\n",
+        ),
+        (
+            "parent-issue.md",
+            "ISSUE_NUMBER=42\nRUN_ID=run-unit\nADOPTED=true\n",
+        ),
+    ];
+
+    /// The refused field, the asked repository and issue, and the identity files
+    /// to replace; an empty text removes one.
+    type Case<'case> = (&'case str, &'case str, &'case str, &'case [(&'case str, &'case str)]);
+
+    const UNPROVEN_IDENTITIES: [Case<'static>; 9] = [
+        ("--tracking-issue", "o/r", "10", &[]),
+        ("--repo", "o/other", "42", &[]),
+        (
+            "--tracking-issue",
+            "o/r",
+            "10",
+            &[("parent-issue.md", "ISSUE_NUMBER=10\nRUN_ID=run-unit\n")],
+        ),
+        (
+            "run id",
+            "o/r",
+            "10",
+            &[
+                ("bootstrap-routing.env", ""),
+                ("parent-issue.md", "ISSUE_NUMBER=10\nRUN_ID=run-other\n"),
+            ],
+        ),
+        (
+            "run id",
+            "o/r",
+            "42",
+            &[("bootstrap-routing.env", ""), ("parent-issue.md", "")],
+        ),
+        ("session-env.sh", "o/r", "42", &[("session-env.sh", "")]),
+        // Each value agrees, but no one record holds it beside the run id.
+        (
+            "ties --tracking-issue",
+            "o/r",
+            "10",
+            &[
+                ("bootstrap-routing.env", "REPO=o/r\nRUN_ID=run-unit\n"),
+                ("parent-issue.md", "ISSUE_NUMBER=10\n"),
+            ],
+        ),
+        (
+            "ties --tracking-issue",
+            "o/r",
+            "10",
+            &[
+                ("bootstrap-routing.env", "ISSUE_NUMBER=10\nREPO=o/r\n"),
+                ("parent-issue.md", "RUN_ID=run-unit\n"),
+            ],
+        ),
+        (
+            "ties --repo",
+            "o/other",
+            "42",
+            &[
+                (
+                    "session-env.sh",
+                    "LARCH_LIVE_MUTATION_OK=true\nLARCH_RUN_ID=run-unit\n",
+                ),
+                ("bootstrap-routing.env", "REPO=o/other\n"),
+            ],
+        ),
+    ];
+
+    /// A valid session never lifts the target check from another run's issue.
+    #[test]
+    fn proceed_partial_refuses_an_issue_the_run_does_not_own() {
+        let (repository, session, coverage_tmpdir) = coverage_fixture();
+        declare_plugin_root(session.path());
+        let (_sessions, tmpdir) = run_session(&coverage_tmpdir, repository.root());
+        let mut tracker = IssueTracker::default();
+        for number in [10, 42] {
+            let mut held = TrackedIssue::open("[IMPLEMENTING] Held work");
+            held.body = "<!-- larch:plan:start -->\nPlan\n<!-- larch:plan:end -->\n".to_owned();
+            tracker.issues.insert(number, held);
+        }
+        tracker
+            .issues
+            .insert(99, TrackedIssue::open("[FOLLOW-UP] Deferred work"));
+        let served = serve_github(tracker).expect("tracker");
+        let base = served.stub.base_url().to_owned();
+        let calls = Arc::new(Mutex::new(Vec::<String>::new()));
+        let observed = calls.clone();
+        install_test_larch(move |_cwd, _root, args| {
+            observed.lock().expect("lock").push(format!("{args:?}"));
+            Ok(out(
+                0,
+                "ISSUE_NUMBER=99\nISSUE_URL=https://example.test/99\n",
+            ))
+        });
+
+        for (reason, repo, issue, replaced) in UNPROVEN_IDENTITIES {
+            for (name, text) in RUN_IDENTITY.iter().chain(replaced) {
+                if text.is_empty() {
+                    fs::remove_file(tmpdir.join(name)).expect("remove identity");
+                } else {
+                    fs::write(tmpdir.join(name), text).expect("identity");
+                }
+            }
+            let base = base.clone();
+            let error = with_test_github_service(
+                Arc::new(move || OctocrabGitHubService::with_test_base(&base)),
+                || {
+                    record_disposition(
+                        &tmpdir,
+                        "proceed-partial",
+                        repository.root(),
+                        None,
+                        repo,
+                        issue,
+                        "run-unit",
+                    )
+                    .map(|record| record.disposition)
+                },
+            )
+            .expect_err("an issue the run does not own");
+            assert!(error.contains(reason), "{reason}: {error}");
+        }
+        clear_test_hooks();
+        assert_eq!(*calls.lock().expect("lock"), Vec::<String>::new());
+        let tracker = served.snapshot();
+        for number in [10, 42] {
+            assert!(tracker.issues[&number].blocked_by.is_empty(), "#{number}");
+        }
+        assert!(!tmpdir.join("scope-disposition.json").exists());
+    }
+
     #[test]
     fn proceed_partial_records_followup_through_the_verified_larch_hook() {
-        let (repository, session, tmpdir) = coverage_fixture();
+        let (repository, session, coverage_tmpdir) = coverage_fixture();
         declare_plugin_root(session.path());
+        let (_sessions, tmpdir) = run_session(&coverage_tmpdir, repository.root());
+        let mut tracker = IssueTracker::default();
+        let mut tracking = TrackedIssue::open("[IMPLEMENTING] Tracked work");
+        tracking.body = "<!-- larch:plan:start -->\nPlan\n<!-- larch:plan:end -->\n".to_owned();
+        tracker.issues.insert(42, tracking);
+        tracker
+            .issues
+            .insert(99, TrackedIssue::open("[FOLLOW-UP] Deferred work"));
+        let served = serve_github(tracker).expect("tracker");
+        let base = served.stub.base_url().to_owned();
         let calls = Arc::new(Mutex::new(Vec::<String>::new()));
         let observed = calls.clone();
         install_test_larch(move |_cwd, _root, args| {
@@ -1853,7 +2104,6 @@ mod scope_disposition_unit_tests {
                 ));
             }
             if joined.starts_with("tracking-issue append-comment")
-                || joined.starts_with("issue add-blocked-by")
                 || joined.starts_with("run-log write")
             {
                 return Ok(out(0, "OK=true\n"));
@@ -1861,14 +2111,19 @@ mod scope_disposition_unit_tests {
             Ok(out(2, &format!("unexpected:{joined}")))
         });
 
-        let record = record_disposition(
-            &tmpdir,
-            "proceed-partial",
-            repository.root(),
-            None,
-            "o/r",
-            "42",
-            "run-unit",
+        let record = with_test_github_service(
+            Arc::new(move || OctocrabGitHubService::with_test_base(&base)),
+            || {
+                record_disposition(
+                    &tmpdir,
+                    "proceed-partial",
+                    repository.root(),
+                    None,
+                    "o/r",
+                    "42",
+                    "run-unit",
+                )
+            },
         );
         clear_test_hooks();
         let record = record.expect("record");
@@ -1889,10 +2144,8 @@ mod scope_disposition_unit_tests {
                 .any(|row| row.starts_with("tracking-issue append-comment")),
             "seen={seen:?}"
         );
-        assert!(
-            seen.iter().any(|row| row.starts_with("issue add-blocked-by")),
-            "seen={seen:?}"
-        );
+        assert_eq!(served.snapshot().issues[&42].blocked_by, [99]);
+        served.stub.finish().expect("stub");
         assert!(
             seen.iter().any(|row| row.starts_with("run-log write")),
             "seen={seen:?}"

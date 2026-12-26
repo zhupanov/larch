@@ -857,6 +857,7 @@ mod tests {
         admission: Cell<StorageAdmission>,
         publish: RefCell<CapturedRun>,
         marker_ok: Cell<bool>,
+        cleared: Cell<usize>,
     }
 
     impl FakeEffects {
@@ -871,6 +872,7 @@ mod tests {
                     ..CapturedRun::default()
                 }),
                 marker_ok: Cell::new(true),
+                cleared: Cell::new(0),
             }
         }
     }
@@ -898,6 +900,8 @@ mod tests {
             if let Some(path) = content {
                 let state = fs::read_to_string(path).expect("pause state");
                 *self.body.borrow_mut() = Ok(format!("body\n{START}\n{state}{END}\n"));
+            } else {
+                self.cleared.set(self.cleared.get() + 1);
             }
             true
         }
@@ -1031,6 +1035,41 @@ mod tests {
         ] {
             *effects.cache.borrow_mut() = lookup;
             ok!(pause_load_with(&args(&design), &effects));
+        }
+    }
+
+    #[test]
+    fn a_quoted_pause_block_never_costs_the_live_one() {
+        let temp = tempfile::tempdir().expect("fixture");
+        let design = temp.path().join("design");
+        let effects = FakeEffects::new(temp.path().to_path_buf());
+        for example in ["BROKEN\n", "ISSUE_NUMBER=43\nRUN_ID=run-43\nSTEP=9\n"] {
+            let fenced = format!("```text\n{}```\n", marker(example));
+            *effects.body.borrow_mut() = Ok(fenced.clone());
+            ok!(pause_load_with(&args(&design), &effects));
+            assert_eq!(effects.cleared.get(), 0, "a quote is no pause: {example}");
+
+            *effects.body.borrow_mut() = Ok(format!("{fenced}{}", marker(VALID_FIELDS)));
+            *effects.cache.borrow_mut() = CacheLookup::Missing;
+            ok!(pause_load_with(&args(&design), &effects));
+            assert_eq!(
+                effects.cleared.get(),
+                0,
+                "the live pointer stays: {example}"
+            );
+
+            let valid = temp.path().join("valid");
+            if !valid.exists() {
+                cache(temp.path(), "valid", VALID_MANIFEST);
+            }
+            *effects.cache.borrow_mut() = CacheLookup::Found(valid);
+            ok!(pause_load_with(&args(&design), &effects));
+            assert!(
+                design.join(".resume-loaded").is_file(),
+                "the live block is loaded: {example}"
+            );
+            assert_eq!(effects.cleared.replace(0), 1, "a loaded pause is cleared");
+            fs::remove_dir_all(&design).expect("next run");
         }
     }
 

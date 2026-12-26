@@ -21,7 +21,7 @@ On a GitLab `origin`, ISSUE_A and ISSUE_B are issue iids of the `origin` project
 
 Positional: `ISSUE_A ISSUE_B` — plain issue numbers (≥1). Optional: `--repo owner/name` (auto-detected from `origin` when omitted; on GitLab it may only name the `origin` project). Live mutations require `--operator-invoked`. Optional: `--run-id <ID>`; shared flag details are in `${CLAUDE_PLUGIN_ROOT}/skills/shared/run-id-flag.md`. Example: `/block-issue 1842 1827 --operator-invoked` marks #1842 as blocked by #1827.
 
-`/triage` callers also pass `--triage-controlled --expected-updated-at <timestamp>`. This mode re-reads the target immediately before mutation, requires exact freshness, rejects security-sensitive or protected lifecycle state (including a title-only stale lifecycle prefix), and performs an exact relationship and fresh-timestamp read-back. It does not weaken ordinary argument validation.
+`/triage` callers also pass `--triage-controlled --expected-updated-at <timestamp>`. Every call re-reads ISSUE_A immediately before mutation and rejects a protected one: closed, a lifecycle state (including a title-only stale lifecycle prefix), a clarification label, or a larch marker in its body. This mode also requires exact freshness, rejects a security-sensitive target, and performs an exact relationship and fresh-timestamp read-back. It does not weaken ordinary argument validation.
 
 <!-- step:1 — Add blocked-by relationship -->
 

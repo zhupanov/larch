@@ -25,7 +25,7 @@ macro_rules! work_item_fields {
          workItemType { name } widgets { type \
          ... on WorkItemWidgetDescription { description } \
          ... on WorkItemWidgetStatus { status { id name } } \
-         ... on WorkItemWidgetLabels { labels { nodes { id title } } } \
+         ... on WorkItemWidgetLabels { labels { pageInfo { hasNextPage } nodes { id title } } } \
          ... on WorkItemWidgetHierarchy { parent { id } } } }"
     };
 }
@@ -124,17 +124,53 @@ struct WireLabel {
     title: String,
 }
 
+/// Read a field that is present, so `None` means only that it is missing.
+fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
+}
+
+/// Read a text field that is present, with an explicit null as an empty text.
+fn present_text<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    Option::<String>::deserialize(deserializer).map(|text| Some(text.unwrap_or_default()))
+}
+
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WirePageInfo {
+    #[serde(default)]
+    has_next_page: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct WireLabels {
     #[serde(default)]
-    nodes: Vec<WireLabel>,
+    page_info: Option<WirePageInfo>,
+    #[serde(default, deserialize_with = "present")]
+    nodes: Option<Vec<WireLabel>>,
+}
+
+impl WireLabels {
+    /// Whether these are provably all of the item's labels.
+    fn complete(&self) -> bool {
+        self.nodes.is_some()
+            && self
+                .page_info
+                .as_ref()
+                .is_some_and(|page| page.has_next_page == Some(false))
+    }
 }
 
 #[derive(Deserialize)]
 struct WireWidget {
     #[serde(rename = "type", default)]
     kind: Option<String>,
-    #[serde(default)]
+    /// `None` is a missing field; an explicit null is an empty text.
+    #[serde(default, deserialize_with = "present_text")]
     description: Option<String>,
     #[serde(default)]
     status: Option<WireStatus>,
@@ -204,6 +240,32 @@ struct Widgets {
     has_hierarchy: bool,
     parent: Option<GitLabWorkItemId>,
     labels: Option<Vec<GitLabLabel>>,
+    evidence_gap: Option<&'static str>,
+}
+
+/// Why `wire` cannot prove the item's description, status, and labels: one of
+/// those widgets is repeated, incomplete, or hidden behind a missing type.
+fn evidence_gap(wire: &[WireWidget]) -> Option<&'static str> {
+    let mut seen = Vec::new();
+    for widget in wire {
+        let Some(kind) = widget.kind.as_deref() else {
+            return Some("a widget has no type");
+        };
+        if !matches!(kind, "DESCRIPTION" | "STATUS" | "LABELS") {
+            continue;
+        }
+        if seen.contains(&kind) {
+            return Some("a widget is repeated");
+        }
+        seen.push(kind);
+        if kind == "DESCRIPTION" && widget.description.is_none() {
+            return Some("the description is missing");
+        }
+        if kind == "LABELS" && !widget.labels.as_ref().is_some_and(WireLabels::complete) {
+            return Some("the labels are incomplete");
+        }
+    }
+    None
 }
 
 fn widgets(wire: Vec<WireWidget>) -> Result<Widgets, GitLabError> {
@@ -214,6 +276,7 @@ fn widgets(wire: Vec<WireWidget>) -> Result<Widgets, GitLabError> {
         has_hierarchy: false,
         parent: None,
         labels: None,
+        evidence_gap: evidence_gap(&wire),
     };
     for widget in wire {
         match widget.kind.as_deref() {
@@ -235,7 +298,8 @@ fn widgets(wire: Vec<WireWidget>) -> Result<Widgets, GitLabError> {
                 widgets.labels = Some(
                     widget
                         .labels
-                        .map_or_else(Vec::new, |labels| labels.nodes)
+                        .and_then(|labels| labels.nodes)
+                        .unwrap_or_default()
                         .into_iter()
                         .map(convert_label)
                         .collect::<Result<_, _>>()?,
@@ -267,6 +331,7 @@ fn convert_work_item(value: Value) -> Result<GitLabWorkItem, GitLabError> {
         has_hierarchy_widget: widgets.has_hierarchy,
         parent: widgets.parent,
         labels: widgets.labels,
+        evidence_gap: widgets.evidence_gap,
     })
 }
 

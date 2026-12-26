@@ -49,8 +49,8 @@ use larch_core::epic_lift_removal::{
     LIFT_SECTION_NEEDS_APPROVAL, LiftRemovalRefusal, pending_batch_digest, remove_unfiled_lifts,
 };
 use larch_core::{
-    DescriptionWriter, EpicSnapshot, ExpectedLeaf, LeafState, ProcessCancellation, ProposalRecord,
-    check_shared_description_write, compose_gitlab_epic_description, emit_kv,
+    DescriptionWriter, EpicSnapshot, ExpectedLeaf, LeafState, PLAN_MARKER, ProcessCancellation,
+    ProposalRecord, check_shared_description_write, compose_gitlab_epic_description, emit_kv,
     epic_forge::{
         EpicChildren, EpicForge, EpicForgeError, EpicForgeErrorKind, ForgeProject, ItemState,
     },
@@ -60,8 +60,8 @@ use larch_core::{
         GitLabAccessLevel, GitLabLifecycle, GitLabLifecycleConfig, GitLabNamespacePath,
         GitLabProjectPath, GitLabReference, GitLabState, parse_iid,
     },
-    has_implement_epic_marker, has_proposal_token, prepare_gitlab_proposal, redact,
-    render_proposal,
+    has_implement_epic_marker, has_proposal_token, opens_larch_marker, prepare_gitlab_proposal,
+    redact, refuse_marked_blocked_leaf, render_proposal,
 };
 use proposal::{ProposalHost, preflight, resume_record, staged_description};
 use serde_json::{Value, json};
@@ -75,8 +75,6 @@ const SYNC_USAGE: &str = "Usage: epic gitlab-sync --proposal PATH [--approved-ba
 const RESUME_USAGE: &str = "Usage: epic gitlab-resume --epic GROUP&IID --output PATH --issue-input-output PATH [--approved-batch SHA256]";
 const FINISH_USAGE: &str = "Usage: epic gitlab-finish --proposal PATH";
 
-/// The marker that starts a `/design` plan block, which no source may carry.
-const PLAN_BLOCK_TOKEN: &str = "<!-- larch:plan";
 /// The snapshot grammar version `gitlab-prepare` writes.
 const SNAPSHOT_VERSION: u64 = 1;
 /// A refused step: its stable reason and the forge's own detail, if any.
@@ -513,7 +511,7 @@ async fn prepare_source(
     let title = source.title.trim();
     if title.is_empty()
         || has_proposal_token(&source.body)
-        || source.body.contains(PLAN_BLOCK_TOKEN)
+        || opens_larch_marker(&source.body, PLAN_MARKER)
         || has_implement_epic_marker(&source.body)
     {
         return Err(Refusal::new("incompatible-input"));
@@ -600,6 +598,7 @@ async fn create_epic(
     // the check reads what would be published.
     let bodies = draft.leaves.iter().map(|leaf| leaf.body.as_str());
     crate::epic_commands::refuse_lift_section(bodies.chain([description.as_str()]))?;
+    refuse_marked_blocked_leaf(&draft)?;
     check_description(&description, GITLAB_DESCRIPTION_LIMIT)?;
     let preview = preflight(&draft, &description)?;
     let ids = vec!["gid://gitlab/Note/18446744073709551615".to_owned(); preview.parts().len()];
@@ -870,7 +869,7 @@ fn on_gitlab<T>(
     let lifecycle = GitLabLifecycleConfig::from_lookup(|name| env::var(name).ok())
         .map_err(|error| Refusal::with_detail("forge-unavailable", error.to_string()))?;
     let outcome = with_gitlab_client(origin, async |client, cancellation| {
-        let forge = GitLabEpicForge::new(client);
+        let forge = GitLabEpicForge::new(client).with_lifecycle(lifecycle.clone());
         let host = LiveGitLabHost {
             client,
             owner: GitLabIssueMutationOwner::new(client, lifecycle),

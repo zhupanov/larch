@@ -40,6 +40,8 @@ pub struct TrackedIssue {
     pub confidential: bool,
     /// GitLab: serve this item as a group epic work item.
     pub epic: bool,
+    /// GitLab: the item's status, for an item that has the status widget.
+    pub status: Option<String>,
     /// GitHub: the issue this one is a native sub-issue of.
     pub parent: Option<u64>,
 }
@@ -105,6 +107,7 @@ impl IssueTracker {
                 notes: Vec::new(),
                 confidential: false,
                 epic: false,
+                status: None,
                 parent: None,
             },
         );
@@ -600,7 +603,8 @@ fn gitlab_work_item(tracker: &IssueTracker, iid: u64) -> Value {
 }
 
 /// One project issue as a full work item, with its description and labels
-/// widgets and no status widget, so its lifecycle comes from its labels.
+/// widgets. Without a tracked status it has no status widget, so its lifecycle
+/// comes from its labels.
 fn gitlab_issue_work_item(tracker: &IssueTracker, iid: u64) -> Value {
     let issue = &tracker.issues[&iid];
     let labels: Vec<Value> = issue
@@ -611,6 +615,16 @@ fn gitlab_issue_work_item(tracker: &IssueTracker, iid: u64) -> Value {
             json!({ "id": format!("gid://gitlab/ProjectLabel/{}", index + 1), "title": title })
         })
         .collect();
+    let mut widgets = vec![
+        json!({ "type": "DESCRIPTION", "description": issue.body }),
+        json!({ "type": "LABELS", "labels": gitlab_connection(&labels) }),
+    ];
+    if let Some(name) = &issue.status {
+        widgets.push(json!({
+            "type": "STATUS",
+            "status": { "id": "gid://gitlab/WorkItems::Statuses::Custom::Status/1", "name": name },
+        }));
+    }
     json!({
         "id": gitlab_gid(iid),
         "iid": iid.to_string(),
@@ -620,10 +634,7 @@ fn gitlab_issue_work_item(tracker: &IssueTracker, iid: u64) -> Value {
         "confidential": issue.confidential,
         "reference": if issue.epic { format!("g&{iid}") } else { format!("g/p#{iid}") },
         "workItemType": { "name": if issue.epic { "Epic" } else { "Issue" } },
-        "widgets": [
-            { "type": "DESCRIPTION", "description": issue.body },
-            { "type": "LABELS", "labels": { "nodes": labels } },
-        ],
+        "widgets": widgets,
     })
 }
 
