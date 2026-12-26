@@ -102,7 +102,7 @@ impl Operator {
         // `/tmp`: the plugin root's validator refuses some temporary roots.
         let directory = TempDir::new_in("/tmp").expect("root");
         let root = fs::canonicalize(directory.path()).expect("canonical root");
-        let mut accounts = String::new();
+        let mut accounts = Vec::new();
         for label in LABELS {
             let own = root.join(label);
             fs::create_dir_all(own.join("claude")).expect("claude");
@@ -114,11 +114,11 @@ impl Operator {
                 &own.join("cursor/.cursor/auth.json"),
                 &format!(r#"{{"refreshToken":"cursor-{label}"}}"#),
             );
-            accounts.push_str(&format!(
+            accounts.push(format!(
                 "[accounts.{label}]\nclaude = \"~/{label}/claude\"\ncodex = {{ home = \"~/{label}/codex\" }}\ncursor = {{ home = \"~/{label}/cursor\" }}\n"
             ));
         }
-        write(&root.join(".config/larch/larch.toml"), &accounts);
+        write(&root.join(".config/larch/larch.toml"), &accounts.concat());
         for ordinary in [".codex/auth.json", ".cursor/auth.json"] {
             write(&root.join(ordinary), "ordinary");
         }
@@ -439,8 +439,9 @@ fn reviewer_probes() {
                 String::from_utf8_lossy(&output.stdout),
                 String::from_utf8_lossy(&output.stderr)
             );
-            own.into_iter()
-                .for_each(|call| operator.check(label, vendor, argument, call));
+            for call in own {
+ operator.check(label, vendor, argument, call);
+}
         }
     }
 }
