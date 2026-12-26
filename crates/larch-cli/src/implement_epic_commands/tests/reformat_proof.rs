@@ -257,6 +257,7 @@ mod reformat_proof_tests {
             fs::remove_file(&record).expect("record");
             let merge = |change: &mut FakeChange| {
                 change.state = ChangeState::Merged;
+                change.merge_commit = Some("c".repeat(40));
                 if kind == ForgeKind::GitHub {
                     change.merge_base = None;
                 }

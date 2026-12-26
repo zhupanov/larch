@@ -4,7 +4,9 @@
 #[cfg(test)]
 mod elsewhere_tests {
     use super::super::{
-        FakeWorkspace, block_on, check, lines,
+        FakeWorkspace, block_on, check,
+        continuation_replay::continuation_replay_tests::{checkpoint, end, session_two},
+        lines,
         loop_ledger::loop_ledger_tests::{Loop, value},
         names, reviewed_at,
     };
@@ -19,6 +21,7 @@ mod elsewhere_tests {
     use larch_core::implement_epic::{
         ci::Conclusion,
         forge::{ChangeState, ForgeKind, MergeResult},
+        inputs::{Inputs, PrInput},
         table::{StateTable, Step, StepKind, StepState},
     };
     use larch_test_support::CallHook;
@@ -123,8 +126,49 @@ mod elsewhere_tests {
             }
         }
 
+        fn commit_shown(&self, number: u32, shown: bool) {
+            let mut state = self.looped.world.forge.state();
+            let change = state.changes.get_mut(&self.pr(number)).expect("pr");
+            change.merge_commit = shown.then(|| sha('c'));
+            drop(state);
+        }
+
+        /// An open PR on a branch of `issue`, shown by its description to be
+        /// of the step on it.
+        fn part_of(&self, number: u32, issue: u32) {
+            let forge = &self.looped.world.forge;
+            forge.add_change(&self.pr(number), &format!("{issue}-leaf"), &sha('b'));
+            let mut state = forge.state();
+            let change = state.changes.get_mut(&self.pr(number)).expect("pr");
+            change.description = format!("Part of {}#{issue}.", names(self.kind).app);
+            drop(state);
+        }
+
+        fn change(&self, step: &str, change: impl FnOnce(&mut Step)) {
+            let mut table = self.run.table().expect("table");
+            change(table.get_mut(step).expect("step"));
+            self.run.save_table(&table).expect("table");
+        }
+
+        fn waiting(&self) -> usize {
+            self.run.waiting().expect("waiting").len()
+        }
+
+        /// The operator's answer to `q1`, settled.
+        fn settle(&self) {
+            let pace = Pace::fake(0);
+            record_answer(&self.looped.dir(), "q1", "keep it", None, &pace).expect("answer");
+            steps::settle_two(&self.run, "q1", None, None, &pace).expect("settle");
+        }
+
         /// `land`, then `land-record`: the landing's lines.
         fn lands(&self) -> Vec<String> {
+            self.lands_heard(true).0
+        }
+
+        /// [`Self::lands`], whose result `land-record` never had unless
+        /// `heard`: the landing's lines and the record's.
+        fn lands_heard(&self, heard: bool) -> (Vec<String>, Vec<String>) {
             let world = &self.looped.world;
             let workspace = FakeWorkspace::default();
             let landing = land(
@@ -136,15 +180,20 @@ mod elsewhere_tests {
                 None,
             );
             let output = block_on(landing).expect("land");
-            block_on(record_landing(
+            let text = if heard {
+                output.join("\n")
+            } else {
+                String::new()
+            };
+            let recorded = block_on(record_landing(
                 world.dyn_forge(),
                 &world.pace,
                 &self.run,
                 "s1",
-                &output.join("\n"),
+                &text,
             ))
             .expect("record");
-            output
+            (output, recorded)
         }
 
         /// The merge answers scripted for `s1`'s PR that no call has taken.
@@ -208,6 +257,14 @@ mod elsewhere_tests {
                 step: step.to_owned(),
                 prs: prs.iter().map(|pr| self.pr(*pr)).collect(),
             })
+        }
+
+        /// Why `clean` keeps every clone of the landed `s1`.
+        fn kept(&self, prs: &[u32]) -> String {
+            let cleaned = lines(self.clean("s1", prs));
+            assert_eq!(cleaned.len(), 1, "{cleaned:?}");
+            let why = cleaned[0].strip_prefix("kept s1 ").expect("kept");
+            why.to_owned()
         }
 
         /// A repository in a clone directory of `step`, with one commit.
@@ -465,7 +522,7 @@ mod elsewhere_tests {
             fs::write(stashed.join("one"), "mine").expect("file");
             git(&stashed, &["stash", "-q"]);
             let forge = fixture.looped.world.dyn_forge();
-            let cleaned = block_on(clean_step(forge, &fixture.run, "s1")).expect("clean");
+            let cleaned = block_on(clean_step(forge, &fixture.run, "s1", &[])).expect("clean");
             for (clone, why) in [
                 (&dirty, "uncommitted changes"),
                 (&ahead, "commits not pushed on refs/heads/leaf"),
@@ -476,6 +533,399 @@ mod elsewhere_tests {
                 assert!(cleaned.contains(&kept), "{cleaned:?}");
             }
             assert!(!gone.exists(), "{cleaned:?}");
+        }
+    }
+
+    /// A PR only a round's record or reservation names is the step's too: a
+    /// hand-back can't leave it out, and it keeps the clones, `done` or not.
+    #[test]
+    fn a_sibling_only_a_round_names_is_one_of_the_steps() {
+        for kind in KINDS {
+            for reserved in [false, true] {
+                let fixture = Fixture::new(kind);
+                fixture.part_of(8, 2);
+                fixture.merge(7, 'a');
+                let dir = fixture.dir("s1");
+                if reserved {
+                    let prs = format!(
+                        "2026-01-01T00:00:00Z\t{},{}\n",
+                        fixture.pr(7),
+                        fixture.pr(8)
+                    );
+                    fs::write(dir.join("round-1"), prs).expect("reservation");
+                } else {
+                    let prs = [7, 8].map(|number| PrInput {
+                        reference: fixture.pr(number),
+                        head: sha('b'),
+                        base: sha('e'),
+                        source_project: names(kind).app.to_owned(),
+                        source_branch: "2-leaf".to_owned(),
+                        target: "main".to_owned(),
+                        target_revision: sha('e'),
+                        merge_commit: "-".to_owned(),
+                        merged: false,
+                    });
+                    let inputs = Inputs {
+                        step: "s1".to_owned(),
+                        round: 1,
+                        role: "review".to_owned(),
+                        panel: vec!["codex".to_owned()],
+                        prs: prs.into(),
+                        ..Inputs::default()
+                    };
+                    fs::write(dir.join(Inputs::file(1)), inputs.text()).expect("record");
+                }
+                let left = fixture
+                    .record("s1", "merged", &[7], 'a')
+                    .expect_err("left out");
+                assert!(
+                    left.contains(&format!("leaves out {}", fixture.pr(8))),
+                    "{left}"
+                );
+
+                let clone = fixture.clone_of("s1", "s1");
+                git(&clone, &["update-ref", "refs/remotes/origin/leaf", "HEAD"]);
+                for state in [StepState::Merged, StepState::Done] {
+                    fixture.change("s1", |step| step.state = state);
+                    let open = fixture.kept(&[]);
+                    assert!(open.contains("is not merged"), "{open}");
+                }
+                if !reserved {
+                    // Done with no PR of its own row's.
+                    let (mr, head) = (fixture.row("s1").mr, fixture.row("s1").head);
+                    fixture.change("s1", |step| (step.mr, step.head) = (Vec::new(), Vec::new()));
+                    let open = fixture.kept(&[]);
+                    assert!(open.contains("is not merged"), "{open}");
+                    fixture.change("s1", |step| (step.mr, step.head) = (mr, head));
+                }
+                fixture.merge(8, 'b');
+                fixture.kept(&[7]);
+                fixture.kept(&[7, 7]);
+                assert!(clone.is_dir());
+                lines(fixture.clean("s1", &[8, 7]));
+                assert!(!clone.exists());
+            }
+        }
+    }
+
+    /// The parts of a split share an issue: what shows a PR to be of the
+    /// issue doesn't make it the other part's.
+    #[test]
+    fn another_parts_pr_completes_and_frees_nothing() {
+        for kind in KINDS {
+            let fixture = Fixture::new(kind);
+            let mut table = fixture.run.table().expect("table");
+            let mut part = table.get("s3").expect("s3").clone();
+            part.name = "s4".to_owned();
+            table.steps.push(part);
+            fixture.run.save_table(&table).expect("table");
+            fixture.run.write("running", "s3\ns4\n").expect("running");
+            fixture.part_of(8, 4);
+            fixture.merge(8, 'b');
+            fixture.change("s3", |step| {
+                (step.mr, step.head) = (vec![fixture.pr(8)], vec![sha('b')]);
+            });
+            let clone = fixture.clone_of("s4", "s4");
+            for refused in [
+                fixture.record("s4", "merged", &[8], 'b'),
+                fixture.clean("s4", &[8]),
+            ] {
+                let why = refused.expect_err("the other part's");
+                assert!(why.contains("it is step s3's"), "{why}");
+            }
+            assert!(clone.is_dir());
+            assert_eq!(fixture.row("s4").state, StepState::Doing);
+        }
+    }
+
+    /// A landed row whose PR merged at another head keeps its clones, unless
+    /// that head makes the same change; so does a comparison that fails.
+    #[test]
+    fn clean_compares_the_merged_head_with_the_rows() {
+        for kind in KINDS {
+            let fixture = Fixture::new(kind);
+            fixture.merge(7, 'd');
+            fixture.change("s1", |step| step.state = StepState::Merged);
+            let clone = fixture.clone_of("s1", "s1");
+            git(&clone, &["update-ref", "refs/remotes/origin/leaf", "HEAD"]);
+            fixture.trees('d', false);
+            let why = fixture.kept(&[]);
+            assert!(why.contains(&format!("merged at {}", sha('d'))), "{why}");
+            fixture.trees('d', true);
+            fixture.deny("first_same", true);
+            let why = fixture.kept(&[]);
+            assert!(why.contains("can't be compared"), "{why}");
+            assert!(clone.is_dir());
+            fixture.deny("first_same", false);
+            lines(fixture.clean("s1", &[]));
+            assert!(!clone.exists());
+        }
+    }
+
+    /// A directory with no repository goes only when it holds nothing but
+    /// marked build output, and a commit only a tag of the clone's own names
+    /// keeps the clone. A tag the remote has, off its branches, does not.
+    #[test]
+    fn clean_keeps_unknown_files_and_the_clones_own_tags() {
+        let fixture = Fixture::new(ForgeKind::GitHub);
+        fixture.merge(7, 'a');
+        fixture.change("s1", |step| step.state = StepState::Merged);
+        let made = |word| cleaning::new_clone_dir(&fixture.dir("s1"), word).expect("clone");
+        let (files, built, unmarked, empty) = (
+            made("files"),
+            made("built"),
+            made("unmarked"),
+            made("empty"),
+        );
+        fs::write(files.join("mine"), "mine").expect("file");
+        for clone in [&built, &unmarked] {
+            fs::create_dir(clone.join("target")).expect("target");
+        }
+        fs::write(built.join("target/CACHEDIR.TAG"), "").expect("mark");
+
+        let origin = fixture.looped.world.scratch().join("origin");
+        fs::create_dir(&origin).expect("origin");
+        git(&origin, &["init", "-q", "-b", "main"]);
+        commit(&origin, "one");
+        commit(&origin, "release");
+        git(&origin, &["tag", "-a", "v1", "-m", "v1"]);
+        git(&origin, &["tag", "v1-light"]);
+        git(&origin, &["reset", "-q", "--hard", "HEAD~1"]);
+        let cloned = |word| {
+            let clone = made(word);
+            git(&clone, &["clone", "-q", &origin.display().to_string(), "."]);
+            clone
+        };
+        let (fetched, light, annotated) = (cloned("fetched"), cloned("light"), cloned("annotated"));
+        for (clone, tag) in [
+            (&light, &["tag", "own"][..]),
+            (&annotated, &["tag", "-a", "own", "-m", "own"][..]),
+        ] {
+            commit(clone, "two");
+            git(clone, tag);
+            git(clone, &["reset", "-q", "--hard", "HEAD~1"]);
+        }
+        let cleaned = lines(fixture.clean("s1", &[]));
+        for (clone, why) in [
+            (&files, "files and no `.git` that can be read"),
+            (&unmarked, "a `target` cargo did not mark, and no `.git`"),
+            (&light, "commits not pushed on refs/tags/own"),
+            (&annotated, "commits not pushed on refs/tags/own"),
+        ] {
+            let kept = format!("kept {} {why}", clone.display());
+            assert!(cleaned.contains(&kept), "{cleaned:?}");
+            assert!(clone.is_dir());
+        }
+        for gone in [&built, &empty, &fetched] {
+            assert!(!gone.exists(), "{cleaned:?}");
+        }
+    }
+
+    /// No merge is recorded, by hand-back or by landing, while the forge
+    /// names no full commit id of it.
+    #[test]
+    fn a_merge_with_no_commit_yet_is_recorded_once_it_has_one() {
+        for kind in KINDS {
+            for landing in [false, true] {
+                let fixture = Fixture::new(kind);
+                fixture.merge(7, 'a');
+                fixture.commit_shown(7, false);
+                if landing {
+                    let output = fixture.lands();
+                    let last = output.last().expect("line");
+                    assert!(!last.contains("merged s1"), "{output:?}");
+                } else {
+                    let waits = fixture.record("s1", "merged", &[7], 'a').expect("line");
+                    assert_eq!(waits.code, 3, "{:?}", waits.lines);
+                }
+                assert_eq!(fixture.row("s1").state, StepState::Agreed);
+                fixture.commit_shown(7, true);
+                if landing {
+                    let output = fixture.lands();
+                    assert_eq!(output.last().map(String::as_str), Some("already-merged s1"));
+                } else {
+                    lines(fixture.record("s1", "merged", &[7], 'a'));
+                }
+                assert_eq!(fixture.row("s1").state, StepState::Merged);
+            }
+        }
+    }
+
+    /// A refusal ends the recording that a failed read left, so a corrected
+    /// hand-back is recorded.
+    #[test]
+    fn a_refused_merged_hand_back_can_be_corrected() {
+        for kind in KINDS {
+            let fixture = Fixture::new(kind);
+            fixture.part_of(8, 4);
+            fixture.deny("read_change", true);
+            let failed = fixture.record("s3", "merged", &[8], 'b').expect("line");
+            assert_eq!(failed.code, 3, "{:?}", failed.lines);
+            fixture.deny("read_change", false);
+            let open = fixture.record("s3", "merged", &[8], 'b').expect_err("open");
+            assert!(open.contains("is not merged"), "{open}");
+            for left in ["recording.json", "unrecorded"] {
+                assert!(!fixture.dir("s3").join(left).exists(), "{left}");
+            }
+            let recorded = lines(fixture.record("s3", "agreed", &[8], 'b'));
+            assert_eq!(recorded.last().map(String::as_str), Some("next agreed"));
+        }
+    }
+
+    /// A `merged` hand-back of another change is listed and asked about as a
+    /// landing's is, and a landing after it finds both.
+    #[test]
+    fn a_merged_hand_back_of_another_change_asks_the_landings_question() {
+        for kind in KINDS {
+            let fixture = Fixture::new(kind);
+            fixture.trees('d', false);
+            fixture.merge(7, 'd');
+            let recorded = lines(fixture.record("s1", "merged", &[7], 'a'));
+            assert!(
+                recorded.contains(&"question s1 q1".to_owned()),
+                "{recorded:?}"
+            );
+            let entry = format!(
+                "merged elsewhere {} {} {} not {} differs",
+                fixture.pr(7),
+                sha('d'),
+                sha('c'),
+                sha('a')
+            );
+            assert_eq!(fixture.row("s1").note, entry);
+            let waiting = fixture.run.waiting().expect("waiting");
+            assert_eq!(
+                (waiting.len(), waiting[0].holds.join(",")),
+                (1, "s1".to_owned())
+            );
+            fixture.lands();
+            assert_eq!(fixture.row("s1").note, entry);
+            assert_eq!(fixture.run.waiting().expect("waiting"), waiting);
+        }
+    }
+
+    /// A landing whose result was lost records a merge at another head as one
+    /// that was heard does, before the operator settles it and after.
+    #[test]
+    fn a_lost_landing_records_a_merge_at_another_head() {
+        for kind in KINDS {
+            let fixture = Fixture::new(kind);
+            fixture.trees('d', false);
+            fixture.merge(7, 'd');
+            fixture.lands_heard(false);
+            assert!(fixture.row("s1").note.ends_with(" differs"));
+            assert_eq!(fixture.waiting(), 1);
+            assert!(!fixture.starts_s2());
+            fixture.settle();
+            fixture.lands_heard(false);
+            let row = fixture.row("s1");
+            assert_eq!((row.state, row.head), (StepState::Merged, vec![sha('a')]));
+            assert!(row.note.ends_with(" settled q1"), "{}", row.note);
+            assert!(fixture.starts_s2());
+        }
+    }
+
+    /// An agreed step with a PR closes only on its merge, as `step merged`.
+    #[test]
+    fn an_agreed_step_closes_only_once_its_pr_merged() {
+        for kind in KINDS {
+            let fixture = Fixture::new(kind);
+            fixture.op("close", "s1").expect_err("open");
+            assert_eq!(fixture.row("s1").state, StepState::Agreed);
+            fixture.merge(7, 'd');
+            fixture.op("close", "s1").expect_err("at another head");
+            fixture.merge(7, 'a');
+            fixture.op("close", "s1").expect("merged");
+            assert_eq!(fixture.row("s1").state, StepState::Done);
+
+            let fixture = Fixture::new(kind);
+            fixture.change("s1", |step| (step.mr, step.head) = (Vec::new(), Vec::new()));
+            fixture.op("close", "s1").expect("no PR");
+        }
+    }
+
+    /// A recording that stopped between the state and its receipt goes on from
+    /// what the forge showed the first time, with the forge down.
+    #[test]
+    fn a_stopped_merged_recording_goes_on_from_its_outcome() {
+        for kind in KINDS {
+            for same in [true, false] {
+                let fixture = Fixture::new(kind);
+                fixture.trees('d', same);
+                fixture.merge(7, 'd');
+                let receipt = fixture.dir("s1").join("recorded.tsv");
+                fs::create_dir(&receipt).expect("no receipt");
+                fixture
+                    .record("s1", "merged", &[7], 'a')
+                    .map(drop)
+                    .expect_err("no receipt");
+                fs::remove_dir(&receipt).expect("receipt");
+                fixture.deny("read_change", true);
+                let recorded = lines(fixture.record("s1", "merged", &[7], 'a'));
+                let next = if same { "next merged" } else { "next agreed" };
+                assert_eq!(recorded.last().map(String::as_str), Some(next));
+                let row = fixture.row("s1");
+                let (state, head) = if same {
+                    (StepState::Merged, sha('d'))
+                } else {
+                    (StepState::Agreed, sha('a'))
+                };
+                assert_eq!((row.state, row.head), (state, vec![head]));
+                assert_eq!(
+                    row.note.matches("merged elsewhere").count(),
+                    usize::from(!same)
+                );
+                assert_eq!(fixture.waiting(), usize::from(!same));
+            }
+        }
+    }
+
+    /// The merge asked about before the forge named its commit is the same
+    /// one after.
+    #[test]
+    fn a_merge_whose_commit_comes_late_is_asked_about_once() {
+        for kind in KINDS {
+            let fixture = Fixture::new(kind);
+            fixture.trees('d', false);
+            fixture.merge(7, 'd');
+            fixture.commit_shown(7, false);
+            fixture.lands();
+            assert_eq!(fixture.waiting(), 1);
+            fixture.commit_shown(7, true);
+            fixture.lands();
+            assert_eq!(fixture.waiting(), 1);
+        }
+    }
+
+    /// The next session finds the merge of another change still held, with its
+    /// one question, and settling that frees the dependent.
+    #[test]
+    fn the_next_session_holds_and_frees_what_waits_for_another_change() {
+        for kind in KINDS {
+            let mut fixture = Fixture::new(kind);
+            for number in 2..=4 {
+                let issue = format!("{}#{number}", names(kind).app);
+                let mut state = fixture.looped.world.forge.state();
+                let leaf = state.issues.get_mut(&issue).expect("leaf");
+                leaf.parent = Some(names(kind).epic.to_owned());
+                drop(state);
+            }
+            fixture.trees('d', false);
+            fixture.merge(7, 'd');
+            fixture.lands();
+            fixture.change("s3", |step| step.state = StepState::Todo);
+            fixture.run.write("running", "").expect("running");
+            checkpoint(&fixture.looped, &fixture.run).expect("checkpoint");
+            let text = "#### Where the run stands\ns1 waits.\n#### First\nAsk.\n#### Instructions\nnone.\n";
+            end(&fixture.looped, &fixture.run, "next", text);
+            fixture.run = session_two(&fixture.looped).0;
+            assert!(fixture.row("s1").note.ends_with(" differs"));
+            assert_eq!(fixture.waiting(), 1);
+            assert!(!fixture.starts_s2());
+            fixture.lands();
+            assert_eq!(fixture.waiting(), 1);
+            fixture.settle();
+            assert!(fixture.starts_s2());
         }
     }
 }

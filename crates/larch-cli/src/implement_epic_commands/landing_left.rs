@@ -5,8 +5,7 @@ use super::{
     Run, bindings,
     checkpoint::under_way,
     landing::{
-        MERGE_SENT, landed_lines, note_lifts, reviewed_gate, same_change_heads,
-        unchanged_since_asked, unstarted,
+        MERGE_SENT, landed_lines, note_lifts, reviewed_gate, unchanged_since_asked, unstarted,
     },
     locks::lock_dir,
     recording::modified,
@@ -17,12 +16,14 @@ use super::{
 use crate::bgjob_commands::jobs_left_under;
 use larch_core::implement_epic::{
     attempt::AttemptVerb,
+    elsewhere,
     forge::{ChangeState, RunForge},
     handback::{
         recording::{digest, utc_nanos},
         unfinished::LandingEffects,
     },
     holder,
+    identity::step_prs,
     landing::{Outcome as Landing, SentMerge},
     last_line,
     lift::{disk, lift_settings},
@@ -342,7 +343,8 @@ fn locks_told(run: &Run, dir: &Path) -> Result<(), String> {
 
 /// What the forge shows of the step's landing in `job`, which ended with no
 /// landing line: the output of an `already-merged` landing once every PR is
-/// merged as the step agreed, or why that isn't known, for `land` to take up.
+/// merged as the step agreed, that of one that ended on the first PR merged at
+/// another head (#9788), or why neither is known, for `land` to take up.
 ///
 /// # Errors
 /// The run's own files that can't be read.
@@ -402,7 +404,8 @@ pub(super) async fn reconciled(
         return Ok(Err("the step has no agreed PR: land again".to_owned()));
     }
     let mut output = String::new();
-    for pr in &step.mr {
+    let agreed = step_prs(&step.mr, &step.head);
+    for (pr, at) in step.mr.iter().zip(&step.head) {
         let change = match forge.read_change(pr).await {
             Ok(change) => change,
             Err(error) => return Ok(Err(format!("{pr} can't be read: {error}: land again"))),
@@ -415,24 +418,25 @@ pub(super) async fn reconciled(
             };
             return Ok(Err(format!("{pr} is {state}, not merged: land again")));
         }
-        let Some(commit) = change.merge_commit.filter(|commit| is_full_sha(commit)) else {
+        let head = &change.head;
+        let commit = change.merge_commit.filter(|commit| is_full_sha(commit));
+        let _ = writeln!(
+            output,
+            "head {pr} {head} {}",
+            commit.as_deref().unwrap_or("-")
+        );
+        let merge = (pr.as_str(), at.as_str(), head.as_str());
+        if let Some(why) = elsewhere::unresolved(forge, &agreed, &step.note, merge).await {
+            output.push_str(&Landing::Blocked(why).line(name));
+            return Ok(Ok(output));
+        }
+        if commit.is_none() {
             return Ok(Err(format!(
                 "the forge names no merge commit of {pr} yet: land again"
             )));
-        };
-        let _ = writeln!(output, "head {pr} {} {commit}", change.head);
-    }
-    output.push_str(&Landing::AlreadyMerged.line(name));
-    let adopted = match same_change_heads(forge, 2, step, &output).await {
-        Ok(heads) => heads,
-        Err(why) => return Ok(Err(format!("{why}: land again"))),
-    };
-    for ((pr, agreed), line) in step.mr.iter().zip(&step.head).zip(output.lines()) {
-        let head = line.split(' ').nth(2).unwrap_or_default();
-        if head != agreed && !adopted.iter().any(|(moved, _)| moved == pr) {
-            return Ok(Err(format!("{pr} merged at {head}, not at {agreed}")));
         }
     }
+    output.push_str(&Landing::AlreadyMerged.line(name));
     if let Some(Landing::Blocked(why)) = reviewed_gate(forge, run, step).await {
         return Ok(Err(why));
     }

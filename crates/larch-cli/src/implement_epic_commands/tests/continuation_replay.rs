@@ -3,7 +3,7 @@
 //! session carries them, replays them, and reaches the state a session
 //! whose forge never failed reaches.
 #[cfg(test)]
-mod continuation_replay_tests {
+pub(super) mod continuation_replay_tests {
     use super::super::{
         block_on, lines,
         loop_ledger::loop_ledger_tests::{Loop, value},
@@ -70,7 +70,10 @@ mod continuation_replay_tests {
         run
     }
 
-    fn checkpoint(looped: &Loop, run: &Run) -> Result<Vec<String>, String> {
+    pub(in crate::implement_epic_commands::tests) fn checkpoint(
+        looped: &Loop,
+        run: &Run,
+    ) -> Result<Vec<String>, String> {
         let transcripts = looped.world.scratch().join("transcripts");
         fs::create_dir_all(transcripts.join("subagents")).expect("transcripts");
         block_on(checkpoint_with(
@@ -134,7 +137,12 @@ mod continuation_replay_tests {
 
     /// Check `text` as session 1's continuation and hand the session back
     /// with `verdict`; `loop-end`'s first line.
-    fn end(looped: &Loop, run: &Run, verdict: &str, text: &str) -> String {
+    pub(in crate::implement_epic_commands::tests) fn end(
+        looped: &Loop,
+        run: &Run,
+        verdict: &str,
+        text: &str,
+    ) -> String {
         let draft = run.dir.join("next.md");
         fs::write(&draft, text).expect("draft");
         lines(steps::continuation(&FileArgs {
@@ -147,7 +155,7 @@ mod continuation_replay_tests {
     }
 
     /// Session 2's run and the continuation `loop-start` gave it.
-    fn session_two(looped: &Loop) -> (Run, String) {
+    pub(in crate::implement_epic_commands::tests) fn session_two(looped: &Loop) -> (Run, String) {
         let started = looped.start();
         let run = Run {
             dir: looped.run(2, value(&started, "id")),

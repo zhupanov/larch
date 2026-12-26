@@ -1398,7 +1398,7 @@ mod record_once_tests {
         }
         assert_eq!(admitted(&world, &["step", "give-up", "s3"]), Ok(()));
         assert_eq!(admitted(&world, &["record", "--step", "s3"]), Ok(()));
-        let kept = block_on(clean_step(world.dyn_forge(), &world.run, "s3")).expect("clean");
+        let kept = block_on(clean_step(world.dyn_forge(), &world.run, "s3", &[])).expect("clean");
         assert!(
             kept.len() == 1 && kept[0].starts_with("kept s3 step s3 is held for its hand-back"),
             "{kept:?}"

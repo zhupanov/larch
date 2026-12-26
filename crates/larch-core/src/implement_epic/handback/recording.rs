@@ -108,10 +108,19 @@ pub fn moves(handback: &OwnerHandbackV2) -> Vec<Move> {
     moves
 }
 
-/// The merge at another head that ended the owner's landing (#9788).
-fn merged_elsewhere(handback: &OwnerHandbackV2) -> Option<Elsewhere> {
-    let landing = handback.owner.landing.as_deref()?;
-    Elsewhere::blocked(landing.strip_prefix("blocked ")?, "")
+/// The merge at another head that ended the owner's landing, or that the
+/// forge showed of a `merged` hand-back, whose `merged` then has its commit
+/// (#9788).
+#[must_use]
+pub fn merged_elsewhere(handback: &OwnerHandbackV2) -> Option<Elsewhere> {
+    let owner = &handback.owner;
+    let landing = owner.landing.as_deref()?;
+    let mut merge = Elsewhere::blocked(landing.strip_prefix("blocked ")?, "")?;
+    let mut merged = owner.mr.iter().zip(&owner.merged);
+    if let Some((_, commit)) = merged.find(|(pr, _)| **pr == merge.pr) {
+        merge.commit.clone_from(commit);
+    }
+    Some(merge)
 }
 
 /// Why a hand-back may not change the PRs or heads of its `row`: they are

@@ -2467,12 +2467,13 @@ impl Lander<'_> {
             ChangeState::Merged if attempt.sent && change.head != attempt.expected => {
                 return Ok(Next::Elsewhere);
             }
-            // A merge of this step's, or one whose shown id is no full commit
-            // id, is not landed until the forge names its revision.
+            // Under protocol 2 no merge is landed until the forge names its
+            // revision; under protocol 1 one of this step's isn't, nor one
+            // whose shown id is no full commit id.
             ChangeState::Merged => {
                 let named = change.merge_commit.is_some();
                 attempt.merge_commit = change.merge_commit.filter(|sha| timeline::is_full_sha(sha));
-                if attempt.merge_commit.is_none() && (attempt.sent || named) {
+                if attempt.merge_commit.is_none() && (self.protocol == 2 || attempt.sent || named) {
                     return self.unrevised(attempt, false);
                 }
                 return Ok(Next::Done(None));
@@ -2952,7 +2953,7 @@ fn hold_for_approval(
 /// The `head` lines of a landing's output whose head differs from the
 /// step's agreed head for that PR but makes the same change, under protocol 2
 /// as the landing judged it (`stack_change`): each as `(pr, head)`.
-pub(super) async fn same_change_heads(
+async fn same_change_heads(
     forge: &dyn RunForge,
     protocol: u8,
     step: &Step,
@@ -3217,7 +3218,7 @@ pub async fn record_landing_checked(
             .filter(|merge| merge.standing == Standing::Differs)
             .map(|merge| merge.question()),
     }
-    .map(|text| unfinished::ask_in_landing(run, &lock, name, &text))
+    .map(|text| unfinished::ask_in_recording(run, &lock, name, &text))
     .transpose()?;
     if v2 {
         unfinished::end_landing(&run.step_dir(name)?, &effects.attempt, output, verdict)?;

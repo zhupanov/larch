@@ -1398,19 +1398,6 @@ mod attempts_tests {
             cause("can't be read");
             world.forge.state().failing.clear();
             merge_all(&world);
-            let one = pr(&world, 11);
-            let moved = |head: String| {
-                let mut fake = world.forge.state();
-                fake.trees.insert(sha(11), "reviewed".to_owned());
-                fake.trees.insert(sha(99), "other".to_owned());
-                let change = fake.changes.get_mut(&one).expect("pr");
-                change.base_commit = Some(sha(1));
-                change.head = head;
-                drop(fake);
-            };
-            moved(sha(99));
-            cause(&format!("not at {}", sha(11)));
-            moved(sha(11));
             let lock = format!("{} s1 of {}\n", std::process::id(), world.run.epic());
             fs::write(file(&world, "landing.lock"), lock).expect("lock");
             cause("still runs");

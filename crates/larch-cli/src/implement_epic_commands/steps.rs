@@ -228,7 +228,8 @@ pub async fn step_op(forge: &dyn RunForge, run: &Run, name: &str, op: &Op) -> Ve
         return done_op(forge, run, name, why).await;
     }
     let table = run.table()?;
-    if *op == Op::Merged && run.protocol()? == 2 {
+    let agreed = table.get(name).map(|step| step.state) == Some(StepState::Agreed);
+    if (*op == Op::Merged || *op == Op::Close && agreed) && run.protocol()? == 2 {
         merged_now(forge, table.get(name)).await?;
     }
     let issue = table.get(name).and_then(|step| step.issue.clone());
@@ -261,8 +262,9 @@ pub async fn step_op(forge: &dyn RunForge, run: &Run, name: &str, op: &Op) -> Ve
     Ok(Outcome::ok(lines))
 }
 
-/// Refuse `step merged` unless the forge shows each PR of the step merged at
-/// its agreed head, or at one the operator settled (#9788).
+/// Refuse `step merged`, and `step close` of an agreed step, unless the forge
+/// shows each PR of the step merged at its agreed head, or at one the operator
+/// settled (#9788).
 async fn merged_now(forge: &dyn RunForge, step: Option<&Step>) -> Result<(), String> {
     let Some(step) = step else { return Ok(()) };
     for (pr, agreed) in step.mr.iter().zip(&step.head) {

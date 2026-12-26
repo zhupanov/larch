@@ -6,7 +6,11 @@
 //! becomes of another one, the step frees nothing ([`open`]) and keeps its
 //! clones. Neither end counts as a review of the change that merged.
 
-use super::lift::with_note;
+use super::{
+    forge::RunForge,
+    identity::{StackResult, StepPr, stack_change},
+    lift::with_note,
+};
 
 const ENTRY: &str = "merged elsewhere ";
 const UNCOMPARED: &str = ", and can't be compared: ";
@@ -45,6 +49,27 @@ pub fn merged_at(pr: &str, head: &str, agreed: &str) -> String {
 #[must_use]
 pub fn uncompared(pr: &str, head: &str, agreed: &str, why: &str) -> String {
     format!("{}{UNCOMPARED}{why}", merged_at(pr, head, agreed))
+}
+
+/// Why the merge of `pr` at `head` is not known to be of the change agreed on.
+///
+/// That was agreed on at `agreed`: [`merged_at`] or [`uncompared`]. `None` when the head is that
+/// one, makes the same change, or was settled in `note`. `step` are the step's
+/// PRs at their agreed heads.
+pub async fn unresolved<F: RunForge + ?Sized>(
+    forge: &F,
+    step: &[StepPr],
+    note: &str,
+    (pr, agreed, head): (&str, &str, &str),
+) -> Option<String> {
+    if head.eq_ignore_ascii_case(agreed) || settled(note, pr, head) {
+        return None;
+    }
+    match stack_change(forge, step, pr, agreed, head).await {
+        Ok(StackResult::Differs) => Some(merged_at(pr, head, agreed)),
+        Ok(_) => None,
+        Err(error) => Some(uncompared(pr, head, agreed, &error.to_string())),
+    }
 }
 
 impl Elsewhere {
@@ -128,12 +153,13 @@ impl Elsewhere {
     }
 
     /// The question that asks the operator, once, what becomes of the merge.
+    /// It leaves out the merge commit, which the forge may name only later: in
+    /// other words it would be another question.
     #[must_use]
     pub fn question(&self) -> String {
         format!(
-            "{}: another change than the reviewed one was merged outside the landing (merge commit {}). What becomes of it, and what corrective work does it need? The steps that wait for this one start once this is answered; add corrective work as a step they wait for first.",
-            merged_at(&self.pr, &self.head, &self.agreed),
-            self.commit
+            "{}: another change than the reviewed one was merged outside the landing. What becomes of it, and what corrective work does it need? The steps that wait for this one start once this is answered; add corrective work as a step they wait for first.",
+            merged_at(&self.pr, &self.head, &self.agreed)
         )
     }
 

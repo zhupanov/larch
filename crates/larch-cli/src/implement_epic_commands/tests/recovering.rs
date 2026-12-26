@@ -171,6 +171,7 @@ mod recovering_tests {
             &larch_test_support::FakeRunForge::new(ForgeKind::GitHub),
             run,
             "s1",
+            &[],
         ))
         .expect("clean");
         assert!(kept[0].starts_with("kept s1 "), "{kept:?}");
@@ -763,6 +764,7 @@ mod recovering_tests {
                     &larch_test_support::FakeRunForge::new(kind),
                     &run,
                     "s1",
+                    &[],
                 ))
                 .expect("clean")
             };

@@ -275,8 +275,7 @@ mod cleanup_tests {
         )
         .expect("claim");
         assert_eq!(name, "s1-1");
-        fs::create_dir_all(claimed.join("target/debug")).expect("target");
-        fs::write(claimed.join("target/debug/larch"), vec![0_u8; 4096]).expect("binary");
+        build(&claimed);
         let (decoy, _) = claim(
             &cleaning::clones_dir(&steps.join("s10")).expect("clones"),
             "s10",
@@ -344,7 +343,7 @@ mod cleanup_tests {
             .current_dir(&clone)
             .spawn()
             .expect("sleep");
-        let busy = block_on(clean_step(world.dyn_forge(), &world.run, "s1")).expect("clean");
+        let busy = block_on(clean_step(world.dyn_forge(), &world.run, "s1", &[])).expect("clean");
         let _ = child.kill();
         let _ = child.wait();
         assert!(

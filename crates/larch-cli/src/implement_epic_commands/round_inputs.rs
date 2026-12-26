@@ -6,7 +6,7 @@ use super::{
     Run,
     cleaning::clones_dir,
     file_names, posting,
-    publishing::{Destination, establish},
+    publishing::{Destination, establish, reserved},
     read_optional_file,
     round_files::{self, check_pr},
 };
@@ -170,13 +170,98 @@ pub(super) async fn associated(
 ) -> Result<(), String> {
     for change in changes {
         if !shown(forge, run, step, dir, files, change).await? {
-            return Err(format!(
-                "{} is not shown to be step {step}'s: neither the state table, an earlier round nor a commit made in a clone of the step has it, and its branch is not `<the issue's number>-<name>` with `part of <the step's issue>` in its description",
-                change.reference
-            ));
+            return Err(unshown(step, &change.reference));
         }
     }
     Ok(())
+}
+
+fn unshown(step: &str, pr: &str) -> String {
+    format!(
+        "{pr} is not shown to be step {step}'s: neither the state table, an earlier round nor a commit made in a clone of the step has it, and its branch is not `<the issue's number>-<name>` with `part of <the step's issue>` in its description"
+    )
+}
+
+/// The step other than `step` whose row or rounds' records name `pr`.
+fn other_owner(run: &Run, step: &str, pr: &String) -> Result<Option<String>, String> {
+    for row in run.table()?.steps {
+        if row.name == step {
+            continue;
+        }
+        let files = trusted(&run.dir.join("steps").join(&row.name))?;
+        let recorded =
+            inputs::records(&row.name, &files).any(|record| record.references().contains(pr));
+        if recorded || row.mr.contains(pr) {
+            return Ok(Some(row.name));
+        }
+    }
+    Ok(None)
+}
+
+/// Why `change`, which only a call names, may not complete `step` or free its
+/// clones (#9788). A PR another step's row or records name is that step's,
+/// whatever its branch and description say: the parts of a split share an
+/// issue.
+///
+/// # Errors
+/// A read that fails: it shows nothing either way.
+pub(super) async fn foreign(
+    forge: &dyn RunForge,
+    run: &Run,
+    step: &str,
+    dir: &Path,
+    files: &Files,
+    change: &ChangeRequest,
+) -> Result<Option<String>, String> {
+    let pr = &change.reference;
+    if known(run, step, files)?.contains(pr) {
+        return Ok(None);
+    }
+    if let Some(other) = other_owner(run, step, pr)? {
+        return Ok(Some(format!(
+            "{pr} is not shown to be step {step}'s: it is step {other}'s"
+        )));
+    }
+    let own = shown(forge, run, step, dir, files, change).await?;
+    Ok((!own).then(|| unshown(step, pr)))
+}
+
+/// The step's complete set of PRs (#9788), each once: those the table and the
+/// rounds' records name, then those its reservations name that are not
+/// [`foreign`], since a reservation holds only what its call was given.
+///
+/// # Errors
+/// A file or a forge read that fails, but for a PR that is not there.
+pub(super) async fn complete(
+    forge: &dyn RunForge,
+    run: &Run,
+    step: &str,
+    dir: &Path,
+    files: &Files,
+) -> Result<Vec<String>, String> {
+    let mut prs: Vec<String> = Vec::new();
+    for pr in known(run, step, files)? {
+        if !prs.contains(&pr) {
+            prs.push(pr);
+        }
+    }
+    for pr in reserved(dir)?.into_iter().flatten() {
+        if prs.contains(&pr) || check_pr(run, &pr).is_err() {
+            continue;
+        }
+        let change = match forge.read_change(&pr).await {
+            Ok(change) => change,
+            Err(error) if error.kind == FailureKind::NotFound => continue,
+            Err(error) => return Err(format!("cannot read {pr}: {error}")),
+        };
+        if foreign(forge, run, step, dir, files, &change)
+            .await?
+            .is_none()
+        {
+            prs.push(pr);
+        }
+    }
+    Ok(prs)
 }
 
 /// Whether something but the call shows `change` to be `step`'s, by the rule of
