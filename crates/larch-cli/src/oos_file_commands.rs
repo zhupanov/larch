@@ -82,9 +82,8 @@ const COMBINED_FILE: &str = "oos-combined.md";
 const SENTINEL_FILE: &str = "oos-issues-created.md";
 /// Heading of every sidecar entry that holds a whole filing pass back.
 const HELD_BATCH_HEADING: &str = "## Held out-of-scope filing batch";
-/// Why a flagged or undecidable combined batch holds the pass.
-const COMBINED_BATCH_IS_PRIVATE: &str =
-    "the combined batch carries security-routed or undecidable text";
+/// Why a flagged or undecidable batch holds the pass.
+const BATCH_IS_PRIVATE: &str = "the batch carries security-routed or undecidable text";
 /// Marker prefix a carve-out run records instead of a live URL.
 const SKIPPED_URL_PREFIX: &str = "skipped://oos/";
 /// Deadline the combine launcher assumes when the caller names an unusable one.
@@ -938,6 +937,9 @@ fn drive(run: &Session, gateway: &dyn FilingGateway) -> (u8, Payload) {
 }
 
 /// Compose, cap, order, and file the pending batch.
+///
+/// The composed batch is screened before the combine step sees it, because a
+/// rewrite can drop the heading that marks an item private.
 fn file_batch(
     run: &Session,
     gateway: &dyn FilingGateway,
@@ -946,25 +948,20 @@ fn file_batch(
     accepted_count: usize,
 ) -> (u8, Payload) {
     let rendered = render_blocks(&recovered.pending);
-    let combined_text = match maybe_combine_with_codex(run, gateway, &rendered) {
-        Ok(text) => text,
-        Err((text, why)) => return hold_pass(run, &[text], why, accepted_count),
-    };
-    if carries_private_text(&combined_text) {
-        return hold_pass(
-            run,
-            &[combined_text],
-            COMBINED_BATCH_IS_PRIVATE,
-            accepted_count,
-        );
+    if carries_private_text(&rendered) {
+        return hold_pass(run, &[rendered], BATCH_IS_PRIVATE, accepted_count);
     }
-    if let Err(error) = validate_issue_cap_input(&combined_text) {
+    if let Err(error) = validate_issue_cap_input(&rendered) {
         let why = format!(
             "the publisher would not read the batch's own records: {}",
             error.message()
         );
-        return hold_pass(run, &[combined_text], &why, accepted_count);
+        return hold_pass(run, &[rendered], &why, accepted_count);
     }
+    let combined_text = match maybe_combine_with_codex(run, gateway, &rendered) {
+        Ok(text) => text,
+        Err((text, why)) => return hold_pass(run, &[text], why, accepted_count),
+    };
     let combined = run.tmpdir.join(COMBINED_FILE);
     if let Err(error) = atomic_write(&combined, &combined_text) {
         run.fail("oos file", 1, &error);
@@ -1135,6 +1132,9 @@ fn plan_intra_batch_deps(run: &Session, combined: &Path) -> Option<PathBuf> {
 
 /// Ask Codex to combine the batch, keeping the original on any refusal.
 ///
+/// The caller screened `text` and matched its items to its records. A returned
+/// answer passed the same two checks here.
+///
 /// Whatever answer the launcher left is screened first, even when the launcher
 /// failed or the answer is unusable.
 ///
@@ -1193,7 +1193,7 @@ fn maybe_combine_with_codex(
         Err(error) => return Err((error.to_string(), UNREADABLE)),
     };
     if carries_private_text(&combined) {
-        return Err((combined, COMBINED_BATCH_IS_PRIVATE));
+        return Err((combined, BATCH_IS_PRIVATE));
     }
     if launched.is_err() || !output_path.is_file() {
         run.warn("Codex combine failed; filing the pre-combine OOS batch.");
@@ -1654,8 +1654,9 @@ fn body_parts_for_item(item: &ParsedItem) -> Vec<String> {
 
 /// Write every body part the batch publishes and return each item's paths.
 ///
-/// The screen judged these exact bytes, so a file that does not hold them after
-/// the write refuses the batch. A malformed item publishes nothing.
+/// The screen judged these exact bytes, so a file that does not hold them once
+/// every write is done refuses the batch: a later write can change an earlier
+/// file when two paths are one file. A malformed item publishes nothing.
 fn write_body_files(
     out_dir: &Path,
     items: &[(ParsedItem, Vec<String>)],
@@ -1667,16 +1668,19 @@ fn write_body_files(
         for (part, number) in parts.iter().zip(1..) {
             let out = out_dir.join(format!("oos-body-{item_index}-part{number}.txt"));
             fs::write(&out, part).map_err(|error| format!("{}: {error}", out.display()))?;
-            if fs::read(&out).is_ok_and(|bytes| bytes == part.as_bytes()) {
-                paths.push(out);
-            } else {
+            paths.push(out);
+        }
+        written.push(paths);
+    }
+    for ((_item, parts), paths) in items.iter().zip(&written) {
+        for (part, out) in parts.iter().zip(paths) {
+            if !fs::read(out).is_ok_and(|bytes| bytes == part.as_bytes()) {
                 return Err(format!(
                     "{}: not the bytes that were written",
                     out.display()
                 ));
             }
         }
-        written.push(paths);
     }
     Ok(written)
 }
@@ -2098,9 +2102,17 @@ mod tests {
                      ### OOS_2: Second\n- **Description**: beta\n"
                 ),
             );
-            let gateway = FakeGateway::default();
+            let gateway = FakeGateway {
+                combined: Some(
+                    "### OOS_1: First\n- **Description**: alpha and hidden detail\n\n\
+                     ### OOS_2: Second\n- **Description**: beta\n",
+                ),
+                ..FakeGateway::default()
+            };
             assert_eq!(drive(&run_for(&tmpdir), &gateway).0, 3, "{title}");
             assert!(gateway.created.borrow().is_empty(), "{title}");
+            assert!(!tmpdir.path().join("oos-combine-prompt.md").exists());
+            assert!(sidecar(&tmpdir).contains(&format!("### {title}")));
             assert!(sidecar(&tmpdir).contains("hidden detail"), "{title}");
             assert!(sidecar(&tmpdir).contains(why), "{title}");
         }
@@ -2174,6 +2186,33 @@ mod tests {
         let (code, payload) = drive(&run_for(&tmpdir), &gateway);
         assert_eq!(code, 1);
         assert_eq!(payload.failure_mode.as_deref(), Some("hard_create"));
+        assert!(gateway.created.borrow().is_empty());
+    }
+
+    #[test]
+    fn two_body_paths_that_are_one_file_create_nothing() {
+        let tmpdir = TempDir::new().expect("session directory");
+        let combined = tmpdir.path().join("combined.md");
+        fs::write(&combined, TWO_BLOCKS).expect("write combined");
+        let bodies = tmpdir.path().join("oos-issue-bodies");
+        fs::create_dir(&bodies).expect("bodies");
+        let first = bodies.join("oos-body-1-part1.txt");
+        fs::write(&first, "stale text").expect("stale body");
+        fs::hard_link(&first, bodies.join("oos-body-2-part1.txt")).expect("linked body");
+        let gateway = FakeGateway::default();
+        let result = run_issue_batch(
+            &run_for(&tmpdir),
+            &gateway,
+            &BatchInputs {
+                repo: "o/r",
+                issue_number: "",
+                combined: &combined,
+                deps: None,
+                stable_ids: &BTreeMap::new(),
+                priority: &HashSet::new(),
+            },
+        );
+        assert_eq!(result.failure_mode, FailureMode::HardCreate);
         assert!(gateway.created.borrow().is_empty());
     }
 

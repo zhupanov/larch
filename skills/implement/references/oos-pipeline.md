@@ -64,7 +64,7 @@ The driver screens before it creates anything. It holds the whole pass when:
 
 - an accepted file leaves a code fence unclosed;
 - the combine answer carries a security signal or an unclosed fence, even when the launcher failed, or cannot be read;
-- the items the publisher reads are not the batch's records one by one;
+- before combining, the batch carries a security signal or the items the publisher reads are not its records one by one;
 - a final title or body part carries a security signal after capping, sanitizing, and splitting.
 
 A hold files nothing, keeps the text in `security-oos-observations.md`, and returns status `security_sidecar_present`. A rerun holds again until the sidecar is cleared. When the sidecar cannot be read or written, the driver files nothing and returns `security_hold_failed`.

@@ -1183,10 +1183,16 @@ mod tests {
         assert_eq!(fs::read_to_string(&accepted).unwrap(), mixed);
 
         let unclosed = format!("{public}```\nopen\n");
-        fs::write(&accepted, &unclosed).unwrap();
-        assert!(copy_tree_redacted(src.path(), dest.path()).unwrap().0);
-        assert!(!staged.exists());
-        assert_eq!(fs::read_to_string(&accepted).unwrap(), unclosed);
+        let mismatched = "### OOS_1: First\n- **Description**: alpha\n- **Reviewer**: r\n\
+                          ### Follow-up\nhidden detail\n\n\
+                          ### OOS_2: Second\n- **Description**: beta\n";
+        for refused in [unclosed.as_str(), mismatched] {
+            fs::write(&staged, public).unwrap();
+            fs::write(&accepted, refused).unwrap();
+            assert!(copy_tree_redacted(src.path(), dest.path()).unwrap().0);
+            assert!(!staged.exists(), "{refused}");
+            assert_eq!(fs::read_to_string(&accepted).unwrap(), refused);
+        }
     }
 
     #[test]

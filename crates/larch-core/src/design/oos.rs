@@ -9,7 +9,7 @@ use crate::{
     BlockBoundary, OosItemKind, has_filed_url_field, has_private_item, has_unclosed_fence,
     is_accepted_fileable_block, is_high_risk_oos_block, is_security_block_text,
     issue::combined_oos_blocks, next_oos_number, normalize_oos_block_header, oos_block_identity,
-    parse_oos_blocks, private_records, universal_newlines,
+    parse_oos_blocks, private_records, universal_newlines, validate_issue_cap_input,
 };
 
 static ISSUE_URL_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -90,14 +90,19 @@ pub fn design_oos_split_private(unfiled: &str) -> (String, Vec<String>) {
 /// Return the records of an accepted file that a published run log may carry.
 ///
 /// A file that leaves a code fence unclosed is undecidable, so nothing of it is
-/// publishable.
+/// publishable. Neither is anything of a batch whose items are not its records,
+/// which preparation refuses too.
 #[must_use]
 pub fn design_oos_publishable(accepted: &str) -> String {
     let text = universal_newlines(accepted);
     if has_unclosed_fence(&text) {
         return String::new();
     }
-    design_oos_split_private(&text).0
+    let (public, _private) = design_oos_split_private(&text);
+    if validate_issue_cap_input(&public).is_err() {
+        return String::new();
+    }
+    public
 }
 
 /// Return the identity prefix used to validate a cross-session cache.

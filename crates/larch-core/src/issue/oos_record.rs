@@ -121,7 +121,7 @@ static SECURITY_FIELD_RE: LazyLock<Regex> = LazyLock::new(|| {
     .expect("security field expression")
 });
 static QUOTED_SECURITY_FIELD_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i-u:focus)[- \t]*(?i-u:area)[ \t*]*[:=][ \t*]*(?i-u:security)")
+    Regex::new(r"(?i-u:focus)[- \t]*(?i-u:area)[ \t]*[:=][ \t]*(?i-u:security)")
         .expect("quoted security field expression")
 });
 static OOS_TAG_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -401,14 +401,20 @@ fn drop_inline_code(line: &str, dropped: impl Fn(&str) -> bool) -> String {
     output
 }
 
+fn without_markup(text: &str) -> String {
+    text.replace(['`', '*', '\\'], "")
+}
+
 /// Return one line as the dedicated-field check reads it: without its markup.
 ///
 /// A code span that holds both the label and the `security` value quotes the
-/// field, so it is dropped. A label and a value marked up apart are the field.
+/// field, so it is dropped, whatever markup it holds inside. A label and a value
+/// marked up apart are the field.
 #[must_use]
 pub(super) fn field_text(line: &str) -> String {
-    drop_inline_code(line, |span| QUOTED_SECURITY_FIELD_RE.is_match(span))
-        .replace(['`', '*', '\\'], "")
+    without_markup(&drop_inline_code(line, |span| {
+        QUOTED_SECURITY_FIELD_RE.is_match(&without_markup(span))
+    }))
 }
 
 /// Report whether a block carries an explicit security tag.
@@ -708,12 +714,14 @@ mod tests {
             "### OOS_1: leak focus-area=security\nbody\n",
             "### OOS_1: t\nThis is Focus-Area = Security material.\n",
             "### OOS_1: t\nunmatched ` then focus-area=security\n",
+            "### OOS_1: t\n- ``focus-area``: `security`\n",
         ] {
             assert!(is_security_block_text(text), "{text}");
         }
         for text in [
             "### OOS_1: t\nThe `focus-area=security` token routes.\n",
             "### OOS_1: t\nThe ``a ` focus-area=security`` token routes.\n",
+            "### OOS_1: t\n``focus-area: `security` ``\n",
             "### OOS_1: t\n```\nx focus-area=security\n```\n",
             "### OOS_1: t\nfocus on the area of security\n",
         ] {

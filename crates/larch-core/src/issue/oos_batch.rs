@@ -603,6 +603,11 @@ mod tests {
         assert!(observation_is_security("- focus-area: security\n", ""));
         assert!(observation_is_security("`focus-area`: `security`", ""));
         assert!(!observation_is_security("`focus-area=security`", ""));
+        assert!(!observation_is_security("``focus-area: `security` ``", ""));
+        assert!(!observation_is_security(
+            "``**focus-area**: \\`security` ``",
+            ""
+        ));
         assert!(!observation("t", "`focus-area=security`").is_private("t"));
         assert!(observation("t", "See \\`focus-area=security\\` here").is_private("t"));
         assert!(!observation_is_security("this is a security problem", ""));

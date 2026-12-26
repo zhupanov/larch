@@ -1374,14 +1374,14 @@ tally, and design preparation keep the text in their sidecar;
 `oos serialize`, which has none, only refuses.
 
 The filing driver first keeps every flagged accepted record without a
-`Filed URL` in the sidecar, then files the public ones. It screens whatever
-answer the combine step left, also when that step failed, and every item the
-publisher would read, before capping. It screens every final title and body part
-after capping, sanitizing, and splitting, and writes and reads back every body
-file, before the first issue is created. A flagged unit, a combine answer that
-cannot be read, or a batch whose items are not its records holds the whole pass,
-because its sources are unknown. A sidecar that exists and cannot be read files
-nothing.
+`Filed URL` in the sidecar, then files the public ones. It screens the public
+batch and every item the publisher would read before the combine step sees them,
+and whatever answer that step left, also when it failed. It screens every final
+title and body part after capping, sanitizing, and splitting. It writes every
+body file and reads all of them back once the last is written, before the first
+issue is created. A flagged unit, a combine answer that cannot be read, or a
+batch whose items are not its records holds the whole pass, because its sources
+are unknown. A sidecar that exists and cannot be read files nothing.
 
 To finish after private disposition, remove each disposed record from the
 accepted file, since a flagged record left there returns to the sidecar on the
@@ -1391,7 +1391,8 @@ and run `scripts/larch.sh oos file` again so the remaining records are filed.
 Design preparation removes private records from a mixed batch, keeps them in the
 design sidecar, and refuses an unclosed fence or a batch whose items are not its
 records. The source `oos-accepted-design.md` keeps them, so the design run log
-stages only its public records, and nothing of it while a fence is unclosed.
+stages only its public records, and nothing of it while a fence is unclosed or
+the items of those records are not the records one by one.
 
 Classifier failure is private by default. It must never fall back to the public
 OOS path. Manifest materialization and private-sidecar routing are Rust-owned by
