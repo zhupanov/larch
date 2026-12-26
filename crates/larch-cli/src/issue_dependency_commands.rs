@@ -39,7 +39,7 @@ use crate::{
 use larch_adapters::{
     forge::GitLabOrigin,
     github::{
-        DependencyEdge, DependencySecurityCheck, GitHubOperationError, LiveMutationRequest,
+        DependencyEdge, DependencyTargetCheck, GitHubOperationError, LiveMutationRequest,
         OctocrabGitHubService, SubIssueEdge,
     },
     gitlab::GitLabIssueMutationOwner,
@@ -392,6 +392,8 @@ pub struct LiveEdge {
     pub run_id: String,
     pub trusted_root: String,
     pub operator_invoked: bool,
+    /// What the write rechecks on the blocked issue.
+    pub target_check: DependencyTargetCheck,
 }
 
 /// Validate one scanned command line and resolve its repository.
@@ -452,6 +454,7 @@ fn plan_edge(arguments: &EdgeArguments, options: EdgeOptions) -> Result<LiveEdge
         run_id: arguments.run_id.clone(),
         trusted_root: arguments.trusted_root.clone(),
         operator_invoked: arguments.operator_invoked,
+        target_check: DependencyTargetCheck::Enforce,
     })
 }
 
@@ -546,6 +549,7 @@ pub fn in_process_edge(
     repository: GitHubRepositoryRef,
     client: u64,
     blocker: u64,
+    target_check: DependencyTargetCheck,
     authorization: EdgeAuthorization<'_>,
 ) -> LiveEdge {
     in_process_edge_with_id(
@@ -553,17 +557,22 @@ pub fn in_process_edge(
         client,
         blocker,
         None,
+        target_check,
         authorization,
     )
 }
 
 /// Compose one in-process blocked-by edge with an optional cached blocker id.
+///
+/// `target_check` is [`DependencyTargetCheck::OwnTarget`] only for a client the
+/// calling operation created itself.
 #[must_use]
 pub fn in_process_edge_with_id(
     target: FilingTarget,
     client: u64,
     blocker: u64,
     blocker_id: Option<u64>,
+    target_check: DependencyTargetCheck,
     authorization: EdgeAuthorization<'_>,
 ) -> LiveEdge {
     let (context_file, run_id, trusted_root, operator_invoked) = match authorization {
@@ -583,6 +592,7 @@ pub fn in_process_edge_with_id(
         run_id: run_id.to_owned(),
         trusted_root: trusted_root.to_owned(),
         operator_invoked,
+        target_check,
     }
 }
 
@@ -640,7 +650,7 @@ fn apply_blocked_by_edge(
             client_issue: edge.subject,
             blocker_id,
             expected_updated_at: None,
-            security_check: DependencySecurityCheck::Enforce,
+            target_check: edge.target_check,
         };
         with_retries(|| service.add_blocked_by(cancellation, &authorization, dependency))
             .await
@@ -676,6 +686,7 @@ fn apply_gitlab_blocked_by(
                 &origin.project,
                 (edge.subject, edge.object),
                 true,
+                edge.target_check,
             )
         })
         .await
@@ -998,6 +1009,16 @@ fn is_rfc3339_timestamp(value: &str) -> bool {
     value.ends_with('Z') && larch_core::timestamp::parse_rfc3339(value).is_some()
 }
 
+/// What `/block-issue` rechecks on its target. Keyword security triage is part
+/// of the triage contract; an edge the operator named directly skips it.
+const fn block_issue_target_check(arguments: &BlockIssueArguments) -> DependencyTargetCheck {
+    if arguments.triage_controlled {
+        DependencyTargetCheck::Enforce
+    } else {
+        DependencyTargetCheck::SkipKeywordTriage
+    }
+}
+
 /// Apply one `/block-issue` mutation and return the fresh target timestamp.
 ///
 /// The timestamp is published only for a triage-controlled mutation, which is
@@ -1046,7 +1067,7 @@ fn mutate_block_issue(
             client_issue: arguments.issue,
             blocker_id: blocker.id,
             expected_updated_at: expected.as_deref(),
-            security_check: DependencySecurityCheck::Enforce,
+            target_check: block_issue_target_check(arguments),
         };
         let receipt = if remove {
             service
@@ -1101,6 +1122,7 @@ fn mutate_gitlab_block_issue(
                 &origin.project,
                 (arguments.issue, arguments.blocker),
                 !remove,
+                block_issue_target_check(arguments),
             )
             .await
             .map(drop)
@@ -1160,6 +1182,7 @@ mod tests {
         parse_block_issue_arguments, parse_edge_arguments, pause_before, plan_edge,
         resolve_block_issue_repo, transient, with_retries,
     };
+    use larch_adapters::github::DependencyTargetCheck;
     use larch_adapters::github::GitHubOperationError;
     use larch_core::{GitHubRepositoryRef, SafeText};
     use std::{cell::Cell, ffi::OsString, process::ExitCode, time::Duration};
@@ -1342,6 +1365,7 @@ mod tests {
             GitHubRepositoryRef::new("o", "r").expect("repository"),
             1,
             2,
+            DependencyTargetCheck::Enforce,
             EdgeAuthorization::Session {
                 context_file: "",
                 run_id: "",
@@ -1579,7 +1603,7 @@ mod gitlab_tests {
         mutate_block_issue, resolve_block_issue_repo,
     };
     use crate::{gitlab_service::with_test_gitlab, issue_create_commands::FilingTarget};
-    use larch_adapters::forge::GitLabOrigin;
+    use larch_adapters::{forge::GitLabOrigin, github::DependencyTargetCheck};
     use larch_core::{
         epic_forge::{EpicForgeError, EpicForgeErrorKind},
         gitlab::{GitLabHost, GitLabProjectPath},
@@ -1606,6 +1630,7 @@ mod gitlab_tests {
             client,
             blocker,
             None,
+            DependencyTargetCheck::Enforce,
             EdgeAuthorization::OperatorInvoked,
         )
     }

@@ -20,8 +20,9 @@ use std::{
 };
 
 use larch_core::{
-    EmptyKeyPolicy, KvDocument, OrderedJson, ParseOptions, ensure_ascii_json, parse_named_block,
-    title_has_archival_report_prefix, title_lifecycle_reject_marker, title_starts_with_brainstorm,
+    DESIGN_PAUSE_MARKER, EmptyKeyPolicy, KvDocument, OrderedJson, ParseOptions,
+    classify_named_block, ensure_ascii_json, parse_named_block, title_has_archival_report_prefix,
+    title_lifecycle_reject_marker, title_starts_with_brainstorm,
 };
 
 use crate::{
@@ -36,7 +37,6 @@ const DESIGNED_MARKER: &str = "[DESIGNED]";
 
 const ROUTE_PROGRAM: &str = "design-route.sh";
 const INIT_PROGRAM: &str = "design-init-runparams.sh";
-const PAUSE_MARKER: &str = "<!-- larch:design-pause:start -->";
 const ROUTE_USAGE: &str = "Usage: design-route.sh --design-tmpdir PATH --issue N --issue-title STR --issue-body-file PATH --has-clarify-label true|false --claude-pid N --session-id STR";
 // The warn texts stay byte-identical to the retired Python `design_router.py`.
 // `concat!` keeps each item's final source line ASCII-only for repository
@@ -692,7 +692,8 @@ fn route_with(arguments: &[OsString], pause_load: PauseLoad<'_>) -> ExitCode {
     let mut marker_cleared = String::new();
 
     let body = String::from_utf8_lossy(&fs::read(issue_body_file).unwrap_or_default()).into_owned();
-    if body.contains(PAUSE_MARKER) {
+    // The reader `pause-load` uses decides, so a quoted marker never routes there.
+    if classify_named_block(&body, DESIGN_PAUSE_MARKER) != Ok(None) {
         let mut pause_arguments: Vec<OsString> = vec![
             "design".into(),
             "pause-load".into(),

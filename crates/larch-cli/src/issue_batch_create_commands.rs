@@ -18,7 +18,9 @@ use std::{
     process::ExitCode,
 };
 
-use larch_adapters::{ConfinedPath, PathIntent, TemporaryRoot, read_utf8};
+use larch_adapters::{
+    ConfinedPath, PathIntent, TemporaryRoot, github::DependencyTargetCheck, read_utf8,
+};
 use larch_core::implement_epic::lift::carries_lift_section;
 use larch_core::{
     BatchCreateItem, BatchCreatePlan, BatchIssueReference, BatchItemVerdict, CreatedIssue,
@@ -316,6 +318,7 @@ trait BatchGateway {
         client: u64,
         blocker: u64,
         blocker_id: Option<u64>,
+        target_check: DependencyTargetCheck,
     ) -> Result<(), String>;
     fn cleanup(&self, number: u64) -> Result<(), String>;
 }
@@ -384,12 +387,14 @@ impl BatchGateway for LiveBatchGateway<'_> {
         client: u64,
         blocker: u64,
         blocker_id: Option<u64>,
+        target_check: DependencyTargetCheck,
     ) -> Result<(), String> {
         let edge = in_process_edge_with_id(
             self.target.clone(),
             client,
             blocker,
             blocker_id,
+            target_check,
             self.options.edge_authorization(),
         );
         apply_blocked_by_with_policy(&edge, self.policy())
@@ -754,7 +759,9 @@ fn apply_edges(
             Ok(target) => target,
             Err(detail) => return Err((detail, applied)),
         };
-        if let Err(detail) = gateway.add_blocked_by(created.number, number, identifier) {
+        // This batch created the blocked issue moments ago.
+        let own = DependencyTargetCheck::OwnTarget;
+        if let Err(detail) = gateway.add_blocked_by(created.number, number, identifier, own) {
             return Err((detail, applied));
         }
         applied += 1;
@@ -763,7 +770,11 @@ fn apply_edges(
         let BatchIssueReference::Existing(client) = reference else {
             continue;
         };
-        if let Err(detail) = gateway.add_blocked_by(*client, created.number, Some(created.id)) {
+        // The model chose an issue another run may own.
+        let enforce = DependencyTargetCheck::Enforce;
+        if let Err(detail) =
+            gateway.add_blocked_by(*client, created.number, Some(created.id), enforce)
+        {
             return Err((detail, applied));
         }
         applied += 1;
@@ -867,6 +878,7 @@ mod lift_refusals;
 
 #[cfg(test)]
 mod tests {
+    use larch_adapters::github::DependencyTargetCheck;
     use std::{cell::RefCell, collections::VecDeque, fs};
 
     use larch_core::{BatchCreatePlan, CreatedIssue};
@@ -925,6 +937,7 @@ mod tests {
             client: u64,
             blocker: u64,
             blocker_id: Option<u64>,
+            _target_check: DependencyTargetCheck,
         ) -> Result<(), String> {
             self.calls
                 .borrow_mut()

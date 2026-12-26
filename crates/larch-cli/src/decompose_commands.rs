@@ -19,7 +19,7 @@ use std::{
 
 use larch_adapters::{
     github::{
-        DependencyEdge as GhDependencyEdge, DependencySecurityCheck, GitHubOperationError,
+        DependencyEdge as GhDependencyEdge, DependencyTargetCheck, GitHubOperationError,
         IssueMutationOwner, LiveMutationRequest, check_live_mutation_auth,
     },
     validate_design_tmpdir,
@@ -389,6 +389,24 @@ pub fn annotate_main(arguments: &[OsString]) -> ExitCode {
 /// The GitHub-backed dependency graph the production migration runs against.
 struct GithubGraph {
     repo: GitHubRepositoryRef,
+    /// The issue the calling `/design` run is splitting.
+    original_issue: u64,
+    /// The pieces that run filed.
+    pieces: Vec<u64>,
+}
+
+impl GithubGraph {
+    /// The run holds the original's lifecycle, and its own pieces may discuss
+    /// security work. Every other blocked issue may belong to another run.
+    fn target_check(&self, blocked: u64) -> DependencyTargetCheck {
+        if blocked == self.original_issue {
+            DependencyTargetCheck::OwnTarget
+        } else if self.pieces.contains(&blocked) {
+            DependencyTargetCheck::SkipKeywordTriage
+        } else {
+            DependencyTargetCheck::Enforce
+        }
+    }
 }
 
 fn sorted_unique(mut numbers: Vec<u64>) -> Vec<u64> {
@@ -452,7 +470,7 @@ impl DependencyGraph for GithubGraph {
                 client_issue: blocked,
                 blocker_id,
                 expected_updated_at: None,
-                security_check: DependencySecurityCheck::Enforce,
+                target_check: self.target_check(blocked),
             };
             let receipt = if remove {
                 service
@@ -714,7 +732,16 @@ fn migrate_dependencies(design_tmpdir: &Path, original_issue: &str, repo: &str) 
         breadcrumb("decompose migrate-deps: migrate-deps: invalid issue or repository");
         return "invalid".to_owned();
     };
-    let graph = GithubGraph { repo: reference };
+    // A missing or malformed sentinel stops `migrate_with` before any write.
+    let pieces = fs::read_to_string(design_tmpdir.join(".decompose-issues-filed"))
+        .ok()
+        .and_then(|text| parse_filed_pieces(&text, repo).ok())
+        .unwrap_or_default();
+    let graph = GithubGraph {
+        repo: reference,
+        original_issue: issue,
+        pieces: pieces.iter().map(|piece| piece.issue).collect(),
+    };
     migrate_with(design_tmpdir, issue, repo, &graph, authorized)
 }
 
@@ -922,6 +949,8 @@ fn close_original(design_tmpdir: &Path, original_issue: &str, repo: &str) -> Str
     };
     let graph = GithubGraph {
         repo: reference.clone(),
+        original_issue: issue,
+        pieces: Vec::new(),
     };
     let closer = GithubCloser { repo: reference };
     close_with(design_tmpdir, issue, repo, &graph, &closer)
@@ -2283,6 +2312,8 @@ mod tests {
             Arc::new(move || OctocrabGitHubService::with_test_base(&base));
         let graph = GithubGraph {
             repo: GitHubRepositoryRef::new("o", "r").expect("repository"),
+            original_issue: 99,
+            pieces: vec![101],
         };
         let result = with_test_github_service(factory, || graph.read_dependencies(99));
         assert_eq!(result, Ok((vec![7], vec![8])));
@@ -2310,6 +2341,8 @@ mod tests {
         with_test_github_service(factory, || {
             let graph = GithubGraph {
                 repo: GitHubRepositoryRef::new("o", "r").expect("repository"),
+                original_issue: 99,
+                pieces: vec![101],
             };
             assert!(!graph.mutate(false, 101, 99));
             assert!(!graph.mutate(true, 101, 99));

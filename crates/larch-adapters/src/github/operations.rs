@@ -608,13 +608,33 @@ pub enum DependencyMutation {
     AlreadyInDesiredState,
 }
 
-/// Whether a freshness-checked dependency mutation applies keyword security triage.
+/// Which protections a dependency mutation rechecks on its target, the blocked
+/// issue, right before the write. Both forges apply the same policy.
+///
+/// A target is protected when it is closed, carries a lifecycle state or a
+/// clarification label, or holds a larch marker in its body.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum DependencySecurityCheck {
-    /// Preserve the shared fail-closed triage policy for public mutation callers.
+pub enum DependencyTargetCheck {
+    /// Refuse a protected target and one that reads as a security report.
     Enforce,
-    /// Skip keyword triage for `/audit-epic`, whose evidence may discuss security work.
+    /// Refuse a protected target, but skip keyword security triage: the edges
+    /// of an epic, whose leaves may discuss security work, and an edge the
+    /// operator named directly.
     SkipKeywordTriage,
+    /// Check nothing: the operation itself just created the target, or holds
+    /// its lifecycle, so the protection would only refuse its owner.
+    OwnTarget,
+}
+
+/// Report whether an issue reads as a security report, by label or keyword.
+pub(crate) fn dependency_target_is_security_sensitive<'a>(
+    labels: &[String],
+    texts: impl IntoIterator<Item = &'a str>,
+) -> bool {
+    labels
+        .iter()
+        .any(|label| matches!(label.to_lowercase().as_str(), "security" | "vulnerability"))
+        || texts.into_iter().any(contains_security_term)
 }
 
 /// Outcome of an idempotent sub-issue add or remove.
@@ -698,7 +718,7 @@ pub struct DependencyEdge<'a> {
     /// Exact target timestamp required for a triage-controlled mutation.
     pub expected_updated_at: Option<&'a str>,
     /// Whether the target and its comments require keyword security triage.
-    pub security_check: DependencySecurityCheck,
+    pub target_check: DependencyTargetCheck,
 }
 
 /// One native parent-to-sub-issue edge to add or remove.
@@ -1782,9 +1802,7 @@ impl OctocrabGitHubService {
                 updated_at: current_target.map(|target| target.updated_at),
             });
         }
-        let before_target = self
-            .dependency_target_precondition(cancellation, edge)
-            .await?;
+        let before_target = self.dependency_target_checked(cancellation, edge).await?;
         let uri = format!(
             "/repos/{}/{}/issues/{}/dependencies/blocked_by",
             edge.owner, edge.repo, edge.client_issue,
@@ -1826,9 +1844,7 @@ impl OctocrabGitHubService {
                 updated_at: current_target.map(|target| target.updated_at),
             });
         }
-        let before_target = self
-            .dependency_target_precondition(cancellation, edge)
-            .await?;
+        let before_target = self.dependency_target_checked(cancellation, edge).await?;
         let uri = format!(
             "/repos/{}/{}/issues/{}/dependencies/blocked_by/{}",
             edge.owner, edge.repo, edge.client_issue, edge.blocker_id,
@@ -2159,26 +2175,52 @@ impl OctocrabGitHubService {
         cancellation: &dyn ProcessCancellation,
         edge: DependencyEdge<'_>,
     ) -> Result<Option<DependencyTarget>, GitHubOperationError> {
-        let Some(expected_updated_at) = edge.expected_updated_at else {
+        if edge.expected_updated_at.is_none() {
             return Ok(None);
-        };
-        let expected_updated_at = normalize_utc_rfc3339_timestamp(expected_updated_at).ok_or(
-            GitHubOperationError::Malformed("expected dependency updated_at"),
-        )?;
+        }
+        self.dependency_target_checked(cancellation, edge).await
+    }
+
+    /// Recheck the target right before a write: its freshness when the caller
+    /// supplied a timestamp, and its protection in every case. Returns the
+    /// target only for a freshness-checked call, whose receipt needs it.
+    async fn dependency_target_checked(
+        &self,
+        cancellation: &dyn ProcessCancellation,
+        edge: DependencyEdge<'_>,
+    ) -> Result<Option<DependencyTarget>, GitHubOperationError> {
+        if edge.expected_updated_at.is_none()
+            && edge.target_check == DependencyTargetCheck::OwnTarget
+        {
+            return Ok(None);
+        }
+        let expected_updated_at = edge
+            .expected_updated_at
+            .map(|expected| {
+                normalize_utc_rfc3339_timestamp(expected).ok_or(GitHubOperationError::Malformed(
+                    "expected dependency updated_at",
+                ))
+            })
+            .transpose()?;
         let target = self.dependency_target(cancellation, edge).await?;
-        if target.updated_at != expected_updated_at {
+        if expected_updated_at
+            .as_ref()
+            .is_some_and(|expected| *expected != target.updated_at)
+        {
             return Err(GitHubOperationError::StaleDependencyTarget);
         }
-        if target_has_protected_lifecycle_state(&target) {
+        if edge.target_check != DependencyTargetCheck::OwnTarget
+            && target_has_protected_lifecycle_state(&target)
+        {
             return Err(GitHubOperationError::ProtectedDependencyTarget);
         }
-        if edge.security_check == DependencySecurityCheck::Enforce {
+        if edge.target_check == DependencyTargetCheck::Enforce {
             let comments = self.dependency_comments(cancellation, edge).await?;
             if target_has_security_content(&target, &comments) {
                 return Err(GitHubOperationError::SecuritySensitiveDependencyTarget);
             }
         }
-        Ok(Some(target))
+        Ok(expected_updated_at.map(|_| target))
     }
 
     async fn dependency_target(
@@ -2865,15 +2907,12 @@ fn parse_dependency_comments(
 }
 
 fn target_has_security_content(target: &DependencyTarget, comments: &[String]) -> bool {
-    target
-        .labels
-        .iter()
-        .any(|label| matches!(label.to_lowercase().as_str(), "security" | "vulnerability"))
-        || contains_security_term(&target.title)
-        || contains_security_term(&target.body)
-        || comments
-            .iter()
-            .any(|comment| contains_security_term(comment))
+    dependency_target_is_security_sensitive(
+        &target.labels,
+        [target.title.as_str(), target.body.as_str()]
+            .into_iter()
+            .chain(comments.iter().map(String::as_str)),
+    )
 }
 
 fn contains_security_term(text: &str) -> bool {
@@ -4159,7 +4198,7 @@ mod tests {
 mod service_tests {
     use super::{
         AuditRunsService, DependencyEdge, DependencyMutation, DependencyMutationReceipt,
-        DependencyRef, DependencySecurityCheck, GitHubOperationError, LiveMutationRequest,
+        DependencyRef, DependencyTargetCheck, GitHubOperationError, LiveMutationRequest,
         MERGE_QUEUE_READBACK_ATTEMPTS, MergeStateStatus, Mergeable, OctocrabGitHubService,
         PullRequestEdit, PullRequestMerge, PullRequestMergeMethod, PullRequestMergeResult,
         PullRequestQueueResult as QR, PullRequestSpec, PullRequestState, ReleasePlanningService,
@@ -5197,7 +5236,7 @@ mod service_tests {
                         client_issue: 5,
                         blocker_id: 222,
                         expected_updated_at: None,
-                        security_check: DependencySecurityCheck::Enforce,
+                        target_check: DependencyTargetCheck::OwnTarget,
                     },
                 )
                 .await;
@@ -5562,7 +5601,7 @@ mod service_tests {
             client_issue: 5,
             blocker_id: 222,
             expected_updated_at: None,
-            security_check: DependencySecurityCheck::Enforce,
+            target_check: DependencyTargetCheck::Enforce,
         };
 
         let (present, server) = stub_service(vec![(
@@ -5622,7 +5661,7 @@ mod service_tests {
             client_issue: 5,
             blocker_id: 222,
             expected_updated_at: Some("2026-07-12T10:00:00Z"),
-            security_check: DependencySecurityCheck::Enforce,
+            target_check: DependencyTargetCheck::Enforce,
         };
         let receipt = service
             .add_blocked_by(&Cancellation::new(), &operator_request(), edge)
@@ -5661,7 +5700,7 @@ mod service_tests {
             client_issue: 5,
             blocker_id: 222,
             expected_updated_at: Some("2026-07-12T10:00:00Z"),
-            security_check: DependencySecurityCheck::Enforce,
+            target_check: DependencyTargetCheck::Enforce,
         };
         assert_eq!(
             service
@@ -5779,7 +5818,7 @@ mod service_tests {
             client_issue: 5,
             blocker_id: 222,
             expected_updated_at: Some("2026-07-12T10:00:00Z"),
-            security_check: DependencySecurityCheck::Enforce,
+            target_check: DependencyTargetCheck::Enforce,
         };
         let receipt = service
             .add_blocked_by(&Cancellation::new(), &operator_request(), edge)
@@ -5823,7 +5862,7 @@ mod service_tests {
             client_issue: 5,
             blocker_id: 222,
             expected_updated_at: Some("2026-07-12T10:00:00Z"),
-            security_check: DependencySecurityCheck::Enforce,
+            target_check: DependencyTargetCheck::Enforce,
         };
         let error = service
             .add_blocked_by(&Cancellation::new(), &operator_request(), edge)
@@ -5871,7 +5910,7 @@ mod service_tests {
             client_issue: 5,
             blocker_id: 222,
             expected_updated_at: Some("2026-07-12T10:00:00Z"),
-            security_check: DependencySecurityCheck::SkipKeywordTriage,
+            target_check: DependencyTargetCheck::SkipKeywordTriage,
         };
         let receipt = service
             .add_blocked_by(&Cancellation::new(), &operator_request(), edge)
@@ -5905,7 +5944,7 @@ mod service_tests {
             client_issue: 5,
             blocker_id: 222,
             expected_updated_at: Some("2026-07-12T10:00:00Z"),
-            security_check: DependencySecurityCheck::Enforce,
+            target_check: DependencyTargetCheck::Enforce,
         };
 
         let (malformed, server) =
@@ -5966,7 +6005,7 @@ mod service_tests {
             client_issue: 5,
             blocker_id: 222,
             expected_updated_at: Some("2026-07-12T10:00:00Z"),
-            security_check: DependencySecurityCheck::Enforce,
+            target_check: DependencyTargetCheck::Enforce,
         };
         assert_eq!(
             service
@@ -5992,7 +6031,7 @@ mod service_tests {
             client_issue: 5,
             blocker_id: 222,
             expected_updated_at: Some("2026-07-12T10:00:00Z"),
-            security_check: DependencySecurityCheck::Enforce,
+            target_check: DependencyTargetCheck::Enforce,
         };
         assert_eq!(
             service
@@ -6028,7 +6067,7 @@ mod service_tests {
             client_issue: 5,
             blocker_id: 222,
             expected_updated_at: None,
-            security_check: DependencySecurityCheck::Enforce,
+            target_check: DependencyTargetCheck::Enforce,
         };
         let (service, server) = stub_service(vec![(200, String::from("[]"))]);
         let authorized = operator_request();

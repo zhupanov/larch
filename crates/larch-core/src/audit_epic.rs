@@ -9,7 +9,7 @@ use crate::timestamp::parse_rfc3339_with_offset;
 use crate::{
     OrderedJson, bounded_ascii_identifier,
     gitlab::{GitLabProjectPath, GitLabReference},
-    issue::{first_line_opens_leaf, first_line_opens_new_leaf},
+    issue::{PLAN_MARKER, first_line_opens_leaf, first_line_opens_new_leaf, opens_larch_marker},
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
@@ -1547,7 +1547,7 @@ fn diagnose_leaf_draft(
             title: leaf.title.clone(),
         });
     }
-    if leaf.body.contains("<!-- larch:plan") {
+    if opens_larch_marker(&leaf.body, PLAN_MARKER) {
         return Err(AuditProposalViolation::LeafPlanMarker {
             leaf: leaf_index,
             title: leaf.title.clone(),

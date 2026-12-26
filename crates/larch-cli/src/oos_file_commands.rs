@@ -29,7 +29,7 @@ use std::{
 };
 
 use jiff::Timestamp;
-use larch_adapters::github::{IssueMutationOwner, LiveMutationRequest};
+use larch_adapters::github::{DependencyTargetCheck, IssueMutationOwner, LiveMutationRequest};
 use larch_core::{
     AcceptedBlock, AcceptedSource, FILE_CONFLICT_DEFAULT_CLUSTER_CAP,
     FILE_CONFLICT_DEFAULT_GLOBAL_CAP, FiledIssue, GitHubLabelCreate, GitHubRepositoryRef,
@@ -275,6 +275,7 @@ impl FilingGateway for LiveFiling {
             Self::repository(repo)?,
             client,
             blocker,
+            DependencyTargetCheck::OwnTarget,
             EdgeAuthorization::Session {
                 context_file: &self.context_file,
                 run_id: &self.run_id,

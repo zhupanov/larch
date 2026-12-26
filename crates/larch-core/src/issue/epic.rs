@@ -26,6 +26,7 @@ use crate::{
     },
     forge::{EpicRef, Forge},
     gitlab::{GitLabReference, escape_quick_actions as gitlab_escape_quick_actions},
+    issue::body::{PLAN_MARKER, opens_larch_marker},
     issue::{
         DONE_PREFIX, EPIC_PREFIX, IMPLEMENTING_PREFIX, UMBRELLA_PREFIX,
         input::{InputMode, parse_issue_input},
@@ -62,8 +63,6 @@ pub const CHIEF_EPIC_TITLE_PREFIXES: [&str; 2] = ["[CHIEF UMBRELLA] ", "[CHIEF E
 pub const ADOPTED_UMBRELLA_SOURCE: &str = "adopted-umbrella";
 /// Snapshot source value for an external epic accepted for first adoption.
 pub const ADOPTED_EPIC_SOURCE: &str = "adopted-epic";
-/// Marker that proves a body carries an implementation plan block.
-const PLAN_BLOCK_TOKEN: &str = "<!-- larch:plan";
 /// Title prefix reserved for a pull request the epic flow cannot convert.
 const PULL_REQUEST_PREFIX: &str = "[PR]";
 /// The two managed lifecycle titles the prepared-partition carve-out accepts.
@@ -579,7 +578,7 @@ pub fn classify_epic_source(
         return Err(INCOMPATIBLE_MANAGED_PARTITION);
     }
     if title.starts_with(PULL_REQUEST_PREFIX)
-        || (body.contains(PLAN_BLOCK_TOKEN) && !managed_partition && !compatible_epic)
+        || (opens_larch_marker(body, PLAN_MARKER) && !managed_partition && !compatible_epic)
     {
         return Err(INCOMPATIBLE_INPUT);
     }

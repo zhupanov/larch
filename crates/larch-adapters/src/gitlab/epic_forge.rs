@@ -5,6 +5,7 @@
 //! is never blocked by its leaves: [`require_closable`] guards the close.
 
 use super::GitLabClient;
+use crate::github::{DependencyTargetCheck, dependency_target_is_security_sensitive};
 use larch_core::{
     ProcessCancellation,
     epic_forge::{
@@ -14,17 +15,20 @@ use larch_core::{
     },
     forge::{EpicChildRef, EpicRef},
     gitlab::{
-        GitLabCloser, GitLabIssueLinkType, GitLabLinkedWorkItem, GitLabNamespacePath,
-        GitLabProjectPath, GitLabReference, GitLabState, GitLabStateEventInput, GitLabWorkItem,
-        GitLabWorkItemId, GitLabWorkItemState, GitLabWorkItemType, GitLabWorkItemUpdate, parse_iid,
+        GitLabCloser, GitLabIssueLinkType, GitLabLifecycleConfig, GitLabLinkedWorkItem,
+        GitLabNamespacePath, GitLabProjectPath, GitLabReference, GitLabState,
+        GitLabStateEventInput, GitLabWorkItem, GitLabWorkItemId, GitLabWorkItemState,
+        GitLabWorkItemType, GitLabWorkItemUpdate, parse_iid,
     },
-    redact_issue_text_outbound,
+    is_protected_dependency_target, redact_issue_text_outbound,
 };
 
 /// The GitLab epic forge over one client.
 pub struct GitLabEpicForge<'a> {
     client: &'a GitLabClient,
     group: Option<GitLabNamespacePath>,
+    lifecycle: Option<GitLabLifecycleConfig>,
+    target_check: DependencyTargetCheck,
 }
 
 impl<'a> GitLabEpicForge<'a> {
@@ -34,7 +38,80 @@ impl<'a> GitLabEpicForge<'a> {
         Self {
             client,
             group: None,
+            lifecycle: None,
+            target_check: DependencyTargetCheck::SkipKeywordTriage,
         }
+    }
+
+    /// Bind the configured lifecycle names, which every checked blocker write
+    /// reads its target by. A forge without them refuses such a write.
+    #[must_use]
+    pub fn with_lifecycle(mut self, lifecycle: GitLabLifecycleConfig) -> Self {
+        self.lifecycle = Some(lifecycle);
+        self
+    }
+
+    /// Recheck the target of a blocker write as `target_check` says.
+    #[must_use]
+    pub const fn with_target_check(mut self, target_check: DependencyTargetCheck) -> Self {
+        self.target_check = target_check;
+        self
+    }
+
+    /// Refuse a blocker write whose target is protected, by the policy GitHub's
+    /// dependency writes apply. The lifecycle is the configured status where
+    /// the item has the status widget, and the configured labels otherwise.
+    async fn check_target(
+        &self,
+        leaf: &EpicChildRef,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<(), EpicForgeError> {
+        if self.target_check == DependencyTargetCheck::OwnTarget {
+            return Ok(());
+        }
+        let refuse = |detail: &str| {
+            Err(EpicForgeError::new(
+                EpicForgeErrorKind::Conflict,
+                format!("{leaf} {detail}"),
+            ))
+        };
+        let Some(lifecycle) = &self.lifecycle else {
+            return refuse("has no configured lifecycle to check");
+        };
+        let (project, iid) = child_parts(leaf)?;
+        let item = self
+            .client
+            .work_item(project.as_namespace(), iid, cancellation)
+            .await?;
+        let Ok(state) = lifecycle.lifecycle_of(&item) else {
+            return refuse("carries both lifecycle labels");
+        };
+        let (Some(body), Some(labels)) = (&item.description, &item.labels) else {
+            return refuse("has no readable description or labels");
+        };
+        let labels: Vec<String> = labels.iter().map(|label| label.title.clone()).collect();
+        if state.is_managed()
+            || is_protected_dependency_target(
+                item.state == GitLabWorkItemState::Open,
+                &labels,
+                &item.title,
+                body,
+            )
+        {
+            return refuse("is protected from dependency changes");
+        }
+        if self.target_check == DependencyTargetCheck::Enforce {
+            let notes = self.client.issue_notes(project, iid, cancellation).await?;
+            if dependency_target_is_security_sensitive(
+                &labels,
+                [item.title.as_str(), body.as_str()]
+                    .into_iter()
+                    .chain(notes.iter().map(|note| note.body.as_str())),
+            ) {
+                return refuse("is security-sensitive");
+            }
+        }
+        Ok(())
     }
 
     /// A forge whose epics live in `group` instead, so the capability probe
@@ -265,6 +342,7 @@ impl<'a> GitLabEpicForge<'a> {
                     ),
                 ));
             }
+            self.check_target(leaf, cancellation).await?;
             self.client
                 .add_linked_items(
                     leaf_id,
@@ -274,6 +352,7 @@ impl<'a> GitLabEpicForge<'a> {
                 )
                 .await?;
         } else {
+            self.check_target(leaf, cancellation).await?;
             self.client
                 .remove_linked_items(leaf_id, &[blocker_id], cancellation)
                 .await?;

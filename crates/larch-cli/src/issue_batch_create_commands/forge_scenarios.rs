@@ -19,7 +19,10 @@ pub mod issue_forge_scenarios {
             create_issue_text,
         },
     };
-    use larch_adapters::{forge::GitLabOrigin, github::OctocrabGitHubService};
+    use larch_adapters::{
+        forge::GitLabOrigin,
+        github::{DependencyTargetCheck, OctocrabGitHubService},
+    };
     use larch_core::{
         BatchCreatePlan,
         gitlab::{GitLabHost, GitLabProjectPath},
@@ -253,7 +256,7 @@ pub mod issue_forge_scenarios {
         forge.run(&served, || {
             let gateway = LiveBatchGateway::new(&options).expect("gateway");
             gateway
-                .add_blocked_by(1, 2, None)
+                .add_blocked_by(1, 2, None, DependencyTargetCheck::Enforce)
                 .expect("look up the large blocker");
             gateway
                 .cleanup(2)

@@ -44,7 +44,7 @@ pub use body::{
     NamedBlockDefect, NamedBlockError, NamedBlockSpan, NamedBlockWrite, NamedBlockWriteMode,
     PLAN_MARKER, classify_named_block, compose_named_block, is_valid_named_block_marker,
     issue_plan_marker_defect, named_block_marker_allowed, neutralize_named_block_markers,
-    parse_named_block, plan_named_block_write, strip_named_block,
+    opens_larch_marker, parse_named_block, plan_named_block_write, strip_named_block,
 };
 pub use candidates::{
     CANDIDATE_CAP, CandidateAllocation, CandidateRowDefect, CandidateRowDrop, allocate_candidates,

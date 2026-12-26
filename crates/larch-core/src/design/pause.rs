@@ -5,7 +5,9 @@ use std::collections::BTreeMap;
 use sha2::{Digest as _, Sha256};
 
 use crate::{
-    DuplicatePolicy, EmptyKeyPolicy, KvDocument, KvError, ParseOptions, WhitespacePolicy, kv_text,
+    DuplicatePolicy, EmptyKeyPolicy, KvDocument, KvError, ParseOptions, WhitespacePolicy,
+    issue::{DESIGN_PAUSE_MARKER, parse_named_block},
+    kv_text,
 };
 
 pub const DESIGN_PAUSE_START: &str = "<!-- larch:design-pause:start -->";
@@ -40,27 +42,22 @@ pub fn strip_pause_markers(body: &str) -> String {
     stripped
 }
 
-/// Parse the first pause block using the legacy last-key-wins KV grammar.
+/// Parse the live pause block using the legacy last-key-wins KV grammar.
+///
+/// The block is the one the named-block writer replaces and deletes: a marker
+/// quoted in prose or in a balanced code fence bounds nothing.
 #[must_use]
 pub fn parse_pause_marker(body: &str) -> PauseMarker {
-    let start = body.find(DESIGN_PAUSE_START);
-    let end = body.find(DESIGN_PAUSE_END);
-    let (Some(start), Some(end)) = (start, end) else {
-        return if start.is_none() && end.is_none() {
-            PauseMarker::Absent
-        } else {
-            PauseMarker::Malformed
-        };
+    let payload = match parse_named_block(body, DESIGN_PAUSE_MARKER) {
+        Ok(Some(payload)) => payload,
+        Ok(None) => return PauseMarker::Absent,
+        Err(_defect) => return PauseMarker::Malformed,
     };
-    if end < start {
-        return PauseMarker::Malformed;
-    }
-    let payload = &body[start + DESIGN_PAUSE_START.len()..end];
     let mut options = ParseOptions::legacy();
     options.empty_keys = EmptyKeyPolicy::Skip;
     options.key_whitespace = WhitespacePolicy::Trim;
     options.value_whitespace = WhitespacePolicy::Trim;
-    KvDocument::parse(payload, options).map_or(PauseMarker::Malformed, |document| {
+    KvDocument::parse(&payload, options).map_or(PauseMarker::Malformed, |document| {
         let values = document.select(DuplicatePolicy::Last);
         if values.is_empty() {
             PauseMarker::Malformed
@@ -174,6 +171,30 @@ pub fn valid_pause_step(step: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_quoted_pause_block_never_stands_in_for_the_live_one() {
+        let block = |step: &str| format!("{DESIGN_PAUSE_START}\nSTEP={step}\n{DESIGN_PAUSE_END}\n");
+        let fenced = format!("```\n{}```\n", block("9"));
+        let step = |body: &str| match parse_pause_marker(body) {
+            PauseMarker::Present(values) => values.get("STEP").cloned(),
+            PauseMarker::Absent | PauseMarker::Malformed => None,
+        };
+        assert_eq!(
+            step(&format!("{fenced}{}", block("2"))).as_deref(),
+            Some("2")
+        );
+        assert_eq!(step(&block("2")).as_deref(), Some("2"));
+        assert_eq!(parse_pause_marker(&fenced), PauseMarker::Absent);
+        assert_eq!(
+            parse_pause_marker(&format!("quotes `{DESIGN_PAUSE_START}` in prose")),
+            PauseMarker::Absent
+        );
+        assert_eq!(
+            parse_pause_marker(&format!("{DESIGN_PAUSE_START}\nSTEP=2\n")),
+            PauseMarker::Malformed
+        );
+    }
 
     #[test]
     fn marker_parse_is_last_wins_and_strip_preserves_final_lf() {

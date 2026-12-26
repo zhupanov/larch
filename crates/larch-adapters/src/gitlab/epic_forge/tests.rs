@@ -121,6 +121,7 @@ mod gitlab_epic_forge_tests {
                 "workItemType": { "name": item.kind },
                 "widgets": [
                     { "type": "DESCRIPTION", "description": item.description },
+                    { "type": "LABELS", "labels": { "nodes": [] } },
                     { "type": "HIERARCHY", "parent": item.parent.map(|parent| json!({ "id": gid(parent) })) },
                     { "type": "NOTES" },
                 ],
@@ -402,7 +403,8 @@ mod gitlab_epic_forge_tests {
     async fn the_gitlab_epic_forge_passes_the_shared_scenarios() {
         let world = EpicScenarioWorld::gitlab();
         let (model, stub, client) = start(Model::seeded()).await;
-        let forge = GitLabEpicForge::new(&client);
+        let forge = GitLabEpicForge::new(&client)
+            .with_lifecycle(larch_core::gitlab::GitLabLifecycleConfig::default());
         run_epic_forge_scenarios(&forge, &world).await;
         let model = model.lock().expect("model");
         // GitLab never makes a leaf block its epic: the only link is between leaves,
@@ -417,7 +419,8 @@ mod gitlab_epic_forge_tests {
     async fn the_gitlab_epic_forge_refuses_personal_namespaces_and_non_epics() {
         let world = EpicScenarioWorld::gitlab();
         let (model, stub, client) = start(Model::seeded()).await;
-        let forge = GitLabEpicForge::new(&client);
+        let forge = GitLabEpicForge::new(&client)
+            .with_lifecycle(larch_core::gitlab::GitLabLifecycleConfig::default());
         let cancel = &NeverCancelled;
         let EpicRef::GitLab { group, .. } = &world.epic else {
             unreachable!("gitlab world");
@@ -490,7 +493,8 @@ mod gitlab_epic_forge_tests {
         seeded.insert(task);
         seeded.insert(Item::epic(10, "Empty"));
         let (model, stub, client) = start(seeded).await;
-        let forge = GitLabEpicForge::new(&client);
+        let forge = GitLabEpicForge::new(&client)
+            .with_lifecycle(larch_core::gitlab::GitLabLifecycleConfig::default());
         let cancel = &NeverCancelled;
         let project = larch_core::gitlab::GitLabProjectPath::parse("g/p").expect("project");
         let item = |iid| EpicChildRef::GitLab {
