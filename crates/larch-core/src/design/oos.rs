@@ -756,4 +756,21 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    fn a_quoted_receipt_leaves_the_design_record_unfiled() {
+        let quoted = "### OOS_1: a\n- **Description**: d\n```\n- **Filed URL**: https://github.com/o/r/issues/1\n```\n";
+        assert_eq!(super::design_oos_unfiled(quoted), quoted);
+        let filed = "### OOS_1: a\n- **Filed URL**: https://github.com/o/r/issues/1\n";
+        assert_eq!(super::design_oos_unfiled(filed), "");
+    }
+
+    #[test]
+    fn a_quoted_tally_never_promotes_a_rejected_pool_record() {
+        let pool = "### OOS_1: a\nVote tally: Result=accepted Fileable=true\n\
+                    Vote tally: Result=rejected Fileable=false\n";
+        assert_eq!(super::design_oos_promote_pool("", pool), "");
+        let accepted = "### OOS_1: a\nVote tally: Result=accepted Fileable=true\n";
+        assert_eq!(super::design_oos_promote_pool("", accepted), accepted);
+    }
 }

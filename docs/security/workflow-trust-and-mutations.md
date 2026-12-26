@@ -1349,7 +1349,8 @@ creation until private disposition completes.
 
 Public-boundary classifiers recognize these structured security signals:
 
-- an unfenced canonical `focus-area=security` token;
+- an unfenced canonical `focus-area=security` token anywhere in the block,
+  heading included;
 - a dedicated line-start `focus-area` field whose value begins with `security`,
   including values such as `security-hardening` and supported markup or
   separator variants;
@@ -1359,8 +1360,21 @@ Public-boundary classifiers recognize these structured security signals:
 Canonical tokens that appear only inside inline code or triple-backtick fences
 are meta-discussion, not a security route. A later prose heading that merely
 contains `[security]` is not an opening tag. External implementer manifests use
-the same dedicated-field predicate after sanitization. A security-looking title
-alone does not route a manifest item.
+the same classifier, before and after sanitization. A title that opens with
+`[security]` routes a manifest item privately; other security-looking titles do
+not.
+
+Fences are read by one shared scan. A record file that ends inside a code fence
+is undecidable, so nothing is published from it and its text is kept in the
+sidecar. The filing driver screens the combined batch, and then every final
+title and body part after capping, sanitizing, and splitting, before the first
+issue is created. A flagged unit holds the whole pass, because its sources are
+unknown. After the private disposition of a held pass, add
+`- **focus-area**: security` to each accepted record that must stay private,
+close any open fence, clear the sidecar, and run `scripts/larch.sh oos file`
+again so the remaining records are filed. Design preparation removes private
+records from a mixed batch, keeps them in the design sidecar, and refuses an
+unclosed fence.
 
 Classifier failure is private by default. It must never fall back to the public
 OOS path. Manifest materialization and private-sidecar routing are Rust-owned by

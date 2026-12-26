@@ -14,18 +14,19 @@ use larch_adapters::{
 };
 use larch_core::{
     BlockBoundary, CrStrip, DuplicatePolicy, FILE_CONFLICT_DEFAULT_CLUSTER_CAP,
-    FILE_CONFLICT_DEFAULT_GLOBAL_CAP, OosItemKind, apply_issue_cap, count_non_security_blocks,
-    design_oos_annotate, design_oos_has_filed_urls, design_oos_has_priority,
-    design_oos_identity_signature, design_oos_priority_map, design_oos_promote_pool,
-    design_oos_recover_accepted, design_oos_unfiled, parse_design_oos_issue_output,
-    parse_issue_input, parse_oos_blocks, plan_file_conflict_deps, render_deps_tsv, select_kv_bytes,
+    FILE_CONFLICT_DEFAULT_GLOBAL_CAP, OosItemKind, apply_issue_cap, design_oos_annotate,
+    design_oos_has_filed_urls, design_oos_has_priority, design_oos_identity_signature,
+    design_oos_priority_map, design_oos_promote_pool, design_oos_recover_accepted,
+    design_oos_split_private, design_oos_unfiled, has_unclosed_fence,
+    parse_design_oos_issue_output, parse_issue_input, parse_oos_blocks, plan_file_conflict_deps,
+    private_records, render_deps_tsv, select_kv_bytes,
 };
 
 use crate::{
     argparse_compat::parse_with_flags,
     issue_mutation_support::{authorization_request, authorized},
     launcher_support::read_optional_confined_checked,
-    oos_commands::{conflict_cap, issue_cap_value},
+    oos_commands::{SECURITY_SIDECAR_FILE, conflict_cap, issue_cap_value, with_private_entries},
     oos_file_commands::{apply_priority_label, ensure_priority_label},
     run_log_entry_commands::append_execution_issue_filtered,
 };
@@ -503,12 +504,28 @@ fn load_filing_status(design: &TemporaryRoot) -> (usize, usize, usize) {
     )
 }
 
+/// Report whether every publishable record of the accepted file is filed.
+fn nothing_left_to_file(accepted: &str) -> bool {
+    design_oos_split_private(&design_oos_unfiled(accepted))
+        .0
+        .is_empty()
+}
+
+/// Keep `entries` in the design sidecar, or refuse with the command's own code.
+fn keep_private(design: &TemporaryRoot, entries: &[String]) -> Result<(), u8> {
+    let path = design.path().join(SECURITY_SIDECAR_FILE);
+    let existing = command_read(design, &path, "design file-oos-prepare")?;
+    with_private_entries(&existing, entries).map_or(Ok(()), |text| {
+        command_write(design, &path, &text, "design file-oos-prepare")
+    })
+}
+
 fn sentinel_handled(design: &TemporaryRoot, issue: &str) -> Result<bool, String> {
     let accepted_path = design.path().join(ACCEPTED_FILE);
     let sentinel_path = design.path().join(SENTINEL_FILE);
     let accepted = read_or_empty(design, &accepted_path)?;
     if file_nonempty(&sentinel_path) {
-        if design_oos_unfiled(&accepted).trim().is_empty() {
+        if nothing_left_to_file(&accepted) {
             println!("FILE_DESIGN_OOS_STATUS=skip-sentinel");
             return Ok(true);
         }
@@ -516,7 +533,7 @@ fn sentinel_handled(design: &TemporaryRoot, issue: &str) -> Result<bool, String>
     }
     let (created, failed, deduplicated) = load_filing_status(design);
     if failed == 0 && created + deduplicated > 0 {
-        if design_oos_unfiled(&accepted).trim().is_empty() {
+        if nothing_left_to_file(&accepted) {
             println!("FILE_DESIGN_OOS_STATUS=skip-already-filed-sentinel");
             println!(
                 "WARN=file-design-oos prepare: oos-issue-sentinel present (ISSUES_CREATED={created} ISSUES_DEDUPLICATED={deduplicated}) but oos-issues-created.md absent; skipping re-file"
@@ -551,7 +568,7 @@ fn sentinel_handled(design: &TemporaryRoot, issue: &str) -> Result<bool, String>
         let recovered = design_oos_recover_accepted(&accepted, &sentinel)
             .ok_or_else(|| "recover_oos_accepted_from_sentinel_urls failed".to_owned())?;
         write_text(design, &accepted_path, &recovered)?;
-        if design_oos_unfiled(&recovered).trim().is_empty() {
+        if nothing_left_to_file(&recovered) {
             return Ok(true);
         }
         Err("recover_oos_accepted_from_sentinel_urls failed".to_owned())
@@ -619,6 +636,9 @@ fn prepare(arguments: &[OsString]) -> u8 {
     {
         return 2;
     }
+    if let Err(code) = screen_accepted(&design, &promoted) {
+        return code;
+    }
     match sentinel_handled(&design, &issue) {
         Ok(true) => return 0,
         Ok(false) => {}
@@ -637,6 +657,39 @@ fn prepare(arguments: &[OsString]) -> u8 {
     prepare_batch(&design, &parsed.repo, &accepted)
 }
 
+/// Keep every private record of the accepted file before anything is prepared.
+///
+/// A file that ends inside a code fence is undecidable, so it is kept whole and
+/// refused.
+fn screen_accepted(design: &TemporaryRoot, accepted: &str) -> Result<(), u8> {
+    if has_unclosed_fence(accepted) {
+        remove_batch_inputs(design)?;
+        keep_private(design, &[format!("{}\n", accepted.trim_end_matches('\n'))])?;
+        eprintln!(
+            "design file-oos-prepare: {ACCEPTED_FILE} ends inside a code fence it never closes; kept in {SECURITY_SIDECAR_FILE}, nothing prepared for filing"
+        );
+        return Err(2);
+    }
+    let (_public, private) = design_oos_split_private(&design_oos_unfiled(accepted));
+    let entries: Vec<String> = private.iter().map(|block| format!("{block}\n")).collect();
+    keep_private(design, &entries)
+}
+
+/// Remove the batch files an earlier preparation left behind.
+fn remove_batch_inputs(design: &TemporaryRoot) -> Result<(), u8> {
+    for name in [COMBINED_FILE, DEPS_FILE, ORDER_FILE] {
+        let path = design.path().join(name);
+        if let Err(error) = remove(design, &path) {
+            eprintln!(
+                "design file-oos-prepare: could not remove {}: {error}",
+                path.display()
+            );
+            return Err(2);
+        }
+    }
+    Ok(())
+}
+
 fn conflict_caps() -> Result<(usize, usize), String> {
     let cluster = conflict_cap(
         "OOS_FILE_CONFLICT_CLUSTER_CAP",
@@ -653,18 +706,12 @@ fn prepare_batch(design: &TemporaryRoot, repo: &str, accepted: &str) -> u8 {
     let combined_path = design.path().join(COMBINED_FILE);
     let deps_path = design.path().join(DEPS_FILE);
     let order_path = design.path().join(ORDER_FILE);
-    for path in [&combined_path, &deps_path, &order_path] {
-        if let Err(error) = remove(design, path) {
-            eprintln!(
-                "design file-oos-prepare: could not remove {}: {error}",
-                path.display()
-            );
-            return 2;
-        }
+    if let Err(code) = remove_batch_inputs(design) {
+        return code;
     }
-    let unfiled = design_oos_unfiled(accepted);
-    if unfiled.trim().is_empty() {
-        println!("FILE_DESIGN_OOS_STATUS=skip-no-items");
+    let (unfiled, private) = design_oos_split_private(&design_oos_unfiled(accepted));
+    if unfiled.is_empty() && !private.is_empty() {
+        println!("FILE_DESIGN_OOS_STATUS=skip-all-security");
         return 0;
     }
     let headers = parse_oos_blocks(&unfiled, BlockBoundary::OosHeading)
@@ -675,20 +722,6 @@ fn prepare_batch(design: &TemporaryRoot, repo: &str, accepted: &str) -> u8 {
     if headers.is_empty() {
         println!("FILE_DESIGN_OOS_STATUS=skip-no-items");
         return 0;
-    }
-    if count_non_security_blocks(&unfiled) == 0 {
-        println!("FILE_DESIGN_OOS_STATUS=skip-all-security");
-        return 0;
-    }
-    if command_write(
-        design,
-        &order_path,
-        &format!("{}\n", headers.join("\n")),
-        "design file-oos-prepare",
-    )
-    .is_err()
-    {
-        return 2;
     }
     let cap = match issue_cap_value() {
         Ok(value) => value,
@@ -707,6 +740,26 @@ fn prepare_batch(design: &TemporaryRoot, repo: &str, accepted: &str) -> u8 {
             return 2;
         }
     };
+    let flagged = private_records(&capped);
+    if !flagged.is_empty() {
+        if let Err(code) = keep_private(design, &flagged) {
+            return code;
+        }
+        eprintln!(
+            "design file-oos-prepare: the capped batch carries security-routed text; kept in {SECURITY_SIDECAR_FILE}, nothing prepared for filing"
+        );
+        return 2;
+    }
+    if command_write(
+        design,
+        &order_path,
+        &format!("{}\n", headers.join("\n")),
+        "design file-oos-prepare",
+    )
+    .is_err()
+    {
+        return 2;
+    }
     if command_write(design, &combined_path, &capped, "design file-oos-prepare").is_err() {
         return 2;
     }
@@ -1349,6 +1402,63 @@ mod tests {
         fs::write(root.path().join(SENTINEL_FILE), "stale\n").expect("sentinel");
         assert!(!sentinel_handled(&resolved(&root), "").expect("stale state"));
         assert!(!root.path().join(SENTINEL_FILE).exists());
+    }
+
+    #[test]
+    fn prepare_keeps_private_records_out_of_a_mixed_batch() {
+        let root = TempDir::new().expect("tmpdir");
+        let private = "### OOS_1: Token leak\n- **Description**: d\n- **focus-area**: security\n";
+        let accepted = format!("{private}\n### OOS_2: Ordinary\n- **Description**: public\n");
+        fs::write(root.path().join(ACCEPTED_FILE), &accepted).expect("accepted");
+        let read = |name: &str| fs::read_to_string(root.path().join(name)).unwrap_or_default();
+        for _rerun in 0..2 {
+            assert_eq!(prepare(&args(&root, &[])), 0);
+            assert_eq!(read(ORDER_FILE), "2\n");
+            assert!(read(COMBINED_FILE).contains("### OOS_2: Ordinary"));
+            assert!(!read(COMBINED_FILE).contains("Token leak"));
+            assert_eq!(read(super::SECURITY_SIDECAR_FILE), private);
+        }
+
+        fs::write(
+            root.path().join(ACCEPTED_FILE),
+            format!("{accepted}- **Filed URL**: https://github.com/o/r/issues/9\n"),
+        )
+        .expect("annotated");
+        fs::write(
+            root.path().join(super::SENTINEL_FILE),
+            "https://github.com/o/r/issues/9\n",
+        )
+        .expect("sentinel");
+        assert_eq!(prepare(&args(&root, &[])), 0);
+        assert!(root.path().join(super::SENTINEL_FILE).is_file());
+    }
+
+    #[test]
+    fn prepare_refuses_an_unclosed_fence_and_keeps_it_privately() {
+        let root = TempDir::new().expect("tmpdir");
+        let accepted = "### OOS_1: First\n- **Description**: d\n```\nopen\n";
+        fs::write(root.path().join(ACCEPTED_FILE), accepted).expect("accepted");
+        fs::write(root.path().join(COMBINED_FILE), "stale").expect("stale");
+        assert_eq!(prepare(&args(&root, &[])), 2);
+        assert!(!root.path().join(COMBINED_FILE).exists());
+        assert!(!root.path().join(ORDER_FILE).exists());
+        assert_eq!(
+            fs::read_to_string(root.path().join(super::SECURITY_SIDECAR_FILE)).expect("sidecar"),
+            accepted
+        );
+    }
+
+    #[test]
+    fn prepare_files_a_crlf_record_that_only_quotes_a_security_field() {
+        let root = TempDir::new().expect("tmpdir");
+        fs::write(
+            root.path().join(ACCEPTED_FILE),
+            "### OOS_1: Quote\r\n- **Description**: d\r\n```\r\n- focus-area: security\r\n```\r\n",
+        )
+        .expect("accepted");
+        assert_eq!(prepare(&args(&root, &[])), 0);
+        assert!(root.path().join(COMBINED_FILE).is_file());
+        assert!(!root.path().join(super::SECURITY_SIDECAR_FILE).exists());
     }
 
     #[test]

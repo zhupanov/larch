@@ -245,13 +245,20 @@ impl ManifestObservation {
     }
 }
 
-/// Return the identity of every OOS record in `text`, ordinals excluded.
+/// Return the title and description identity of every OOS record in `text`.
+///
+/// The other fields are left out, so an observation another writer already
+/// recorded without them is still the same one.
 #[must_use]
 pub fn existing_oos_identities(text: &str) -> Vec<String> {
     parse_oos_blocks(text, BlockBoundary::OosHeading)
         .into_iter()
         .filter(|block| block.kind == OosItemKind::Oos)
-        .map(|block| oos_block_identity(&block.block))
+        .map(|block| {
+            let items = parse_issue_input(&block.block).items;
+            let body = items.first().map_or("", |item| item.body.as_str());
+            oos_block_identity(&format!("### OOS_1: {}\n{body}", block.title))
+        })
         .collect()
 }
 
@@ -395,6 +402,9 @@ fn aggregate_block(seq: usize, items: &[CapRecord], cap: usize) -> String {
             let normalized = normalize_rollup_text(&item.title);
             if normalized.is_empty() {
                 "(no title)".to_owned()
+            } else if is_security_block_text(&normalized) {
+                // Dropping the backticks turned a quoted routing token live.
+                "(title quotes a routing token; see the heading below)".to_owned()
             } else {
                 normalized
             }

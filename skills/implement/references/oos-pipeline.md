@@ -44,17 +44,21 @@ The design artifact resolves from `$DESIGN_TMPDIR/oos-accepted-design.md` when t
 
 External implementer `oos_observations[]` reach the main-agent artifact through the Rust `oos materialize-manifest` owner. Prompt-side code must not parse the manifest JSON.
 
-Security-routed observations remain in `$IMPLEMENT_TMPDIR/security-oos-observations.md`. They never enter public filing. A dedicated `- **focus-area**:` field whose value begins with `security`, including a suffix such as `security-hardening`, selects that route. Description prose that merely mentions `focus-area = security` does not. Private disposition follows `${CLAUDE_PLUGIN_ROOT}/docs/security/workflow-trust-and-mutations.md`.
+Security-routed observations remain in `$IMPLEMENT_TMPDIR/security-oos-observations.md`. They never enter public filing. Three signals select that route: a dedicated `- **focus-area**:` field whose value begins with `security`, including a suffix such as `security-hardening`; a heading or manifest title that starts with `[security]`; and the token `focus-area=security` anywhere in the record, spaces around `=` allowed. Fenced code never selects it, and the token does not count inside inline code. Observations collapse only when their whole content is identical before redaction, so two with the same title are both kept. Private disposition follows `${CLAUDE_PLUGIN_ROOT}/docs/security/workflow-trust-and-mutations.md`.
 
 ### 2. Recover durable evidence
 
-Before creating anything, the driver reads `$IMPLEMENT_TMPDIR/oos-issues-created.md`, the run-scoped `oos-issues.ndjson`, and structured `- **Filed URL**:` fields in accepted blocks.
+Before creating anything, the driver reads `$IMPLEMENT_TMPDIR/oos-issues-created.md`, the run-scoped `oos-issues.ndjson`, and structured `- **Filed URL**:` fields in accepted blocks. A field counts only at column zero outside code fences, so a quoted or indented one is no receipt.
 
 It matches persisted evidence by filed URL or source-scoped stable ID first, then by normalized title. Combining and capping may bind several source IDs to one filed issue. A retry files only unmatched blocks. When only sentinel evidence survives, the driver materializes strict filed-URL evidence before the checkpoint.
 
 This recovery is deterministic. The Rust filer does not invoke `/issue` semantic dedup.
 
 ### 3. Combine and cap the pending batch
+
+The driver collapses pending blocks only when their whole content is identical, and the survivor keeps every source ID.
+
+The driver screens before it creates anything. It holds the whole pass when an accepted file ends inside an unclosed code fence, when the combined batch carries a security signal or an unclosed fence, or when a final title or body part does after capping, sanitizing, and splitting. A hold files nothing, keeps the text in `security-oos-observations.md`, and returns status `security_sidecar_present`. A rerun holds again until the sidecar is cleared.
 
 The driver writes `$IMPLEMENT_TMPDIR/oos-combined.md`. For two or more pending blocks, it asks the bounded shared Codex launcher to combine related observations. Missing Codex, a failed launch, invalid output, or output that increases the item count keeps the original batch and records a warning.
 

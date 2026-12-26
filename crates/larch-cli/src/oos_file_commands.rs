@@ -35,13 +35,14 @@ use larch_core::{
     FILE_CONFLICT_DEFAULT_GLOBAL_CAP, FiledIssue, GitHubLabelCreate, GitHubRepositoryRef,
     GitHubService as _, IssueMutationRequest, ManifestDocument, OOS_CORRECTNESS_LABEL,
     OOS_CORRECTNESS_LABEL_COLOR, OOS_CORRECTNESS_LABEL_DESCRIPTION, ParsedItem,
-    combined_block_count, dedupe_filed, ensure_ascii_json, is_capped_rollup_body,
-    ndjson_filed_evidence, parse_intra_batch_deps, parse_issue_input, priority_by_combined_item,
-    priority_urls, read_universal_newlines, render_blocks, render_oos_ndjson,
-    render_recovery_evidence, render_sentinel, sanitize_public_text, sentinel_urls,
-    split_persisted_matches, split_to_github_limit, stable_ids_by_combined_item,
-    summarize_to_github_limit, timestamp, topological_create_order, unsigned_integer,
-    validate_issue_cap_input, working_batch, wrap_oos_body,
+    combined_block_count, dedupe_filed, ensure_ascii_json, has_unclosed_fence,
+    is_capped_rollup_body, is_security_block_text, ndjson_filed_evidence, parse_intra_batch_deps,
+    parse_issue_input, priority_by_combined_item, priority_urls, private_records,
+    read_universal_newlines, render_blocks, render_oos_ndjson, render_recovery_evidence,
+    render_sentinel, sanitize_public_text, sentinel_urls, split_persisted_matches,
+    split_to_github_limit, stable_ids_by_combined_item, summarize_to_github_limit, timestamp,
+    topological_create_order, unsigned_integer, validate_issue_cap_input, working_batch,
+    wrap_oos_body,
 };
 use larch_core::{ChildEnvironment, ExternalProgram, LarchProgram};
 
@@ -54,9 +55,9 @@ use crate::{
     issue_dependency_commands::{EdgeAuthorization, apply_blocked_by, in_process_edge},
     issue_mutation_support::authorization_request,
     oos_commands::{
-        FAILURE_SITE, append_failure_log, append_run_log_warning, atomic_write, cap_batch,
-        checkpoint, conflict_cap, issue_cap_value, materialize, read_state, resolve_design_path,
-        state_value, write_conflict_deps,
+        FAILURE_SITE, SECURITY_SIDECAR_FILE, append_failure_log, append_run_log_warning,
+        atomic_write, cap_batch, checkpoint, conflict_cap, issue_cap_value, materialize,
+        read_state, resolve_design_path, retain_privately, state_value, write_conflict_deps,
     },
     runtime_entrypoint::plugin_root_directory,
 };
@@ -79,6 +80,8 @@ const BODIES_DIR: &str = "oos-issue-bodies";
 const COMBINED_FILE: &str = "oos-combined.md";
 /// The run's filing sentinel.
 const SENTINEL_FILE: &str = "oos-issues-created.md";
+/// Heading of every sidecar entry that holds a whole filing pass back.
+const HELD_BATCH_HEADING: &str = "## Held out-of-scope filing batch";
 /// Marker prefix a carve-out run records instead of a live URL.
 const SKIPPED_URL_PREFIX: &str = "skipped://oos/";
 /// Deadline the combine launcher assumes when the caller names an unusable one.
@@ -633,6 +636,15 @@ fn accepted_input_paths(tmpdir: &Path) -> Vec<PathBuf> {
     ]
 }
 
+/// Return the accepted-OOS artifacts that end inside a fence they never closed.
+fn unclosed_sources(tmpdir: &Path) -> Vec<String> {
+    accepted_input_paths(tmpdir)
+        .iter()
+        .filter_map(|path| read_universal_newlines(path))
+        .filter(|text| has_unclosed_fence(text))
+        .collect()
+}
+
 /// Read the run's accepted-OOS artifacts into pending blocks and filed URLs.
 fn read_working_batch(tmpdir: &Path) -> (Vec<AcceptedBlock>, Vec<FiledIssue>) {
     let mut stems: Vec<String> = Vec::new();
@@ -730,6 +742,63 @@ fn recover_persisted_blocks(
     }
 }
 
+/// Report whether `text` carries anything that must not be published.
+///
+/// The whole-text check covers prose outside every record.
+fn carries_private_text(text: &str) -> bool {
+    !private_records(text).is_empty() || is_security_block_text(text)
+}
+
+/// Report whether an earlier pass is still held for private disposition.
+fn hold_is_pending(tmpdir: &Path) -> bool {
+    read_universal_newlines(&tmpdir.join(SECURITY_SIDECAR_FILE))
+        .is_some_and(|text| text.lines().any(|line| line == HELD_BATCH_HEADING))
+}
+
+/// Keep `texts` privately and end the pass with nothing filed.
+///
+/// The sources behind a flagged unit are unknown, so no other unit of the pass
+/// is filed either, and a rerun holds again until the sidecar is cleared.
+fn hold_pass(run: &Session, texts: &[String], why: &str, accepted_count: usize) -> (u8, Payload) {
+    let entries: Vec<String> = texts
+        .iter()
+        .map(|text| format!("{HELD_BATCH_HEADING}\n\n{why}\n\n{}\n", text.trim_end()))
+        .collect();
+    let mut payload = Payload::from_filed("security_sidecar_present", accepted_count, &[]);
+    payload.reason = Some(why.to_owned());
+    let _stamped = stamp_manifest(run, false);
+    let _removed = fs::remove_file(run.tmpdir.join(COMBINED_FILE));
+    if let Err(error) = retain_privately(&run.tmpdir.join(SECURITY_SIDECAR_FILE), &entries) {
+        run.fail("oos file", 1, &error);
+        "security_hold_failed".clone_into(&mut payload.status);
+        return (1, payload);
+    }
+    run.fail("oos file", i32::from(SECURITY_SIDECAR_RC), why);
+    (SECURITY_SIDECAR_RC, payload)
+}
+
+/// Hold the pass when its sources are undecidable or an earlier hold is open.
+fn hold_before_filing(run: &Session, accepted_count: usize) -> Option<(u8, Payload)> {
+    let unclosed = unclosed_sources(&run.tmpdir);
+    if !unclosed.is_empty() {
+        return Some(hold_pass(
+            run,
+            &unclosed,
+            "an accepted-OOS file ends inside a code fence it never closes, so its records cannot be told apart",
+            accepted_count,
+        ));
+    }
+    if hold_is_pending(&run.tmpdir) {
+        return Some(hold_pass(
+            run,
+            &[],
+            "an earlier filing pass is still held for private disposition",
+            accepted_count,
+        ));
+    }
+    None
+}
+
 /// Drive one filing pass end to end.
 fn drive(run: &Session, gateway: &dyn FilingGateway) -> (u8, Payload) {
     let manifest_path = state_value(&run.state, "MANIFEST_PATH");
@@ -741,6 +810,9 @@ fn drive(run: &Session, gateway: &dyn FilingGateway) -> (u8, Payload) {
     }
     let (all_blocks, already) = read_working_batch(&run.tmpdir);
     let accepted_count = all_blocks.len() + already.len();
+    if let Some(held) = hold_before_filing(run, accepted_count) {
+        return held;
+    }
     let recovered = recover_persisted_blocks(run, all_blocks, already);
     let combined_path = run.tmpdir.join(COMBINED_FILE);
     let combined_text = read_universal_newlines(&combined_path);
@@ -812,6 +884,7 @@ fn drive(run: &Session, gateway: &dyn FilingGateway) -> (u8, Payload) {
                 title: block.title.clone(),
                 url: format!("{SKIPPED_URL_PREFIX}{}", offset + 1),
                 stable_id: block.stable_id.clone(),
+                source_stable_ids: block.source_stable_ids(),
                 ..FiledIssue::default()
             })
             .collect();
@@ -840,6 +913,14 @@ fn file_batch(
 ) -> (u8, Payload) {
     let rendered = render_blocks(&recovered.pending);
     let combined_text = maybe_combine_with_codex(run, gateway, &rendered);
+    if carries_private_text(&combined_text) {
+        return hold_pass(
+            run,
+            &[combined_text],
+            "the combined batch carries security-routed or undecidable text",
+            accepted_count,
+        );
+    }
     let combined = run.tmpdir.join(COMBINED_FILE);
     if let Err(error) = atomic_write(&combined, &combined_text) {
         run.fail("oos file", 1, &error);
@@ -876,6 +957,14 @@ fn file_batch(
             priority: &priority,
         },
     );
+    if batch.failure_mode == FailureMode::PrivateText {
+        return hold_pass(
+            run,
+            &[post_cap_text],
+            "a final issue title or body carries security-routed or undecidable text",
+            accepted_count,
+        );
+    }
     if batch.failures > 0 {
         return report_batch_failure(run, recovered, &batch, accepted_count);
     }
@@ -995,6 +1084,9 @@ fn plan_intra_batch_deps(run: &Session, combined: &Path) -> Option<PathBuf> {
 }
 
 /// Ask Codex to combine the batch, keeping the original on any refusal.
+///
+/// An answer that carries private text is returned even when it is unusable, so
+/// the caller holds it instead of filing the batch it was made from.
 fn maybe_combine_with_codex(run: &Session, gateway: &dyn FilingGateway, text: &str) -> String {
     let original_count = combined_block_count(text);
     if original_count <= 1 {
@@ -1037,7 +1129,7 @@ fn maybe_combine_with_codex(run: &Session, gateway: &dyn FilingGateway, text: &s
         return text.to_owned();
     }
     let combined = read_universal_newlines(&output_path).unwrap_or_default();
-    if !valid_combined_output(&combined, original_count) {
+    if !carries_private_text(&combined) && !valid_combined_output(&combined, original_count) {
         run.warn("Codex combine output was invalid; filing the pre-combine OOS batch.");
         return text.to_owned();
     }
@@ -1065,6 +1157,7 @@ enum FailureMode {
     HardCreate,
     PriorityLabel,
     PriorityProvision,
+    PrivateText,
 }
 
 impl FailureMode {
@@ -1075,6 +1168,7 @@ impl FailureMode {
             Self::HardCreate => "hard_create",
             Self::PriorityLabel => "priority_label",
             Self::PriorityProvision => "priority_provision",
+            Self::PrivateText => "private_text",
         }
     }
 }
@@ -1106,6 +1200,30 @@ fn run_issue_batch(
     let _created = fs::create_dir_all(&bodies_dir);
     let combined_text = read_universal_newlines(inputs.combined).unwrap_or_default();
     let sanitized = sanitize_public_text(&combined_text);
+    let items: Vec<(ParsedItem, Vec<String>)> = parse_issue_input(&sanitized)
+        .items
+        .into_iter()
+        .map(|item| {
+            let parts = body_parts_for_item(&item);
+            (item, parts)
+        })
+        .collect();
+    // Every unit is judged as it will be published, before the first create.
+    if carries_private_text(&combined_text)
+        || carries_private_text(&sanitized)
+        || items.iter().any(|(item, parts)| {
+            let title = sanitize_public_text(&item.title);
+            parts
+                .iter()
+                .any(|part| is_security_block_text(&format!("### OOS_1: {title}\n{part}")))
+        })
+    {
+        return BatchResult {
+            filed: Vec::new(),
+            failures: 1,
+            failure_mode: FailureMode::PrivateText,
+        };
+    }
     if let Err(error) = atomic_write(&bodies_dir.join("oos-combined-sanitized.md"), &sanitized) {
         run.fail("issue parse-input", 1, &error);
         return BatchResult {
@@ -1114,7 +1232,6 @@ fn run_issue_batch(
             failure_mode: FailureMode::HardCreate,
         };
     }
-    let items = parse_issue_input(&sanitized).items;
     if let Err(error) = probe_blocker(gateway, inputs) {
         let tool = if inputs.repo.is_empty() {
             "blocker probe"
@@ -1140,10 +1257,10 @@ fn run_issue_batch(
         issue_numbers: HashMap::new(),
     };
     for item_index in topological_create_order(items.len(), &edges) {
-        let Some(item) = items.get(item_index - 1) else {
+        let Some((item, parts)) = items.get(item_index - 1) else {
             continue;
         };
-        match file_one_item(run, gateway, inputs, &mut state, item_index, item) {
+        match file_one_item(run, gateway, inputs, &mut state, item_index, item, parts) {
             ItemOutcome::Continue => {}
             ItemOutcome::Abort => {
                 return BatchResult {
@@ -1207,6 +1324,7 @@ fn file_one_item(
     state: &mut BatchState,
     item_index: usize,
     item: &ParsedItem,
+    parts: &[String],
 ) -> ItemOutcome {
     let title = sanitize_public_text(&item.title).trim().to_owned();
     // Never publish an empty public issue: a malformed item has no usable
@@ -1241,7 +1359,7 @@ fn file_one_item(
         state.failure_mode = FailureMode::PriorityProvision;
         return ItemOutcome::Continue;
     }
-    let body_files = body_files_for_item(run, item_index, item);
+    let body_files = write_body_files(run, item_index, parts);
     let source_ids = inputs
         .stable_ids
         .get(&item_index)
@@ -1410,8 +1528,8 @@ fn cleanup_created_issues(gateway: &dyn FilingGateway, repo: &str, filed: &[File
     }
 }
 
-/// Write every body part one item publishes and return their paths.
-fn body_files_for_item(run: &Session, item_index: usize, item: &ParsedItem) -> Vec<PathBuf> {
+/// Compose every body part one item publishes.
+fn body_parts_for_item(item: &ParsedItem) -> Vec<String> {
     let mut body = sanitize_public_text(&item.body);
     let reviewer = sanitize_public_text(&item.reviewer);
     let phase = sanitize_public_text(if item.phase.is_empty() {
@@ -1427,24 +1545,27 @@ fn body_files_for_item(run: &Session, item_index: usize, item: &ParsedItem) -> V
     if !reviewer.is_empty() || !phase.is_empty() || !vote.is_empty() {
         body = wrap_oos_body(&body, &reviewer, &phase, &vote);
     }
-    let out_dir = run.tmpdir.join(BODIES_DIR);
-    let _created = fs::create_dir_all(&out_dir);
     // A capped rollup, and every item in a one-issue run, is summarized rather
     // than split: those bodies are already an aggregate, and splitting them
     // would file the follow-up issues the cap exists to prevent.
     if env::var("OOS_ISSUES_PER_RUN_CAP").as_deref() == Ok("1") || is_capped_rollup_body(&body) {
-        let out = out_dir.join(format!("oos-body-{item_index}-part1.txt"));
-        let _written = fs::write(
-            &out,
-            summarize_to_github_limit(&body, GITHUB_ISSUE_BODY_MAX_BYTES),
-        );
-        return vec![out];
+        return vec![summarize_to_github_limit(
+            &body,
+            GITHUB_ISSUE_BODY_MAX_BYTES,
+        )];
     }
     split_to_github_limit(&body, GITHUB_ISSUE_BODY_MAX_BYTES)
-        .into_iter()
-        .enumerate()
-        .map(|(offset, part)| {
-            let out = out_dir.join(format!("oos-body-{item_index}-part{}.txt", offset + 1));
+}
+
+/// Write every body part one item publishes and return their paths.
+fn write_body_files(run: &Session, item_index: usize, parts: &[String]) -> Vec<PathBuf> {
+    let out_dir = run.tmpdir.join(BODIES_DIR);
+    let _created = fs::create_dir_all(&out_dir);
+    parts
+        .iter()
+        .zip(1..)
+        .map(|(part, number)| {
+            let out = out_dir.join(format!("oos-body-{item_index}-part{number}.txt"));
             let _written = fs::write(&out, part);
             out
         })
@@ -1627,6 +1748,7 @@ mod tests {
         create_fails_at: Option<usize>,
         refuse: Refuse,
         checkpoint_code: u8,
+        combined: Option<&'static str>,
     }
 
     impl FilingGateway for FakeGateway {
@@ -1681,17 +1803,18 @@ mod tests {
         }
 
         fn codex_available(&self) -> bool {
-            false
+            self.combined.is_some()
         }
 
         fn combine(
             &self,
             _prompt: &Path,
-            _output: &Path,
+            output: &Path,
             _timeout: &str,
             _tmpdir: &Path,
         ) -> Result<(), String> {
-            Err("codex unavailable".to_owned())
+            let answer = self.combined.ok_or("codex unavailable")?;
+            fs::write(output, answer).map_err(|error| error.to_string())
         }
 
         fn disposition_checkpoint(&self, _tmpdir: &Path) -> u8 {
@@ -1720,6 +1843,106 @@ mod tests {
 
     const TWO_BLOCKS: &str = "### OOS_1: First finding\n- **Description**: alpha\n\n\
                               ### OOS_2: Second finding\n- **Description**: beta\n";
+
+    fn sidecar(tmpdir: &TempDir) -> String {
+        fs::read_to_string(tmpdir.path().join("security-oos-observations.md")).unwrap_or_default()
+    }
+
+    #[test]
+    fn an_unclosed_fence_files_nothing_and_is_kept_privately() {
+        let tmpdir = TempDir::new().expect("session directory");
+        let accepted = "### OOS_1: First\n- **Description**: alpha\n```\nopen\n\n\
+                        ### OOS_2: Second\n- **Description**: beta\n\n\
+                        ### OOS_3: [security] Token leak\n- **Description**: gamma\n";
+        write_accepted(&tmpdir, accepted);
+        let gateway = FakeGateway::default();
+        let (code, payload) = drive(&run_for(&tmpdir), &gateway);
+        assert!(gateway.created.borrow().is_empty());
+        assert_eq!(code, 3);
+        assert_eq!(payload.status, "security_sidecar_present");
+        assert!(sidecar(&tmpdir).contains(accepted));
+        let kept = sidecar(&tmpdir);
+        let _again = drive(&run_for(&tmpdir), &gateway);
+        assert_eq!(sidecar(&tmpdir), kept, "a rerun adds no copy");
+    }
+
+    #[test]
+    fn a_combined_security_item_is_held_until_its_private_disposition() {
+        for combined in [
+            "### OOS_1: [security] Combined\n- **Description**: alpha and beta\n",
+            "### OOS_1: Combined\n- **Description**: alpha\n```\nbeta\n",
+            "Not a record, focus-area=security\n",
+        ] {
+            let tmpdir = TempDir::new().expect("session directory");
+            write_accepted(&tmpdir, TWO_BLOCKS);
+            let gateway = FakeGateway {
+                combined: Some(combined),
+                ..FakeGateway::default()
+            };
+            let (code, payload) = drive(&run_for(&tmpdir), &gateway);
+            assert!(gateway.created.borrow().is_empty(), "{combined}");
+            assert_eq!(code, 3);
+            assert_eq!(payload.status, "security_sidecar_present");
+            assert!(sidecar(&tmpdir).contains(combined));
+            assert!(!tmpdir.path().join("oos-combined.md").exists());
+
+            let plain = FakeGateway::default();
+            assert_eq!(drive(&run_for(&tmpdir), &plain).0, 3);
+            assert!(plain.created.borrow().is_empty(), "the hold must persist");
+
+            fs::remove_file(tmpdir.path().join("security-oos-observations.md"))
+                .expect("private disposition");
+            assert_eq!(drive(&run_for(&tmpdir), &plain).0, 0);
+            assert_eq!(plain.created.borrow().len(), 1);
+        }
+    }
+
+    #[test]
+    fn an_ordinary_combined_batch_is_still_filed() {
+        let tmpdir = TempDir::new().expect("session directory");
+        write_accepted(&tmpdir, TWO_BLOCKS);
+        let gateway = FakeGateway {
+            combined: Some("### OOS_1: Combined\n- **Description**: alpha and beta\n"),
+            ..FakeGateway::default()
+        };
+        assert_eq!(drive(&run_for(&tmpdir), &gateway).0, 0);
+        assert_eq!(gateway.created.borrow().as_slice(), ["Combined"]);
+        assert_eq!(sidecar(&tmpdir), "");
+    }
+
+    #[test]
+    fn quoted_security_examples_survive_the_rollup() {
+        let tmpdir = TempDir::new().expect("session directory");
+        write_accepted(
+            &tmpdir,
+            "### OOS_1: Document `focus-area=security`\n- **Description**: alpha\n\
+             ```\n- focus-area: security\n### OOS_9: [security] example\n```\n\n\
+             ### OOS_2: Second\n- **Description**: beta\n",
+        );
+        let gateway = FakeGateway::default();
+        let (code, payload) = drive(&run_for(&tmpdir), &gateway);
+        assert_eq!(code, 0, "{}", payload.render());
+        assert_eq!(gateway.created.borrow().len(), 1);
+    }
+
+    #[test]
+    fn redacted_titles_do_not_merge_two_manifest_observations() {
+        let tmpdir = TempDir::new().expect("session directory");
+        let manifest = tmpdir.path().join("manifest.json");
+        fs::write(
+            &manifest,
+            r#"{"oos_observations":[{"title":"Fix organization","description":"one"},{"title":"Fix user_interface","description":"two"}]}"#,
+        )
+        .expect("manifest");
+        let mut run = run_for(&tmpdir);
+        run.state.push((
+            "MANIFEST_PATH".to_owned(),
+            manifest.to_string_lossy().into_owned(),
+        ));
+        let (code, payload) = drive(&run, &FakeGateway::default());
+        assert_eq!(code, 0);
+        assert_eq!(payload.accepted_count, 2, "{}", payload.render());
+    }
 
     #[test]
     fn an_empty_session_reports_empty_and_stamps_nothing() {

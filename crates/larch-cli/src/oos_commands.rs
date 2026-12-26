@@ -40,9 +40,9 @@ use larch_core::{
     ManifestObservation, ParseOptions, RepositoryRead as _, Revision, apply_issue_cap,
     count_filed_urls_strict_files, count_filed_urls_union_files, count_inline_triage_occurrences,
     count_non_security_oos_blocks, count_rejected_oos_markers_from_ndjson, existing_oos_identities,
-    next_oos_number, normalize_oos_block_header, normalize_title, oos_block_identity,
-    parse_conflict_cap, parse_issue_input, plan_file_conflict_deps, python_str,
-    read_universal_newlines, render_deps_tsv, serialize_accepted_oos, universal_newlines,
+    next_oos_number, normalize_oos_block_header, normalize_title, parse_conflict_cap,
+    parse_issue_input, plan_file_conflict_deps, python_str, read_universal_newlines,
+    render_deps_tsv, serialize_accepted_oos, universal_newlines,
 };
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -262,7 +262,8 @@ pub fn materialize(manifest: &Path, tmpdir: &Path, count_only: bool) -> Result<u
             continue;
         }
         let block = observation.render_public_block(next);
-        if let Some(copies) = written.get_mut(&oos_block_identity(&block))
+        let identity = existing_oos_identities(&block).pop().unwrap_or_default();
+        if let Some(copies) = written.get_mut(&identity)
             && *copies > 0
         {
             *copies -= 1;
@@ -293,16 +294,26 @@ pub fn materialize(manifest: &Path, tmpdir: &Path, count_only: bool) -> Result<u
     Ok(observations.len())
 }
 
-/// Append the private entries the sidecar does not hold yet.
-///
-/// Whole entries are compared. Entries that redaction renders alike are counted,
-/// so every distinct observation keeps its own copy and a rerun adds none.
+/// Append the private entries the sidecar file does not hold yet.
 pub fn retain_privately(sidecar: &Path, entries: &[String]) -> Result<bool, String> {
-    let mut text = match fs::read(sidecar) {
+    let existing = match fs::read(sidecar) {
         Ok(bytes) => universal_newlines(&String::from_utf8_lossy(&bytes)).into_owned(),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(error) => return Err(error.to_string()),
     };
+    let Some(text) = with_private_entries(&existing, entries) else {
+        return Ok(false);
+    };
+    atomic_write(sidecar, &text)?;
+    Ok(true)
+}
+
+/// Return the sidecar text with every missing entry added, if any is missing.
+///
+/// Whole entries are compared. Entries that redaction renders alike are counted,
+/// so every distinct observation keeps its own copy and a rerun adds none.
+pub fn with_private_entries(existing: &str, entries: &[String]) -> Option<String> {
+    let mut text = existing.to_owned();
     let mut copies: HashMap<&str, usize> = HashMap::new();
     for entry in entries {
         *copies.entry(entry).or_insert(0) += 1;
@@ -318,10 +329,7 @@ pub fn retain_privately(sidecar: &Path, entries: &[String]) -> Result<bool, Stri
             changed = true;
         }
     }
-    if changed {
-        atomic_write(sidecar, &text)?;
-    }
-    Ok(changed)
+    changed.then_some(text)
 }
 
 /// Run `oos materialize-manifest`.
@@ -1315,6 +1323,60 @@ mod tests {
         let text = fs::read_to_string(dir.path().join("oos-accepted-main-agent.md")).expect("read");
         assert_eq!(text.matches("### OOS_").count(), 2);
         assert!(text.contains("### OOS_5: Fresh"), "{text}");
+    }
+
+    /// Materialize one manifest twice and return the public and private files.
+    fn materialized_twice(body: &str) -> (String, String) {
+        let dir = tempdir().expect("tempdir");
+        let path = manifest(&dir, body);
+        let read = |name: &str| fs::read_to_string(dir.path().join(name)).unwrap_or_default();
+        let run = || {
+            super::materialize(&path, dir.path(), false).expect("materialize");
+            (
+                read("oos-accepted-main-agent.md"),
+                read("security-oos-observations.md"),
+            )
+        };
+        let first = run();
+        assert_eq!(run(), first, "a rerun changes nothing");
+        first
+    }
+
+    #[test]
+    fn same_titled_observations_with_different_content_are_all_written() {
+        let (public, private) = materialized_twice(
+            r#"{"oos_observations": [{"title": "Same", "description": "one"}, {"title": "Same", "description": "two"}, {"title": "Same", "description": "two"}]}"#,
+        );
+        assert_eq!(public.matches("### OOS_").count(), 2, "{public}");
+        assert!(public.contains("one") && public.contains("two"), "{public}");
+        assert_eq!(private, "");
+    }
+
+    #[test]
+    fn same_titled_private_observations_are_all_retained() {
+        let (public, private) = materialized_twice(
+            r#"{"oos_observations": [{"title": "Leak", "description": "flaw one", "focus-area": "security"}, {"title": "Leak", "description": "flaw two", "focus-area": "security"}]}"#,
+        );
+        assert_eq!(public.matches("### OOS_").count(), 0, "{public}");
+        assert_eq!(private.matches("### Security OOS: Leak").count(), 2);
+        assert!(private.contains("flaw one") && private.contains("flaw two"));
+    }
+
+    #[test]
+    fn a_security_titled_observation_is_retained_privately() {
+        let (public, private) = materialized_twice(
+            r#"{"oos_observations": [{"title": "[security] Token leak", "description": "d"}]}"#,
+        );
+        assert!(!public.contains("Token leak"), "{public}");
+        assert!(private.contains("Token leak"), "{private}");
+    }
+
+    #[test]
+    fn titles_that_redact_alike_stay_two_observations() {
+        let (public, _private) = materialized_twice(
+            r#"{"oos_observations": [{"title": "Fix organization", "description": "d"}, {"title": "Fix user_interface", "description": "d"}]}"#,
+        );
+        assert_eq!(public.matches("### OOS_").count(), 2, "{public}");
     }
 
     #[test]

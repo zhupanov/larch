@@ -25,6 +25,12 @@ Missing `NEXT_ACTION`, an unknown action, or a disagreement between `NEXT_ACTION
 
 `FILE_DESIGN_OOS_STATUS=label-only-retry` maps to `NEXT_ACTION=label-only` inside the prepare wrapper. `annotate-label-failed` and pending priority-label states must not dispatch Step 5b.5.
 
+## Private records
+
+Prepare removes security-tagged records before it writes the order file and the capped batch, and keeps them in `$DESIGN_TMPDIR/security-oos-observations.md`. A mixed batch still files its other records. Never pass sidecar content to `/larch:issue`.
+
+Prepare exits 2 and prepares nothing when the accepted file ends inside an unclosed code fence or the capped batch carries a security signal. It keeps that text in the same sidecar.
+
 ## Legacy note
 
 Older prepare output could emit only `FILE_DESIGN_OOS_STATUS=`. The historical mapping was: `ready` to `file-issues`; `skip-sentinel`, `skip-already-filed-sentinel`, `skip-no-items`, and `skip-all-security` to `skip-pipeline`; every other status to `unknown-oos-status`. That mapping now belongs inside the prepare wrapper, where disagreement checks can fail closed before Step 5b.5.
