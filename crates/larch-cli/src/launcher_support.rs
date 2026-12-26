@@ -845,7 +845,7 @@ pub fn cursor_launch_credential(
     })?;
     let config = CursorPreflightConfig::from_values(
         platform_name(),
-        env::var(larch_core::env::CURSOR_API_KEY).ok().as_deref(),
+        larch_adapters::accounts::exported_key(larch_core::VendorProgram::Cursor).as_deref(),
         request.caller,
     );
     let runner = TokioProcessRunner::new(Arc::new(NoopProcessObserver));

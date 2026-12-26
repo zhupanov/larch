@@ -35,13 +35,12 @@ use larch_core::{
     ENV_CURSOR_RETRY_EMPTY_RESULT, ENV_TOKEN_BUDGET_CAP_REVIEW, ENV_TRANSIENT_RETRY_DELAY,
     LaunchFailureInputs, LauncherArtifact, LauncherArtifactKind, LauncherArtifactPaths, ModelTool,
     REVIEW_MAX_TRANSIENT_RETRIES, ResearchOutputValidator, SpecialistRenderPort,
-    VendorLaunchRequest, VendorProgram, codex_env_auth_from_key, cursor_child_environment,
-    cursor_launch_jitter_ms, cursor_normalize_no_issues, effective_review_token_cap, emit_kv,
-    external_auth_verdict, is_cursor_empty_result, is_quota_failure, is_transient_infra_failure,
-    json_usage_number, plan_capture_cursor_dirty_baseline, plan_cursor_result_write,
-    read_codex_prompt_sentinel, render_cap_hit_artifacts, render_codex_prompt_sidecar,
-    render_preflight_bundle, render_unknown_dirty_tree, resolve_model_args,
-    review_retry_delay_secs,
+    VendorLaunchRequest, VendorProgram, cursor_child_environment, cursor_launch_jitter_ms,
+    cursor_normalize_no_issues, effective_review_token_cap, emit_kv, external_auth_verdict,
+    is_cursor_empty_result, is_quota_failure, is_transient_infra_failure, json_usage_number,
+    plan_capture_cursor_dirty_baseline, plan_cursor_result_write, read_codex_prompt_sentinel,
+    render_cap_hit_artifacts, render_codex_prompt_sidecar, render_preflight_bundle,
+    render_unknown_dirty_tree, resolve_model_args, review_retry_delay_secs,
 };
 use std::{
     collections::BTreeMap,
@@ -1060,7 +1059,7 @@ fn launch_codex(
         return 0;
     }
     let home = env::var_os("HOME").map_or_else(env::temp_dir, PathBuf::from);
-    let auth = codex_env_auth_from_key(env::var("OPENAI_API_KEY").ok().as_deref());
+    let auth = larch_adapters::accounts::codex_auth();
     let context = match CodexHomeContext::create(&temporary_root, &home, Some(&instructions), auth)
     {
         Ok(value) => value,
@@ -1260,7 +1259,7 @@ fn launch_cursor(
     };
     let config = CursorPreflightConfig::from_values(
         platform_name(),
-        env::var("CURSOR_API_KEY").ok().as_deref(),
+        larch_adapters::accounts::exported_key(larch_core::VendorProgram::Cursor).as_deref(),
         "agent launch-review",
     );
     let runner = TokioProcessRunner::new(Arc::new(NoopProcessObserver));

@@ -351,7 +351,7 @@ pub fn cursor_preflight_verdict(caller: &str) -> ReviewAuthVerdict {
     };
     let config = CursorPreflightConfig::from_values(
         platform_name(),
-        env::var(env_names::CURSOR_API_KEY).ok().as_deref(),
+        larch_adapters::accounts::exported_key(larch_core::VendorProgram::Cursor).as_deref(),
         caller,
     );
     let Some(lock_root) = shared_startup_lock_root() else {
@@ -753,9 +753,9 @@ impl VendorRequestEnvironment for larch_core::ProcessRequest {
                 }
             }
             VendorProgram::Cursor => {
-                let credential = env::var(env_names::CURSOR_API_KEY)
-                    .ok()
-                    .and_then(|value| CursorCredential::parse(&value));
+                let credential =
+                    larch_adapters::accounts::exported_key(larch_core::VendorProgram::Cursor)
+                        .and_then(|value| CursorCredential::parse(&value));
                 for (key, value) in cursor_child_environment(credential.as_ref()) {
                     self = self.with_environment(key, value);
                 }

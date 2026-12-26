@@ -640,6 +640,7 @@ pub use upgrade_larch::{
     ActiveRootState, InstalledVersionState, MarketplaceState, UpgradeDisposition,
     classify as classify_upgrade,
 };
+pub use vendor::accounts;
 pub use vendor::panel as reviewer_panel;
 pub use vendor::{
     CAP_HIT_PAYLOAD, CLAUDE_DESCRIPTOR, CODEX_DESCRIPTOR, CODEX_DRAFTER_TRUSTED_INSTRUCTIONS,
@@ -676,9 +677,9 @@ pub use vendor::{
     VendorLaunchOutcome, VendorLaunchRequest, VendorLaunchStatus, VendorLifecycleHooks,
     VendorModelPinResult, VendorParsedResult, VendorPostHook, VendorProcessResult,
     VendorRetryClassification, VendorRetryPolicy, VendorSessionError, VendorSessionErrorKind,
-    VendorSessionHandle, VendorSessionVendor, WaterfallResult, binary_on_path,
-    build_check_budget_argv, build_claude_argv, build_claude_panel_argv, build_codex_argv,
-    build_codex_resume_argv, build_codex_session_argv, build_cursor_argv,
+    VendorSessionHandle, VendorSessionVendor, WaterfallResult, account_vendor, account_vendors,
+    binary_on_path, build_check_budget_argv, build_claude_argv, build_claude_panel_argv,
+    build_codex_argv, build_codex_resume_argv, build_codex_session_argv, build_cursor_argv,
     build_cursor_ask_resume_argv, build_cursor_create_chat_argv, build_cursor_resume_argv,
     build_launch_argv, build_record_launch_timing_argv, build_vendor_registry,
     check_token_budget_cap, codex_auth_args, codex_compact_sentinel_offset,

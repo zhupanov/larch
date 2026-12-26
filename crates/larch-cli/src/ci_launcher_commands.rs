@@ -22,7 +22,7 @@ use larch_adapters::{
 use larch_core::{
     CODEX_DESCRIPTOR, CURSOR_DESCRIPTOR, ChildEnvironment, CodexModelRole, LauncherArtifact,
     LauncherArtifactKind, ModelTool, SafeText, TimeoutStallRecord, VendorLaunchRequest,
-    VendorProgram, codex_env_auth_from_key, emit_kv, resolve_model_args,
+    VendorProgram, emit_kv, resolve_model_args,
 };
 
 use crate::{
@@ -426,7 +426,7 @@ fn launch_codex(args: &CiArguments) -> i32 {
         append_ci_failure(&artifacts, VendorProgram::Codex, 127, CI_SITE, false);
         return 0;
     }
-    let auth = codex_env_auth_from_key(env::var("OPENAI_API_KEY").ok().as_deref());
+    let auth = larch_adapters::accounts::codex_auth();
     let Ok(temporary_root) = TemporaryRoot::resolve(Some(&env::temp_dir())) else {
         write_preflight_bundle(
             &artifacts,

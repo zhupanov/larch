@@ -35,10 +35,10 @@ use larch_core::{
     DegradedToolsResult, ModelTool, ProbeTtl, RepositoryRead, ReviewerWaitConfig, ReviewerWaitHost,
     ReviewerWaitRow, Revision, VendorProgram, WAIT_DEFAULT_POLL_INTERVAL_SECONDS,
     WAIT_DEFAULT_TIMEOUT_SECONDS, classify_diff, claude_model_from_transcript,
-    codex_env_auth_from_key, codex_probe_identity, emit_kv, env as env_names,
-    extract_model_from_argv, model_list_timeout_seconds, norm_bool, norm_tristate,
-    parse_generated_paths, resolve_model_args, resolve_model_pins, tool_state,
-    transcript_path_from_claude_source, validate_emitted_token, wait_for_reviewers,
+    codex_probe_identity, emit_kv, env as env_names, extract_model_from_argv,
+    model_list_timeout_seconds, norm_bool, norm_tristate, parse_generated_paths,
+    resolve_model_args, resolve_model_pins, tool_state, transcript_path_from_claude_source,
+    validate_emitted_token, wait_for_reviewers,
 };
 
 const WAIT_USAGE: &str =
@@ -520,8 +520,8 @@ pub fn with_reviewer_probe<T>(
     let text = |name: &str| variable(name).and_then(|value| value.into_string().ok());
     let path_env = text(env_names::PATH);
     let user = text(env_names::USER);
-    let openai_api_key = text(env_names::OPENAI_API_KEY);
-    let cursor_api_key = text(env_names::CURSOR_API_KEY);
+    let openai_api_key = larch_adapters::accounts::exported_key(larch_core::VendorProgram::Codex);
+    let cursor_api_key = larch_adapters::accounts::exported_key(larch_core::VendorProgram::Cursor);
     let config = CheckReviewersConfig::from_env_values(
         text(env_names::LARCH_PROBE_TTL_SECONDS).as_deref(),
         text(env_names::LARCH_PROBE_NEGATIVE_TTL_SECONDS).as_deref(),
@@ -618,7 +618,8 @@ fn resolve_model_pins_command(arguments: &ResolveModelPinsArguments) -> ExitCode
             return ExitCode::from(1);
         };
         let user = env::var(env_names::USER).ok();
-        let cursor_api_key = env::var(env_names::CURSOR_API_KEY).ok();
+        let cursor_api_key =
+            larch_adapters::accounts::exported_key(larch_core::VendorProgram::Cursor);
         let runner = TokioProcessRunner::new(Arc::new(NoopProcessObserver));
         Some(runtime.block_on(run_cursor_model_list(
             &runner,
@@ -702,7 +703,7 @@ fn codex_gate_message_for_probe_failed(
             }
             Err(_) => return None,
         };
-    let auth = codex_env_auth_from_key(env::var(env_names::OPENAI_API_KEY).ok().as_deref());
+    let auth = larch_adapters::accounts::codex_auth();
     let identity = codex_probe_identity(auth, &resolved_model);
     cache
         .read_gate_detail(&identity, ttl.standalone_gate_max_age())

@@ -1,15 +1,17 @@
 //! Confined, private Codex-home preparation for vendor launches.
 //!
 //! The legacy launcher copied selected user settings into a temporary
-//! `CODEX_HOME`. This adapter preserves that behavior without placing a
-//! symlink, credential, or writable path outside the private root.
+//! `CODEX_HOME`. This adapter preserves that behavior. The login itself is a
+//! link to the selected home's `auth.json`: Codex writes a renewed login
+//! through it, so none is left in a home that is about to be deleted.
 
 use crate::{
-    ConfinedPath, PathIntent, PathSafetyError, SecureTempDir, TemporaryRoot, atomic_write_bytes,
-    atomic_write_utf8, remove_optional_file,
+    ConfinedPath, PathIntent, PathSafetyError, SecureTempDir, TemporaryRoot,
+    accounts::vendor_source_home, atomic_write_utf8, remove_optional_file,
 };
 use larch_core::{
-    ChildEnvironment, CodexEnvAuth, CodexReviewAuthPort, ReviewAuthVerdict, strip_codex_config,
+    ChildEnvironment, CodexEnvAuth, CodexReviewAuthPort, ReviewAuthVerdict, VendorProgram,
+    strip_codex_config,
 };
 use std::{
     error::Error,
@@ -70,7 +72,7 @@ impl CodexHomeContext {
     ///
     /// User configuration is copied only after credential and prior-instruction
     /// stripping. When environment-key auth is omitted, a regular user
-    /// `auth.json` is copied into the private home instead of symlinked.
+    /// `auth.json` is linked into the private home.
     ///
     /// # Errors
     ///
@@ -181,7 +183,7 @@ impl CodexReviewAuthPort for CodexHomePreparer {
     }
 }
 
-fn populate_home(
+pub(crate) fn populate_home(
     temporary_root: &TemporaryRoot,
     home: &Path,
     user_home: &Path,
@@ -193,7 +195,8 @@ fn populate_home(
     remove_private_file(temporary_root, &config_path)?;
     remove_private_file(temporary_root, &auth_path)?;
 
-    let user_codex = user_home.join(".codex");
+    let user_codex =
+        vendor_source_home(user_home, VendorProgram::Codex).map_err(CodexHomeError::setup)?;
     let source_config = read_regular_file(&user_codex.join("config.toml"))?
         .map_or_default(|bytes| String::from_utf8_lossy(&bytes).into_owned());
     let config = match trusted_instructions {
@@ -211,9 +214,10 @@ fn populate_home(
     }
 
     if auth == CodexEnvAuth::Omit
-        && let Some(source_auth) = read_regular_file(&user_codex.join("auth.json"))?
+        && let Ok(source) = fs::canonicalize(user_codex.join("auth.json"))
+        && source.is_file()
     {
-        write_private_bytes(temporary_root, &auth_path, &source_auth)?;
+        std::os::unix::fs::symlink(&source, &auth_path).map_err(CodexHomeError::setup)?;
     }
     Ok(())
 }
@@ -265,6 +269,10 @@ fn read_regular_file(path: &Path) -> Result<Option<Vec<u8>>, CodexHomeError> {
 
 fn remove_private_file(temporary_root: &TemporaryRoot, path: &Path) -> Result<(), CodexHomeError> {
     match fs::symlink_metadata(path) {
+        // An earlier call's link to the login: only the link goes.
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            fs::remove_file(path).map_err(CodexHomeError::setup)
+        }
         Ok(_) => {
             let confined = temporary_root
                 .confine(path, PathIntent::Cleanup)
@@ -283,15 +291,6 @@ fn write_private_text(
 ) -> Result<(), CodexHomeError> {
     let confined = confine_private_write(temporary_root, path)?;
     atomic_write_utf8(&confined, text, PRIVATE_FILE_MODE).map_err(CodexHomeError::setup)
-}
-
-fn write_private_bytes(
-    temporary_root: &TemporaryRoot,
-    path: &Path,
-    bytes: &[u8],
-) -> Result<(), CodexHomeError> {
-    let confined = confine_private_write(temporary_root, path)?;
-    atomic_write_bytes(&confined, bytes, PRIVATE_FILE_MODE).map_err(CodexHomeError::setup)
 }
 
 fn confine_private_write(
@@ -315,7 +314,7 @@ mod tests {
     }
 
     #[test]
-    fn private_home_strips_config_and_copies_auth_without_a_symlink() {
+    fn private_home_strips_config_and_links_the_login() {
         let private = tempdir().expect("private root");
         let user = tempdir().expect("user home");
         let codex = user.path().join(".codex");
@@ -347,7 +346,7 @@ mod tests {
         let auth = context.path().join("auth.json");
         assert!(auth.is_file());
         assert!(
-            !fs::symlink_metadata(&auth)
+            fs::symlink_metadata(&auth)
                 .expect("auth metadata")
                 .file_type()
                 .is_symlink()

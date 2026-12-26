@@ -1,0 +1,371 @@
+//! Choosing the entry a run uses and each vendor's account in it.
+
+use super::{
+    AccountEntry, AccountRole, AccountRoute, AccountVendor, AccountsDocument, LARCH_ACCOUNT_ENV,
+};
+use std::{
+    collections::BTreeMap,
+    error::Error,
+    ffi::OsString,
+    fmt,
+    path::{Path, PathBuf},
+};
+
+/// A directory's identity on its file system: device and inode.
+pub type DirectoryIdentity = (u64, u64);
+
+/// What the invoking process gives the selection.
+#[derive(Clone, Debug, Default)]
+pub struct AccountRequest {
+    /// Whether the host vendor runs this command.
+    pub hosted: bool,
+    /// The host's configuration variable exactly as set, when nonempty.
+    pub host_setting: Option<OsString>,
+    /// `LARCH_ACCOUNT`, when nonempty.
+    pub selector: Option<String>,
+    /// Each external vendor's home variable, when nonempty, by vendor key.
+    pub ambient_homes: BTreeMap<&'static str, PathBuf>,
+    /// Vendors with a usable key variable, by vendor key.
+    pub ambient_keys: Vec<&'static str>,
+    pub user_home: PathBuf,
+}
+
+/// Where a vendor's calls sign in from.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum VendorHome {
+    /// The entry's home, which must hold a login.
+    Managed(PathBuf),
+    /// No accounts are configured: the vendor's ordinary home.
+    Ordinary(PathBuf),
+    /// The entry leaves this vendor out.
+    Omitted,
+}
+
+/// One vendor's part of the decision.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct VendorAccount {
+    pub home: VendorHome,
+    pub route: AccountRoute,
+    /// Why, in words that carry no path or label.
+    pub reason: &'static str,
+}
+
+/// The one account decision of a run.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AccountDecision {
+    /// The selected entry's label; `None` without configured accounts.
+    pub label: Option<String>,
+    /// The host's configuration variable for every host child: as the
+    /// invoking session spells it, since a login can depend on the spelling.
+    pub host_setting: Option<OsString>,
+    pub vendors: BTreeMap<&'static str, VendorAccount>,
+}
+
+impl AccountDecision {
+    #[must_use]
+    pub const fn is_managed(&self) -> bool {
+        self.label.is_some()
+    }
+
+    #[must_use]
+    pub fn vendor(&self, key: &str) -> Option<&VendorAccount> {
+        self.vendors.get(key)
+    }
+
+    /// The home a managed launch of `key` runs under.
+    #[must_use]
+    pub fn managed_home(&self, key: &str) -> Option<&Path> {
+        match &self.vendor(key)?.home {
+            VendorHome::Managed(home) => Some(home),
+            VendorHome::Ordinary(_) | VendorHome::Omitted => None,
+        }
+    }
+}
+
+/// Why no account can be selected. No message names a private path.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SelectionError {
+    /// `LARCH_ACCOUNT` is set, and no accounts are configured.
+    NothingConfigured,
+    UnknownLabel(String),
+    /// No entry has the invoking configuration directory.
+    UnmatchedHost,
+    /// A root command outside the host, with no selector.
+    SelectorRequired,
+    /// The selector names another entry than the invoking session's.
+    SelectorConflict,
+    /// The entry's directory is missing or can't be read.
+    MissingHome {
+        vendor: &'static str,
+        label: String,
+    },
+    /// Two entries' directories are the same one.
+    SharedHome {
+        vendor: &'static str,
+        labels: [String; 2],
+    },
+    /// An exported home disagrees with the entry's.
+    HomeConflict {
+        vendor: &'static str,
+        variable: &'static str,
+    },
+}
+
+impl fmt::Display for SelectionError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        const FILE: &str = "~/.config/larch/larch.toml";
+        match self {
+            Self::NothingConfigured => write!(
+                formatter,
+                "{LARCH_ACCOUNT_ENV} is set, but {FILE} configures no accounts; unset it or add the account"
+            ),
+            Self::UnknownLabel(label) => {
+                write!(formatter, "{FILE} has no account named {label}")
+            }
+            Self::UnmatchedHost => write!(
+                formatter,
+                "no account in {FILE} has this session's Claude configuration directory; add it, or start Claude under a configured one"
+            ),
+            Self::SelectorRequired => write!(
+                formatter,
+                "accounts are configured, and this command does not run under Claude; set {LARCH_ACCOUNT_ENV} to an account's name"
+            ),
+            Self::SelectorConflict => write!(
+                formatter,
+                "{LARCH_ACCOUNT_ENV} names another account than this session's Claude configuration directory; unset one of them"
+            ),
+            Self::MissingHome { vendor, label } => write!(
+                formatter,
+                "account {label}'s {vendor} directory is missing or can't be read; larch uses no other in its place"
+            ),
+            Self::SharedHome { vendor, labels } => write!(
+                formatter,
+                "accounts {} and {} have the same {vendor} directory under two spellings",
+                labels[0], labels[1]
+            ),
+            Self::HomeConflict { vendor, variable } => write!(
+                formatter,
+                "{variable} selects another {vendor} login than this account's; unset it"
+            ),
+        }
+    }
+}
+
+impl Error for SelectionError {}
+
+/// Select the entry and each vendor's account.
+///
+/// `identify` reads a directory's file-system identity, `None` when it is not
+/// a readable directory. `stored` reads how an ordinary home's credential
+/// signs in.
+///
+/// # Errors
+///
+/// Returns why nothing can be selected. A failure never picks another entry.
+pub fn select(
+    document: &AccountsDocument,
+    request: &AccountRequest,
+    vendors: &[&'static dyn AccountVendor],
+    identify: &dyn Fn(&Path) -> Option<DirectoryIdentity>,
+    stored: &dyn Fn(&dyn AccountVendor, &Path) -> AccountRoute,
+) -> Result<AccountDecision, SelectionError> {
+    if document.entries.is_empty() {
+        if request.selector.is_some() {
+            return Err(SelectionError::NothingConfigured);
+        }
+        return Ok(unconfigured(request, vendors, stored));
+    }
+    refuse_shared_homes(document, vendors, identify)?;
+    let entry = select_entry(document, request, vendors, identify)?;
+    let mut accounts = BTreeMap::new();
+    for vendor in vendors {
+        let key = vendor.key();
+        let Some(home) = entry.homes.get(key) else {
+            accounts.insert(
+                key,
+                VendorAccount {
+                    home: VendorHome::Omitted,
+                    route: AccountRoute::Unknown,
+                    reason: "the selected account leaves this vendor out",
+                },
+            );
+            continue;
+        };
+        if let (Some(ambient), Some(variable)) =
+            (request.ambient_homes.get(key), vendor.home_variable())
+            && vendor.role() == AccountRole::External
+            && ambient != home
+            && (identify(ambient).is_none() || identify(ambient) != identify(home))
+        {
+            return Err(SelectionError::HomeConflict {
+                vendor: vendor.display_name(),
+                variable,
+            });
+        }
+        accounts.insert(
+            key,
+            VendorAccount {
+                home: VendorHome::Managed(home.clone()),
+                route: AccountRoute::Login,
+                reason: "the selected account's own login",
+            },
+        );
+    }
+    Ok(AccountDecision {
+        label: Some(entry.label.clone()),
+        host_setting: host_setting(entry, request, vendors),
+        vendors: accounts,
+    })
+}
+
+/// The host variable for the entry's children. The host reads its default
+/// directory differently when the variable names it, so an entry of the
+/// default directory leaves the variable unset outside a session.
+fn host_setting(
+    entry: &AccountEntry,
+    request: &AccountRequest,
+    vendors: &[&'static dyn AccountVendor],
+) -> Option<OsString> {
+    if request.hosted || request.host_setting.is_some() {
+        return request.host_setting.clone();
+    }
+    let host = host(vendors)?;
+    let home = entry.homes.get(host.key())?;
+    (*home != host.default_home(&request.user_home)).then(|| home.clone().into_os_string())
+}
+
+fn host(vendors: &[&'static dyn AccountVendor]) -> Option<&'static dyn AccountVendor> {
+    vendors
+        .iter()
+        .copied()
+        .find(|vendor| vendor.role() == AccountRole::Host)
+}
+
+fn refuse_shared_homes(
+    document: &AccountsDocument,
+    vendors: &[&'static dyn AccountVendor],
+    identify: &dyn Fn(&Path) -> Option<DirectoryIdentity>,
+) -> Result<(), SelectionError> {
+    for vendor in vendors {
+        let mut seen: BTreeMap<DirectoryIdentity, &str> = BTreeMap::new();
+        for entry in &document.entries {
+            let Some(identity) = entry
+                .homes
+                .get(vendor.key())
+                .and_then(|home| identify(home))
+            else {
+                continue;
+            };
+            if let Some(earlier) = seen.insert(identity, &entry.label) {
+                return Err(SelectionError::SharedHome {
+                    vendor: vendor.display_name(),
+                    labels: [earlier.to_owned(), entry.label.clone()],
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+fn select_entry<'a>(
+    document: &'a AccountsDocument,
+    request: &AccountRequest,
+    vendors: &[&'static dyn AccountVendor],
+    identify: &dyn Fn(&Path) -> Option<DirectoryIdentity>,
+) -> Result<&'a AccountEntry, SelectionError> {
+    let named = match &request.selector {
+        Some(label) => Some(
+            document
+                .entries
+                .iter()
+                .find(|entry| entry.label == *label)
+                .ok_or_else(|| SelectionError::UnknownLabel(label.clone()))?,
+        ),
+        None => None,
+    };
+    let Some(host) = host(vendors) else {
+        return named.ok_or(SelectionError::SelectorRequired);
+    };
+    let home_of = |entry: &AccountEntry| -> Result<DirectoryIdentity, SelectionError> {
+        entry
+            .homes
+            .get(host.key())
+            .and_then(|home| identify(home))
+            .ok_or_else(|| SelectionError::MissingHome {
+                vendor: host.display_name(),
+                label: entry.label.clone(),
+            })
+    };
+    if !request.hosted && request.host_setting.is_none() {
+        let entry = named.ok_or(SelectionError::SelectorRequired)?;
+        home_of(entry)?;
+        return Ok(entry);
+    }
+    // Outside a session a leftover host variable selects nothing by itself.
+    if !request.hosted && named.is_none() {
+        return Err(SelectionError::SelectorRequired);
+    }
+    let invoking = request
+        .host_setting
+        .as_ref()
+        .map_or_else(|| host.default_home(&request.user_home), PathBuf::from);
+    let identity = identify(&invoking).ok_or(SelectionError::UnmatchedHost)?;
+    if let Some(entry) = named {
+        return if home_of(entry)? == identity {
+            Ok(entry)
+        } else {
+            Err(SelectionError::SelectorConflict)
+        };
+    }
+    document
+        .entries
+        .iter()
+        .find(|entry| home_of(entry).ok() == Some(identity))
+        .ok_or(SelectionError::UnmatchedHost)
+}
+
+fn unconfigured(
+    request: &AccountRequest,
+    vendors: &[&'static dyn AccountVendor],
+    stored: &dyn Fn(&dyn AccountVendor, &Path) -> AccountRoute,
+) -> AccountDecision {
+    let vendors = vendors
+        .iter()
+        .map(|vendor| {
+            let key = vendor.key();
+            let ambient = match vendor.role() {
+                AccountRole::Host => request.host_setting.as_ref().map(PathBuf::from),
+                AccountRole::External => request.ambient_homes.get(key).cloned(),
+            };
+            let home = ambient.unwrap_or_else(|| vendor.default_home(&request.user_home));
+            let (route, reason) = if request.ambient_keys.contains(&key) {
+                (
+                    AccountRoute::ApiKey,
+                    "an exported API key, which larch prefers to a stored login; unset it to use the login",
+                )
+            } else {
+                match stored(*vendor, &home) {
+                    AccountRoute::ApiKey => (AccountRoute::ApiKey, "a stored API key"),
+                    AccountRoute::Login => (AccountRoute::Login, "the stored login"),
+                    AccountRoute::Unknown => (
+                        AccountRoute::Unknown,
+                        "the vendor's ordinary sign-in, whose kind larch can't tell",
+                    ),
+                }
+            };
+            (
+                key,
+                VendorAccount {
+                    home: VendorHome::Ordinary(home),
+                    route,
+                    reason,
+                },
+            )
+        })
+        .collect();
+    AccountDecision {
+        label: None,
+        host_setting: request.host_setting.clone(),
+        vendors,
+    }
+}

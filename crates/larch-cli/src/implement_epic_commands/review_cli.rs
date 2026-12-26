@@ -167,7 +167,7 @@ pub fn call_environment() -> (Vec<(ChildEnvironment, OsString)>, bool) {
     .into_iter()
     .filter_map(|(key, name)| bindings::env_os(name).map(|value| (key, value)))
     .collect();
-    let key = bindings::env("OPENAI_API_KEY");
+    let key = larch_adapters::accounts::exported_key(larch_core::VendorProgram::Codex);
     let codex_env_key = codex_env_auth_from_key(key.as_deref()) == CodexEnvAuth::Include;
     (environment, codex_env_key)
 }

@@ -2,6 +2,7 @@
 //!
 //! Adapter parity for issue #8103. No command cutover and no launch lifecycle.
 
+pub mod accounts;
 mod argv;
 mod auth;
 mod check_reviewers;
@@ -82,7 +83,8 @@ pub use probe_cache::{
 };
 pub use registry::{
     CLAUDE_DESCRIPTOR, CODEX_DESCRIPTOR, CURSOR_DESCRIPTOR, REQUIRED_CAPABILITIES,
-    VENDOR_DESCRIPTORS, VendorDescriptorError, VendorDescriptorErrorKind, build_vendor_registry,
+    VENDOR_DESCRIPTORS, VendorDescriptorError, VendorDescriptorErrorKind, account_vendor,
+    account_vendors, build_vendor_registry,
 };
 pub use review::{
     COLLECTOR_NS_STRONG_HEADER, CURSOR_DEGRADED_OUTPUT_TOKEN_FLOOR, CURSOR_DEGRADED_RESPONSE,

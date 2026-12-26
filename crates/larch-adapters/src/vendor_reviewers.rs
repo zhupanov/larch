@@ -6,6 +6,7 @@
 
 use crate::{
     SecureTempDir, TemporaryRoot,
+    codex_home::populate_home,
     vendor_auth::{
         CursorPreflightConfig, CursorProbeSession, CursorTokenPreread, ProbeCache,
         VendorAuthContext, cursor_auth_preflight, cursor_preread_service_token,
@@ -22,16 +23,8 @@ use larch_core::{
     detect_codex_cli_gate, external_auth_verdict, extract_model_from_argv, probe_attempt_rc,
     resolve_model_args,
 };
-use regex::Regex;
 use std::{
-    collections::BTreeMap,
-    ffi::OsString,
-    fs,
-    io::{self, Write},
-    num::NonZeroUsize,
-    path::Path,
-    sync::OnceLock,
-    time::Duration,
+    collections::BTreeMap, ffi::OsString, fs, num::NonZeroUsize, path::Path, time::Duration,
 };
 
 mod panel;
@@ -269,32 +262,17 @@ pub fn prepare_codex_home(
     operator_home: &Path,
     openai_api_key: Option<&str>,
 ) -> Result<(), String> {
-    fs::create_dir_all(probe_home).map_err(|error| format!("codex auth setup failed: {error}"))?;
-    let user_config = operator_home.join(".codex").join("config.toml");
-    let config_text = if user_config.is_file() {
-        fs::read_to_string(&user_config)
-            .map_err(|error| format!("codex auth setup failed: {error}"))?
-    } else {
-        String::new()
-    };
-    let stripped = strip_codex_config(&config_text);
-    if !stripped.is_empty() {
-        let mut file = fs::File::create(probe_home.join("config.toml"))
-            .map_err(|error| format!("codex auth setup failed: {error}"))?;
-        file.write_all(stripped.as_bytes())
-            .map_err(|error| format!("codex auth setup failed: {error}"))?;
-    }
-    if codex_env_auth_from_key(openai_api_key) == CodexEnvAuth::Omit {
-        let auth = operator_home.join(".codex").join("auth.json");
-        if auth.is_file() {
-            let target = probe_home.join("auth.json");
-            let resolved = fs::canonicalize(&auth)
-                .map_err(|error| format!("codex auth setup failed: {error}"))?;
-            symlink_file(&resolved, &target)
-                .map_err(|error| format!("codex auth setup failed: {error}"))?;
-        }
-    }
-    Ok(())
+    let failed = |error: &dyn std::fmt::Display| format!("codex auth setup failed: {error}");
+    fs::create_dir_all(probe_home).map_err(|error| failed(&error))?;
+    let root = TemporaryRoot::resolve(Some(probe_home)).map_err(|error| failed(&error))?;
+    populate_home(
+        &root,
+        root.path(),
+        operator_home,
+        None,
+        codex_env_auth_from_key(openai_api_key),
+    )
+    .map_err(|error| error.to_string())
 }
 
 async fn probe_cursor<R: ExternalProcessRunner>(
@@ -603,76 +581,4 @@ fn startup_lock(program: VendorProgram, platform: &str, user: Option<&str>) -> S
                 .expect("fallback startup lock config")
         },
     )
-}
-
-fn strip_codex_config(text: &str) -> String {
-    static PROVIDER_HEADER: OnceLock<Regex> = OnceLock::new();
-    static PROVIDER_ASSIGN: OnceLock<Regex> = OnceLock::new();
-    static ENV_KEY: OnceLock<Regex> = OnceLock::new();
-    static API_KEY: OnceLock<Regex> = OnceLock::new();
-    let provider_header = PROVIDER_HEADER.get_or_init(|| {
-        Regex::new(r"\[\[?\s*model_providers\.openai-larch-env\s*\]?\]").expect("provider header")
-    });
-    let provider_assign = PROVIDER_ASSIGN.get_or_init(|| {
-        Regex::new(r#"model_provider\s*=\s*['"]?openai-larch-env"#).expect("provider assign")
-    });
-    let env_key = ENV_KEY
-        .get_or_init(|| Regex::new(r#"env_key\s*=\s*['"]?OPENAI_API_KEY"#).expect("env_key"));
-    let api_key = API_KEY.get_or_init(|| {
-        Regex::new(r"([A-Za-z0-9_-]+\.)*(api_key|openai_api_key)\s*=").expect("api_key")
-    });
-
-    let mut out = Vec::new();
-    let mut skip_block_delim = "";
-    let mut skip_provider = false;
-    for line in text.lines() {
-        let stripped = line.trim();
-        if !skip_block_delim.is_empty() {
-            if line.contains(skip_block_delim) {
-                skip_block_delim = "";
-            }
-            continue;
-        }
-        if skip_provider {
-            if stripped.starts_with('[') {
-                skip_provider = false;
-            } else {
-                continue;
-            }
-        }
-        if provider_header.is_match(stripped) {
-            skip_provider = true;
-            continue;
-        }
-        if provider_assign.is_match(stripped) || env_key.is_match(stripped) {
-            continue;
-        }
-        if api_key.is_match(stripped) {
-            if stripped.contains("'''") && stripped.matches("'''").count() < 2 {
-                skip_block_delim = "'''";
-            } else if stripped.contains("\"\"\"") && stripped.matches("\"\"\"").count() < 2 {
-                skip_block_delim = "\"\"\"";
-            }
-            continue;
-        }
-        out.push(line);
-    }
-    if out.is_empty() {
-        String::new()
-    } else {
-        let mut rendered = out.join("\n");
-        rendered.push('\n');
-        rendered
-    }
-}
-
-fn symlink_file(target: &Path, link: &Path) -> io::Result<()> {
-    #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink(target, link)
-    }
-    #[cfg(not(unix))]
-    {
-        fs::copy(target, link).map(|_| ())
-    }
 }
