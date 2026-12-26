@@ -6,10 +6,10 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use crate::{
-    BlockBoundary, OosItemKind, has_filed_url_field, is_accepted_fileable_block,
-    is_high_risk_oos_block, is_security_block_text, issue::combined_oos_blocks, next_oos_number,
-    normalize_oos_block_header, oos_block_identity, parse_oos_blocks, private_records,
-    universal_newlines,
+    BlockBoundary, OosItemKind, has_filed_url_field, has_private_item, has_unclosed_fence,
+    is_accepted_fileable_block, is_high_risk_oos_block, is_security_block_text,
+    issue::combined_oos_blocks, next_oos_number, normalize_oos_block_header, oos_block_identity,
+    parse_oos_blocks, private_records, universal_newlines,
 };
 
 static ISSUE_URL_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -69,7 +69,8 @@ fn block_identity(block: &str) -> String {
 
 /// Split unfiled records into the publishable batch and the private records.
 ///
-/// A record is private when any record heading inside it opens a flagged block.
+/// A record is private when any record heading inside it opens a flagged block,
+/// or when the publisher would read a private item out of it.
 #[must_use]
 pub fn design_oos_split_private(unfiled: &str) -> (String, Vec<String>) {
     let (private, public): (Vec<String>, Vec<String>) =
@@ -77,13 +78,26 @@ pub fn design_oos_split_private(unfiled: &str) -> (String, Vec<String>) {
             .into_iter()
             .filter(|block| block.kind == OosItemKind::Oos)
             .map(|block| block.block.trim_end_matches('\n').to_owned())
-            .partition(|block| !private_records(block).is_empty());
+            .partition(|block| !private_records(block).is_empty() || has_private_item(block));
     let text = if public.is_empty() {
         String::new()
     } else {
         format!("{}\n", public.join("\n\n"))
     };
     (text, private)
+}
+
+/// Return the records of an accepted file that a published run log may carry.
+///
+/// A file that leaves a code fence unclosed is undecidable, so nothing of it is
+/// publishable.
+#[must_use]
+pub fn design_oos_publishable(accepted: &str) -> String {
+    let text = universal_newlines(accepted);
+    if has_unclosed_fence(&text) {
+        return String::new();
+    }
+    design_oos_split_private(&text).0
 }
 
 /// Return the identity prefix used to validate a cross-session cache.

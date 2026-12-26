@@ -25,7 +25,7 @@ use std::sync::LazyLock;
 use super::oos_batch::{normalize_title, sanitize_public_text};
 use super::oos_priority::is_high_risk_oos_block;
 use super::oos_record::{
-    BlockBoundary, OosItemKind, filed_url_fields, is_security_block_text,
+    BlockBoundary, OosItemKind, filed_url_fields, is_oos_eligible_block, is_security_block_text,
     normalize_oos_block_header, oos_block_identity, parse_canonical_heading, parse_oos_blocks,
 };
 use crate::text::ensure_ascii_json;
@@ -211,27 +211,35 @@ pub struct AcceptedSource<'a> {
     pub text: &'a str,
 }
 
-/// Split the run's accepted-OOS artifacts into pending blocks and filed URLs.
+/// Split the run's accepted-OOS artifacts into pending blocks, filed URLs, and
+/// private records.
 ///
-/// Security blocks never reach public filing. A block that already records a
+/// Security blocks never reach public filing: each one without a filing receipt
+/// comes back in the third list, for the caller to keep privately. A block that already records a
 /// `Filed URL` is reported as filed rather than pending, and its priority is
 /// still carried onto whichever duplicate-titled block remains pending, so a
 /// high-risk item does not lose its label by being restated. Pending blocks
 /// collapse only when their whole content is identical, and the survivor keeps
 /// every source id.
 #[must_use]
-pub fn working_batch(sources: &[AcceptedSource<'_>]) -> (Vec<AcceptedBlock>, Vec<FiledIssue>) {
+pub fn working_batch(
+    sources: &[AcceptedSource<'_>],
+) -> (Vec<AcceptedBlock>, Vec<FiledIssue>, Vec<String>) {
     let mut seen: HashMap<String, usize> = HashMap::new();
     let mut pending_priority: HashMap<String, bool> = HashMap::new();
     let mut blocks: Vec<AcceptedBlock> = Vec::new();
     let mut already: Vec<FiledIssue> = Vec::new();
+    let mut private: Vec<String> = Vec::new();
     for source in sources {
         for item in parse_oos_blocks(source.text, BlockBoundary::ItemHeading) {
-            if item.kind != OosItemKind::Oos {
-                continue;
-            }
             let body = item.block.trim_end().to_owned();
             if is_security_block_text(&body) {
+                if is_oos_eligible_block(&item) && filed_url_fields(&body).is_empty() {
+                    private.push(body);
+                }
+                continue;
+            }
+            if item.kind != OosItemKind::Oos {
                 continue;
             }
             let normalized = normalized_title(&item.title);
@@ -277,7 +285,7 @@ pub fn working_batch(sources: &[AcceptedSource<'_>]) -> (Vec<AcceptedBlock>, Vec
             });
         }
     }
-    (blocks, already)
+    (blocks, already, private)
 }
 
 /// Render the pending batch as one renumbered document.
@@ -852,7 +860,7 @@ mod tests {
         let other = "### OOS_1: Missing error handling\n- **Description**: b.rs\n";
         let copy = "### OOS_7: Missing error handling\n- **Description**: a.rs\n";
         let main = format!("{same}{copy}");
-        let (blocks, _filed) = working_batch(&[
+        let (blocks, _filed, _private) = working_batch(&[
             AcceptedSource {
                 source_key: "main",
                 text: &main,
@@ -879,7 +887,7 @@ mod tests {
             super::normalized_title("Fix organization"),
             super::normalized_title("Fix user_interface")
         );
-        let (blocks, _filed) = working_batch(&[AcceptedSource {
+        let (blocks, _filed, _private) = working_batch(&[AcceptedSource {
             source_key: "main",
             text,
         }]);
@@ -894,7 +902,7 @@ mod tests {
             format!("- **Description**: d\n  {field}"),
         ] {
             let text = format!("### OOS_1: t\n{body}\n");
-            let (blocks, filed) = working_batch(&[AcceptedSource {
+            let (blocks, filed, _private) = working_batch(&[AcceptedSource {
                 source_key: "main",
                 text: &text,
             }]);
@@ -976,7 +984,7 @@ mod tests {
         let text = "### OOS_1: Public one\n- **Description**: d\n\n\
                     ### OOS_2: [security] Private\n- **Description**: d\n\n\
                     ### OOS_3: Already done\n- **Description**: d\n- **Filed URL**: https://github.com/o/r/issues/5\n";
-        let (blocks, already) = working_batch(&[AcceptedSource {
+        let (blocks, already, private) = working_batch(&[AcceptedSource {
             source_key: "oos-accepted-review",
             text,
         }]);
@@ -985,13 +993,24 @@ mod tests {
         assert_eq!(already.len(), 1);
         assert_eq!(already[0].url, "https://github.com/o/r/issues/5");
         assert!(already[0].duplicate);
+        assert_eq!(
+            private,
+            ["### OOS_2: [security] Private\n- **Description**: d"]
+        );
+
+        let disposed = "### OOS_2: [security] Private\n- **Description**: d\n- **Filed URL**: https://github.com/o/r/issues/6\n";
+        let (blocks, already, private) = working_batch(&[AcceptedSource {
+            source_key: "oos-accepted-review",
+            text: disposed,
+        }]);
+        assert!(blocks.is_empty() && already.is_empty() && private.is_empty());
     }
 
     #[test]
     fn working_batch_carries_priority_onto_a_restated_block() {
         let filed = "### OOS_1: Same\n- **Description**: d\n- **focus-area**: correctness\n- **Filed URL**: https://github.com/o/r/issues/5\n";
         let pending = "### OOS_1: Same\n- **Description**: d\n";
-        let (blocks, already) = working_batch(&[
+        let (blocks, already, _private) = working_batch(&[
             AcceptedSource {
                 source_key: "a",
                 text: filed,
@@ -1010,7 +1029,7 @@ mod tests {
     fn working_batch_keeps_the_priority_of_each_same_titled_block() {
         let text = "### OOS_1: Same\n- **Description**: d\n\n\
                     ### OOS_2: Same\n- **Description**: d\n- **focus-area**: correctness\n";
-        let (blocks, _already) = working_batch(&[AcceptedSource {
+        let (blocks, _already, _private) = working_batch(&[AcceptedSource {
             source_key: "a",
             text,
         }]);

@@ -40,9 +40,10 @@ use larch_core::{
     ManifestObservation, ParseOptions, RepositoryRead as _, Revision, apply_issue_cap,
     count_filed_urls_strict_files, count_filed_urls_union_files, count_inline_triage_occurrences,
     count_non_security_oos_blocks, count_rejected_oos_markers_from_ndjson, existing_oos_identities,
-    next_oos_number, normalize_oos_block_header, normalize_title, parse_conflict_cap,
-    parse_issue_input, plan_file_conflict_deps, python_str, read_universal_newlines,
-    render_deps_tsv, review::read_finding_text, serialize_accepted_oos, universal_newlines,
+    has_unclosed_fence, next_oos_number, normalize_oos_block_header, normalize_title,
+    parse_conflict_cap, parse_issue_input, plan_file_conflict_deps, python_str,
+    read_universal_newlines, render_deps_tsv, review::read_finding_text, serialize_accepted_oos,
+    universal_newlines,
 };
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -1113,7 +1114,14 @@ pub fn serialize(arguments: &[OsString]) -> ExitCode {
         }
     };
     let lossy = String::from_utf8_lossy(&raw);
-    let serialized = serialize_accepted_oos(&universal_newlines(&lossy));
+    let text = universal_newlines(&lossy);
+    if has_unclosed_fence(&text) {
+        eprintln!(
+            "oos serialize: --findings-file leaves a code fence unclosed, so its records cannot be told apart"
+        );
+        return ExitCode::from(VALIDATION_FAILED_RC);
+    }
+    let serialized = serialize_accepted_oos(&text);
     let output_path = Path::new(output);
     if let Some(parent) = output_path
         .parent()

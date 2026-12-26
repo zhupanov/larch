@@ -1358,23 +1358,40 @@ Public-boundary classifiers recognize these structured security signals:
   optionally after `[OUT_OF_SCOPE]` or `[OOS]`.
 
 Canonical tokens that appear only inside inline code or triple-backtick fences
-are meta-discussion, not a security route. A later prose heading that merely
+are meta-discussion, not a security route. Neither is a dedicated field whose
+label and value sit inside one code span; a label and a value marked up apart
+are the field. An escaped backtick opens no code span. A later prose heading that merely
 contains `[security]` is not an opening tag. External implementer manifests use
 the same classifier, before and after sanitization. A title that opens with
 `[security]` routes a manifest item privately; other security-looking titles do
 not.
 
-Fences are read by one shared scan. A record file that ends inside a code fence
-is undecidable, so nothing is published from it and its text is kept in the
-sidecar. The filing driver screens the combined batch, and then every final
-title and body part after capping, sanitizing, and splitting, before the first
-issue is created. A flagged unit holds the whole pass, because its sources are
-unknown. After the private disposition of a held pass, add
-`- **focus-area**: security` to each accepted record that must stay private,
-close any open fence, clear the sidecar, and run `scripts/larch.sh oos file`
-again so the remaining records are filed. Design preparation removes private
-records from a mixed batch, keeps them in the design sidecar, and refuses an
-unclosed fence.
+Fences are read by one shared scan. A record file that leaves a code fence
+unclosed is undecidable, so nothing is published from it. That covers a file
+that ends inside a fence, and one whose fence hides a record heading and then a
+line that opens another fence of the same kind. The filing driver, the review
+tally, and design preparation keep the text in their sidecar;
+`oos serialize`, which has none, only refuses.
+
+The filing driver first keeps every flagged accepted record without a
+`Filed URL` in the sidecar, then files the public ones. It screens whatever
+answer the combine step left, also when that step failed, and every item the
+publisher would read, before capping. It screens every final title and body part
+after capping, sanitizing, and splitting, and writes and reads back every body
+file, before the first issue is created. A flagged unit, a combine answer that
+cannot be read, or a batch whose items are not its records holds the whole pass,
+because its sources are unknown. A sidecar that exists and cannot be read files
+nothing.
+
+To finish after private disposition, remove each disposed record from the
+accepted file, since a flagged record left there returns to the sidecar on the
+next run. Correct what held the pass, such as an open fence, clear the sidecar,
+and run `scripts/larch.sh oos file` again so the remaining records are filed.
+
+Design preparation removes private records from a mixed batch, keeps them in the
+design sidecar, and refuses an unclosed fence or a batch whose items are not its
+records. The source `oos-accepted-design.md` keeps them, so the design run log
+stages only its public records, and nothing of it while a fence is unclosed.
 
 Classifier failure is private by default. It must never fall back to the public
 OOS path. Manifest materialization and private-sidecar routing are Rust-owned by

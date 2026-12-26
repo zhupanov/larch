@@ -240,8 +240,8 @@ pub use design::{
 pub use design::{
     DesignOosAnnotation, DesignOosIssueOutput, design_oos_annotate, design_oos_has_filed_urls,
     design_oos_has_priority, design_oos_identity_signature, design_oos_priority_map,
-    design_oos_promote_pool, design_oos_recover_accepted, design_oos_split_private,
-    design_oos_unfiled, parse_design_oos_issue_output,
+    design_oos_promote_pool, design_oos_publishable, design_oos_recover_accepted,
+    design_oos_split_private, design_oos_unfiled, parse_design_oos_issue_output,
 };
 pub use difficulty::{
     AUDIT_DENOMINATOR, BuildRecord, CODEX_MODEL_ROLE, CONFIDENCES, DESIGN_RAW_RATING_BASENAME,
@@ -329,14 +329,14 @@ pub use issue::{
     analyze_run_dir, apply_issue_cap, count_filed_urls_strict_files, count_filed_urls_union_files,
     count_inline_triage_hits, count_inline_triage_occurrences, count_non_security_blocks,
     count_non_security_oos_blocks, count_rejected_oos_markers_from_ndjson, description_lines,
-    existing_oos_identities, has_filed_url_field, has_unclosed_fence, is_accepted_fileable_block,
-    is_canonical_heading, is_high_risk_oos_block, is_oos_eligible_block, is_security_block_text,
-    issue_number_from_url, issue_url_pattern, item_file_records, label_create_argv,
-    next_oos_number, normalize_oos_block_header, normalize_title, observation_is_security,
-    oos_block_identity, parse_canonical_heading, parse_conflict_cap, parse_intra_batch_deps,
-    parse_oos_blocks, plan_file_conflict_deps, private_records, read_universal_newlines,
-    render_deps_tsv, sanitize_public_text, serialize_accepted_oos, topological_create_order,
-    validate_issue_cap_input,
+    existing_oos_identities, has_filed_url_field, has_private_item, has_unclosed_fence,
+    is_accepted_fileable_block, is_canonical_heading, is_high_risk_oos_block,
+    is_oos_eligible_block, is_security_block_text, issue_number_from_url, issue_url_pattern,
+    item_file_records, label_create_argv, next_oos_number, normalize_oos_block_header,
+    normalize_title, observation_is_security, oos_block_identity, parse_canonical_heading,
+    parse_conflict_cap, parse_intra_batch_deps, parse_oos_blocks, plan_file_conflict_deps,
+    private_records, read_universal_newlines, render_deps_tsv, sanitize_public_text,
+    serialize_accepted_oos, topological_create_order, validate_issue_cap_input,
 };
 pub use issue::{
     ADOPTED_EPIC_SOURCE, ADOPTED_UMBRELLA_SOURCE, AMBIGUOUS_IN_FLIGHT_RECOVERY, BAD_STATE,

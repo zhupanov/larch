@@ -97,8 +97,8 @@ pub use lease::{
 };
 pub use oos_batch::{
     IssueCapError, ManifestObservation, apply_issue_cap, description_lines,
-    existing_oos_identities, next_oos_number, normalize_title, observation_is_security,
-    sanitize_public_text, validate_issue_cap_input,
+    existing_oos_identities, has_private_item, next_oos_number, normalize_title,
+    observation_is_security, sanitize_public_text, validate_issue_cap_input,
 };
 pub use oos_conflict::{
     ConflictPlan, FILE_CONFLICT_DEFAULT_CLUSTER_CAP, FILE_CONFLICT_DEFAULT_GLOBAL_CAP,

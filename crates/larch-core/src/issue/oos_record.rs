@@ -16,11 +16,11 @@
 //! renumber the record into the sequence being filed.
 
 use crate::text::{
-    balanced_fence_line_indices, split_lines_keep_ends, split_text_lines, trim_python_whitespace,
-    unclosed_fence_line,
+    balanced_fence_line_indices, fence_marker, split_lines_keep_ends, split_text_lines,
+    trim_python_whitespace, unclosed_fence_line,
 };
 use regex::{NoExpand, Regex};
-use std::sync::LazyLock;
+use std::{ops::Range, sync::LazyLock};
 
 /// Which canonical reviewer item a heading opened.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -119,6 +119,10 @@ static SECURITY_FIELD_RE: LazyLock<Regex> = LazyLock::new(|| {
         r"^[ \t-]*(?i-u:focus)[- ](?i-u:area)[ \t]*[:=][ \t]*(?i-u:security)(?:[-a-zA-Z0-9 _]*)(?:[ \t]|$|\(|#|\.|,)",
     )
     .expect("security field expression")
+});
+static QUOTED_SECURITY_FIELD_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i-u:focus)[- \t]*(?i-u:area)[ \t*]*[:=][ \t*]*(?i-u:security)")
+        .expect("quoted security field expression")
 });
 static OOS_TAG_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?:^|[\s\x1c-\x1f])\[(?i-u:OUT_OF_SCOPE|OOS)\](?:[\s\x1c-\x1f]|$|[:-])")
@@ -257,13 +261,45 @@ pub fn unfenced_lines(text: &str) -> Vec<&str> {
         .collect()
 }
 
-/// Report whether `text` ends inside a code fence it never closed.
+/// Report whether `text` leaves a code fence unclosed.
 ///
 /// Where such a document's records begin is undecidable, so nothing may be
-/// published from it.
+/// published from it. That covers a document that ends inside a fence, and one
+/// whose fence hides a record heading and then a line that opens another fence
+/// of the same kind: the later fence's closer may have closed the earlier one.
 #[must_use]
 pub fn has_unclosed_fence(text: &str) -> bool {
-    unclosed_fence_line(&split_text_lines(text)).is_some()
+    let lines = split_text_lines(text);
+    unclosed_fence_line(&lines).is_some() || a_fence_swallows_a_record(&lines)
+}
+
+/// Report whether a fenced region hides a record heading and a later opener.
+///
+/// Only an opener the region's own closer rule could have paired counts, so a
+/// longer outer fence may quote a shorter one.
+fn a_fence_swallows_a_record(lines: &[&str]) -> bool {
+    let fenced = balanced_fence_line_indices(lines);
+    let marker_at = |index: usize| fence_marker(trim_python_whitespace(lines[index]));
+    let mut opener = None;
+    let mut heading_hidden = false;
+    for &index in &fenced {
+        if index == 0 || !fenced.contains(&(index - 1)) {
+            opener = index.checked_sub(1).and_then(marker_at);
+            heading_hidden = false;
+        }
+        if is_canonical_heading(lines[index], None) {
+            heading_hidden = true;
+        } else if heading_hidden
+            && let (Some((open, open_length, _)), Some((marker, length, suffix))) =
+                (opener, marker_at(index))
+            && marker == open
+            && length >= open_length
+            && !trim_python_whitespace(suffix).is_empty()
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Return the URL of every `- **Filed URL**:` field a record itself carries.
@@ -312,45 +348,76 @@ pub fn oos_block_identity(block: &str) -> String {
         .join(" ")
 }
 
-/// Drop every inline code span from one line, keeping an unmatched run.
-fn without_inline_code(line: &str) -> String {
-    let run = |text: &str| text.chars().take_while(|found| *found == '`').count();
-    let mut output = String::new();
-    let mut rest = line;
-    while let Some(open) = rest.find('`') {
-        let length = run(&rest[open..]);
-        let body = &rest[open + length..];
-        let mut cursor = 0;
-        let close = loop {
-            let Some(found) = body[cursor..].find('`') else {
-                break None;
-            };
-            let start = cursor + found;
-            let candidate = run(&body[start..]);
-            cursor = start + candidate;
-            if candidate == length {
-                break Some(cursor);
+/// Return the byte range of every inline code span of one line, backticks included.
+///
+/// A span closes on a run as long as the one that opened it, and an unmatched
+/// run is text. Outside a span a backslash escapes the character after it, so
+/// an escaped backtick is text too.
+fn inline_code_spans(line: &str) -> Vec<Range<usize>> {
+    let run = |start: usize| {
+        line[start..]
+            .bytes()
+            .take_while(|byte| *byte == b'`')
+            .count()
+    };
+    let mut spans = Vec::new();
+    let mut cursor = 0;
+    while let Some(found) = line[cursor..].find(['`', '\\']) {
+        let open = cursor + found;
+        if line[open..].starts_with('\\') {
+            cursor = open + 1 + line[open + 1..].chars().next().map_or(0, char::len_utf8);
+            continue;
+        }
+        let length = run(open);
+        cursor = open + length;
+        let mut search = cursor;
+        while let Some(found) = line[search..].find('`') {
+            let start = search + found;
+            search = start + run(start);
+            if search - start == length {
+                spans.push(open..search);
+                cursor = search;
+                break;
             }
-        };
-        output.push_str(&rest[..open]);
-        if let Some(close) = close {
-            output.push(' ');
-            rest = &body[close..];
-        } else {
-            output.push_str(&rest[open..open + length]);
-            rest = body;
         }
     }
-    output.push_str(rest);
+    spans
+}
+
+/// Replace every inline code span of one line that `dropped` accepts.
+fn drop_inline_code(line: &str, dropped: impl Fn(&str) -> bool) -> String {
+    let mut output = String::new();
+    let mut cursor = 0;
+    for span in inline_code_spans(line) {
+        output.push_str(&line[cursor..span.start]);
+        cursor = if dropped(&line[span.clone()]) {
+            output.push(' ');
+            span.end
+        } else {
+            span.start
+        };
+    }
+    output.push_str(&line[cursor..]);
     output
+}
+
+/// Return one line as the dedicated-field check reads it: without its markup.
+///
+/// A code span that holds both the label and the `security` value quotes the
+/// field, so it is dropped. A label and a value marked up apart are the field.
+#[must_use]
+pub(super) fn field_text(line: &str) -> String {
+    drop_inline_code(line, |span| QUOTED_SECURITY_FIELD_RE.is_match(span))
+        .replace(['`', '*', '\\'], "")
 }
 
 /// Report whether a block carries an explicit security tag.
 ///
 /// Three signals route a block privately: a tag opening its heading, a
 /// dedicated `focus-area` field line, and the canonical `focus-area=security`
-/// token anywhere in it. Fenced code is ignored for all three, and inline code
-/// for the canonical token, so a quoted example does not route its quoter.
+/// token anywhere in it. Fenced code is ignored for all three. A field or a
+/// token quoted whole in inline code is ignored too, so a quoted example does
+/// not route its quoter.
 #[must_use]
 pub fn is_security_block_text(text: &str) -> bool {
     let lines = unfenced_lines(text);
@@ -360,23 +427,23 @@ pub fn is_security_block_text(text: &str) -> bool {
     {
         return true;
     }
-    if lines.iter().any(|line| {
-        let cleaned = line.replace(['`', '*'], "");
-        SECURITY_FIELD_RE.is_match(trim_python_whitespace(&cleaned))
-    }) {
+    if lines
+        .iter()
+        .any(|line| SECURITY_FIELD_RE.is_match(trim_python_whitespace(&field_text(line))))
+    {
         return true;
     }
     let prose: Vec<String> = lines
         .iter()
-        .map(|line| without_inline_code(line).replace('*', ""))
+        .map(|line| drop_inline_code(line, |_span| true).replace('*', ""))
         .collect();
     SECURITY_TOKEN_RE.is_match(&prose.join("\n"))
 }
 
 /// Return every record of `text` that must not be published.
 ///
-/// A document that ends inside a code fence is undecidable, so it is returned
-/// whole.
+/// A document that leaves a code fence unclosed is undecidable, so it is
+/// returned whole.
 #[must_use]
 pub fn private_records(text: &str) -> Vec<String> {
     if has_unclosed_fence(text) {
@@ -566,6 +633,43 @@ mod tests {
         assert_eq!(parse_oos_blocks(text, BlockBoundary::ItemHeading).len(), 2);
         assert_eq!(private_records(text), [text]);
         assert!(!has_unclosed_fence("```\nx\n```\n"));
+    }
+
+    #[test]
+    fn a_later_records_code_block_does_not_close_an_unclosed_fence() {
+        let swallowed = "### OOS_1: a\n```\nopen\n### OOS_2: [security] b\n```rust\nx\n```\n";
+        assert!(has_unclosed_fence(swallowed));
+        assert_eq!(private_records(swallowed), [swallowed]);
+        for quoted in [
+            "### OOS_1: a\n````\n### OOS_2: q\n```rust\nx\n```\n````\n",
+            "### OOS_1: a\n~~~\n### OOS_2: q\n```rust\nx\n```\n~~~\n",
+            "### OOS_1: a\n```\n```rust\n### OOS_2: q\n```\n",
+            "### OOS_1: a\n```\n### OOS_2: q\n```\n```rust\nx\n```\n",
+        ] {
+            assert!(!has_unclosed_fence(quoted), "{quoted}");
+        }
+    }
+
+    #[test]
+    fn a_field_quoted_whole_in_inline_code_is_not_the_field() {
+        for text in [
+            "### OOS_1: t\n`focus-area=security`\n",
+            "### OOS_1: t\n`- **focus-area**: security` in prose is misread\n",
+        ] {
+            assert!(!is_security_block_text(text), "{text}");
+        }
+        for text in [
+            "### OOS_1: t\n`focus-area`: `security`\n",
+            "### OOS_1: t\n- **`focus-area`**: security\n",
+            "### OOS_1: t\nSee \\`focus-area=security\\` here\n",
+            "### OOS_1: t\nSee \\\\\\`focus-area=security` here\n",
+            "### OOS_1: t\n\\`focus-area: security\\`\n",
+        ] {
+            assert!(is_security_block_text(text), "{text}");
+        }
+        assert!(!is_security_block_text(
+            "### OOS_1: t\nSee \\\\`focus-area=security` here\n"
+        ));
     }
 
     #[test]

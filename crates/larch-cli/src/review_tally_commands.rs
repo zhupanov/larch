@@ -18,7 +18,7 @@ use std::{
 use indexmap::IndexMap;
 use larch_adapters::phase_detail;
 use larch_core::{
-    BlockBoundary, DuplicatePolicy, EmptyKeyPolicy, KvDocument, ParseOptions,
+    BlockBoundary, DuplicatePolicy, EmptyKeyPolicy, KvDocument, ParseOptions, has_unclosed_fence,
     is_accepted_fileable_block, is_security_block_text, normalize_oos_block_header,
     oos_block_identity, parse_oos_blocks,
     review::{
@@ -37,6 +37,7 @@ use crate::{
     argparse_compat::split_inline_option,
     claude_commands::parse_uint,
     launcher_support::{append_confined_checked, write_confined_checked},
+    oos_commands::{SECURITY_SIDECAR_FILE, retain_privately},
     runtime_entrypoint::run_verified_larch,
 };
 
@@ -2518,11 +2519,30 @@ fn aggregate_parent(
     review_tmpdir.to_path_buf()
 }
 
+/// Refuse to select single blocks from a file that leaves a code fence unclosed.
+///
+/// Its records cannot be told apart, so the whole text is kept in `sidecar`.
+fn refuse_unclosed_fence(source: &Path, sidecar: &Path) -> Result<(), String> {
+    let text = read_text(source).unwrap_or_default();
+    if !has_unclosed_fence(&text) {
+        return Ok(());
+    }
+    let _added = retain_privately(sidecar, &[format!("{}\n", text.trim_end())])?;
+    Err(format!(
+        "{} leaves a code fence unclosed; kept in {SECURITY_SIDECAR_FILE}, no OOS record selected from it",
+        source.display()
+    ))
+}
+
 fn promote_aggregate_oos_pool(
     sink: &Path,
     pool: &Path,
     main_agent: Option<&Path>,
+    sidecar: &Path,
 ) -> Result<(), String> {
+    for source in main_agent.into_iter().chain([pool]) {
+        refuse_unclosed_fence(source, sidecar)?;
+    }
     let sink_text = read_text(sink).unwrap_or_default();
     let mut seen = aggregate_blocks(&sink_text)
         .iter()
@@ -2720,6 +2740,12 @@ pub fn emit_tally(arguments: &[OsString]) -> ExitCode {
         eprintln!("emit-tally: {error}");
         return ExitCode::from(1);
     }
+    let aggregate_parent = aggregate_parent(
+        &request.review_tmpdir,
+        &request.session_env_path,
+        &request.implement_tmpdir,
+    );
+    let sidecar = aggregate_parent.join(SECURITY_SIDECAR_FILE);
     let sink_has_content = is_regular_nonempty(&oos_accepted_file);
     let sink_count = non_security_oos_count(&oos_accepted_file);
     if sink_has_content && sink_count >= oos_accepted_count {
@@ -2731,6 +2757,10 @@ pub fn emit_tally(arguments: &[OsString]) -> ExitCode {
         return ExitCode::from(1);
     } else if request.oos_file.is_file() {
         if oos_accepted_count > 0 {
+            if let Err(error) = refuse_unclosed_fence(&request.oos_file, &sidecar) {
+                eprintln!("emit-tally: {error}");
+                return ExitCode::from(1);
+            }
             let serialized =
                 serialize_accepted_oos(&read_text(&request.oos_file).unwrap_or_default());
             if let Err(error) = write_text(&oos_accepted_file, &serialized.text) {
@@ -2752,15 +2782,11 @@ pub fn emit_tally(arguments: &[OsString]) -> ExitCode {
         eprintln!("emit-tally: {error}");
         return ExitCode::from(1);
     }
-    let aggregate_parent = aggregate_parent(
-        &request.review_tmpdir,
-        &request.session_env_path,
-        &request.implement_tmpdir,
-    );
     if let Err(error) = promote_aggregate_oos_pool(
         &oos_accepted_file,
         &aggregate_parent.join(OOS_AGGREGATE_POOL),
         Some(&aggregate_parent.join("oos-accepted-main-agent.md")),
+        &sidecar,
     ) {
         eprintln!("emit-tally: {error}");
         return ExitCode::from(1);

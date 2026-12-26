@@ -33,7 +33,8 @@ use crate::{
 
 const ISSUE_STDOUT_FILE: &str = "oos-issue.stdout.txt";
 const AGGREGATE_POOL_FILE: &str = "oos-aggregate-pool.md";
-const ACCEPTED_FILE: &str = "oos-accepted-design.md";
+/// The accepted plan-review OOS file, private records included.
+pub const ACCEPTED_FILE: &str = "oos-accepted-design.md";
 const COMBINED_FILE: &str = "oos-combined.md";
 const DEPS_FILE: &str = "oos-intra-batch-deps.tsv";
 const ORDER_FILE: &str = "oos-design-filing-order.txt";
@@ -624,6 +625,11 @@ fn prepare(arguments: &[OsString]) -> u8 {
     ) else {
         return 2;
     };
+    for (name, text) in [(ACCEPTED_FILE, &accepted), (AGGREGATE_POOL_FILE, &pool)] {
+        if let Err(code) = refuse_unclosed_fence(&design, name, text) {
+            return code;
+        }
+    }
     let promoted = design_oos_promote_pool(&accepted, &pool);
     if promoted != accepted
         && command_write(
@@ -657,19 +663,23 @@ fn prepare(arguments: &[OsString]) -> u8 {
     prepare_batch(&design, &parsed.repo, &accepted)
 }
 
-/// Keep every private record of the accepted file before anything is prepared.
+/// Refuse a source file that leaves a code fence unclosed, and keep it whole.
 ///
-/// A file that ends inside a code fence is undecidable, so it is kept whole and
-/// refused.
-fn screen_accepted(design: &TemporaryRoot, accepted: &str) -> Result<(), u8> {
-    if has_unclosed_fence(accepted) {
-        remove_batch_inputs(design)?;
-        keep_private(design, &[format!("{}\n", accepted.trim_end_matches('\n'))])?;
-        eprintln!(
-            "design file-oos-prepare: {ACCEPTED_FILE} ends inside a code fence it never closes; kept in {SECURITY_SIDECAR_FILE}, nothing prepared for filing"
-        );
-        return Err(2);
+/// Its records cannot be told apart, so no single one may be selected from it.
+fn refuse_unclosed_fence(design: &TemporaryRoot, name: &str, text: &str) -> Result<(), u8> {
+    if !has_unclosed_fence(text) {
+        return Ok(());
     }
+    remove_batch_inputs(design)?;
+    keep_private(design, &[format!("{}\n", text.trim_end_matches('\n'))])?;
+    eprintln!(
+        "design file-oos-prepare: {name} leaves a code fence unclosed; kept in {SECURITY_SIDECAR_FILE}, nothing prepared for filing"
+    );
+    Err(2)
+}
+
+/// Keep every private record of the accepted file before anything is prepared.
+fn screen_accepted(design: &TemporaryRoot, accepted: &str) -> Result<(), u8> {
     let (_public, private) = design_oos_split_private(&design_oos_unfiled(accepted));
     let entries: Vec<String> = private.iter().map(|block| format!("{block}\n")).collect();
     keep_private(design, &entries)
@@ -702,6 +712,40 @@ fn conflict_caps() -> Result<(usize, usize), String> {
     Ok((cluster, global))
 }
 
+/// Apply the issue cap to the public records and screen what it renders.
+fn cap_public_batch(design: &TemporaryRoot, unfiled: String) -> Result<String, u8> {
+    let cap = match issue_cap_value() {
+        Ok(value) => value,
+        Err(error) => {
+            eprintln!("file-design-oos: larch oos issue-cap failed");
+            eprintln!("oos-issue-cap: {error}");
+            return Err(2);
+        }
+    };
+    let capped = match apply_issue_cap(&unfiled, cap) {
+        Ok(Some(value)) => value,
+        Ok(None) => unfiled,
+        Err(error) => {
+            keep_private(design, &[unfiled])?;
+            eprintln!("file-design-oos: larch oos issue-cap failed");
+            eprintln!(
+                "oos-issue-cap: {}; kept in {SECURITY_SIDECAR_FILE}, nothing prepared for filing",
+                error.message()
+            );
+            return Err(2);
+        }
+    };
+    let flagged = private_records(&capped);
+    if !flagged.is_empty() {
+        keep_private(design, &flagged)?;
+        eprintln!(
+            "design file-oos-prepare: the capped batch carries security-routed text; kept in {SECURITY_SIDECAR_FILE}, nothing prepared for filing"
+        );
+        return Err(2);
+    }
+    Ok(capped)
+}
+
 fn prepare_batch(design: &TemporaryRoot, repo: &str, accepted: &str) -> u8 {
     let combined_path = design.path().join(COMBINED_FILE);
     let deps_path = design.path().join(DEPS_FILE);
@@ -723,33 +767,10 @@ fn prepare_batch(design: &TemporaryRoot, repo: &str, accepted: &str) -> u8 {
         println!("FILE_DESIGN_OOS_STATUS=skip-no-items");
         return 0;
     }
-    let cap = match issue_cap_value() {
-        Ok(value) => value,
-        Err(error) => {
-            eprintln!("file-design-oos: larch oos issue-cap failed");
-            eprintln!("oos-issue-cap: {error}");
-            return 2;
-        }
+    let capped = match cap_public_batch(design, unfiled) {
+        Ok(text) => text,
+        Err(code) => return code,
     };
-    let capped = match apply_issue_cap(&unfiled, cap) {
-        Ok(Some(value)) => value,
-        Ok(None) => unfiled,
-        Err(error) => {
-            eprintln!("file-design-oos: larch oos issue-cap failed");
-            eprintln!("oos-issue-cap: {}", error.message());
-            return 2;
-        }
-    };
-    let flagged = private_records(&capped);
-    if !flagged.is_empty() {
-        if let Err(code) = keep_private(design, &flagged) {
-            return code;
-        }
-        eprintln!(
-            "design file-oos-prepare: the capped batch carries security-routed text; kept in {SECURITY_SIDECAR_FILE}, nothing prepared for filing"
-        );
-        return 2;
-    }
     if command_write(
         design,
         &order_path,
@@ -1446,6 +1467,48 @@ mod tests {
             fs::read_to_string(root.path().join(super::SECURITY_SIDECAR_FILE)).expect("sidecar"),
             accepted
         );
+    }
+
+    #[test]
+    fn prepare_refuses_a_pool_whose_rejected_block_opens_a_fence() {
+        let root = TempDir::new().expect("tmpdir");
+        let pool = "### OOS_1: Rejected\n- **Description**: d\n```\nopen\n\
+                    ### OOS_2: Quoted\n- **Description**: e\n\
+                    Vote tally: Result=accepted Fileable=true\n";
+        fs::write(root.path().join(AGGREGATE_POOL_FILE), pool).expect("pool");
+        assert_eq!(prepare(&args(&root, &[])), 2);
+        assert!(!root.path().join(COMBINED_FILE).exists());
+        assert!(!root.path().join(ACCEPTED_FILE).exists());
+        assert_eq!(
+            fs::read_to_string(root.path().join(super::SECURITY_SIDECAR_FILE)).expect("sidecar"),
+            pool
+        );
+    }
+
+    #[test]
+    fn prepare_never_dispatches_an_item_its_records_hide() {
+        let batch = |title: &str| {
+            format!(
+                "### OOS_1: First\n- **Description**: alpha\n- **Reviewer**: r\n\
+                 ### {title}\nhidden detail\n\n\
+                 ### OOS_2: Second\n- **Description**: beta\n"
+            )
+        };
+        let root = TempDir::new().expect("tmpdir");
+        fs::write(root.path().join(ACCEPTED_FILE), batch("[security] Private")).expect("accepted");
+        let read = |root: &TempDir, name: &str| {
+            fs::read_to_string(root.path().join(name)).unwrap_or_default()
+        };
+        assert_eq!(prepare(&args(&root, &[])), 0);
+        assert_eq!(read(&root, ORDER_FILE), "2\n");
+        assert!(!read(&root, COMBINED_FILE).contains("hidden detail"));
+        assert!(read(&root, super::SECURITY_SIDECAR_FILE).contains("hidden detail"));
+
+        let root = TempDir::new().expect("tmpdir");
+        fs::write(root.path().join(ACCEPTED_FILE), batch("Follow-up")).expect("accepted");
+        assert_eq!(prepare(&args(&root, &[])), 2);
+        assert!(!root.path().join(COMBINED_FILE).exists());
+        assert!(read(&root, super::SECURITY_SIDECAR_FILE).contains("hidden detail"));
     }
 
     #[test]

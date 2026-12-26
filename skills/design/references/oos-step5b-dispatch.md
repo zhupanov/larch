@@ -29,7 +29,7 @@ Missing `NEXT_ACTION`, an unknown action, or a disagreement between `NEXT_ACTION
 
 Prepare removes security-tagged records before it writes the order file and the capped batch, and keeps them in `$DESIGN_TMPDIR/security-oos-observations.md`. A mixed batch still files its other records. Never pass sidecar content to `/larch:issue`.
 
-Prepare exits 2 and prepares nothing when the accepted file ends inside an unclosed code fence or the capped batch carries a security signal. It keeps that text in the same sidecar.
+Prepare exits 2 and prepares nothing when the accepted file or the aggregate pool leaves a code fence unclosed, when the batch's items are not its records one by one, or when the capped batch carries a security signal. It keeps that text in the same sidecar.
 
 ## Legacy note
 

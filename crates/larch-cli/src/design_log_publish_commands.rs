@@ -23,11 +23,12 @@ use larch_adapters::git::GixRepository;
 use larch_core::{
     GUIDELINE_ASSESSMENT_ARTIFACT, GUIDELINES_FILENAME, INVARIANT_ASSESSMENT_ARTIFACT,
     INVARIANTS_FILENAME, RepositoryRead, assessment_present, assessment_required,
-    default_outcome_for_reason, lifecycle_outcome, publish_excluded, redact,
-    validate_design_log_slug, validate_issue, validate_repo,
+    default_outcome_for_reason, design_oos_publishable, lifecycle_outcome, publish_excluded,
+    redact, validate_design_log_slug, validate_issue, validate_repo,
 };
 
 use crate::{
+    design_oos_commands::ACCEPTED_FILE,
     run_log_entry_commands::append_execution_issue,
     runtime_entrypoint::plugin_root_directory,
     runtime_entrypoint::{run_verified_larch, run_verified_larch_with_timeout},
@@ -486,7 +487,19 @@ fn copy_tree_redacted(source: &Path, dest: &Path) -> Result<(bool, u64), SecretS
         return Ok((false, 0));
     }
     if meta.is_file() {
-        let original = fs::read_to_string(source).unwrap_or_default();
+        let mut original = fs::read_to_string(source).unwrap_or_default();
+        if source.file_name().is_some_and(|name| name == ACCEPTED_FILE) {
+            original = design_oos_publishable(&original);
+            if original.is_empty() {
+                // An earlier snapshot of this run may have staged a copy.
+                return match fs::remove_file(dest) {
+                    Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                        Err(SecretScrubFailure)
+                    }
+                    _gone => Ok((true, 0)),
+                };
+            }
+        }
         let path_scrubbed = redact(&original);
         let findings: u64 = path_scrubbed
             .findings()
@@ -1151,6 +1164,29 @@ mod tests {
         );
         assert!(!dest.path().join("lane.events.jsonl").exists());
         assert!(!dest.path().join("plan-autofix").exists());
+    }
+
+    #[test]
+    fn copy_tree_redacted_stages_only_public_accepted_oos_records() {
+        let src = TempDir::new().unwrap();
+        let dest = TempDir::new().unwrap();
+        let accepted = src.path().join(ACCEPTED_FILE);
+        let public = "### OOS_2: Ordinary\n- **Description**: public\n\
+                      - **Filed URL**: https://github.com/o/r/issues/9\n";
+        let mixed = format!(
+            "### OOS_1: Token leak\n- **Description**: d\n- **focus-area**: security\n\n{public}"
+        );
+        fs::write(&accepted, &mixed).unwrap();
+        assert!(copy_tree_redacted(src.path(), dest.path()).unwrap().0);
+        let staged = dest.path().join(ACCEPTED_FILE);
+        assert_eq!(fs::read_to_string(&staged).unwrap(), public);
+        assert_eq!(fs::read_to_string(&accepted).unwrap(), mixed);
+
+        let unclosed = format!("{public}```\nopen\n");
+        fs::write(&accepted, &unclosed).unwrap();
+        assert!(copy_tree_redacted(src.path(), dest.path()).unwrap().0);
+        assert!(!staged.exists());
+        assert_eq!(fs::read_to_string(&accepted).unwrap(), unclosed);
     }
 
     #[test]
