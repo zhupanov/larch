@@ -15,9 +15,11 @@ Append-mode batches must use `run-log append`.
 Replace-mode batches must use `run-log write`.
 
 `oos-issues` holds both filed and rejected observations, so `oos file` appends
-rows for newly filed issues only and never rewrites the file. Redaction keeps a
-`Filed URL` or `Stable ID` value that is exactly an issue URL or a minted ID, and
-scrubs every other byte of the row. The filer's own `oos-filing-journal.json`
+rows only for newly filed issues, or for source IDs that an issue's rows do not
+record yet, and never rewrites the file. One issue can therefore have several
+rows, so count distinct URLs and not rows. Redaction keeps a `Filed URL` or
+`Stable ID` value that is exactly an issue URL or a minted ID and holds no
+secret, and scrubs every other byte of the row. The filer's own `oos-filing-journal.json`
 stays in the session directory and is not a batch.
 
 The registry includes the durable implement, review, design, token, timing,

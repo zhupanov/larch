@@ -1408,7 +1408,10 @@ while the sidecar remains.
 create, and puts a hidden key on the issue. The key is a digest of the
 repository, run, source records, and body part, so it publishes none of them. A
 rerun settles each uncertain create or close by reading GitHub, and files nothing
-while one stays unsettled or a filing record cannot be read. Only issues whose
+while one stays unsettled or a filing record cannot be read. Only an issue whose
+body ends with the key counts as the filer's, and two such issues are refused. A
+private-key block that never ends holds the pass, because its redaction would
+drop the public text after it. Only issues whose
 every part has its label and links count as filed. While other work is
 incomplete, withdrawn, or unresolved, a filed URL does not clear the disposition
 gate. The high-risk label goes only to issues that record a high-risk source.

@@ -375,10 +375,11 @@ pub use issue::{
 };
 pub use issue::{
     AcceptedBlock, AcceptedSource, Composition, FiledIssue, FilingSlot, LEGACY_PRIMARY_OOS_SOURCE,
-    bare_oos_item_suffix, combined_block_count, dedupe_filed, issue_covers_stable_id,
-    ndjson_filed_evidence, normalized_title, priority_urls, redact_oos_batch, render_blocks,
-    render_oos_ndjson, render_recovery_evidence, render_sentinel, render_tagged_blocks,
-    sentinel_urls, split_persisted_matches, split_to_github_limit, stable_identifier,
+    accepted_stable_ids, bare_oos_item_suffix, combined_block_count, combined_oos_blocks,
+    dedupe_filed, heading_stable_ids, issue_covers_stable_id, ndjson_filed_evidence,
+    normalized_title, priority_urls, redact_oos_batch, render_blocks, render_oos_ndjson,
+    render_recovery_evidence, render_sentinel, render_tagged_blocks, sentinel_urls,
+    split_persisted_matches, split_to_github_limit, stable_identifier, unrecorded_issues,
     working_batch, wrap_oos_body,
 };
 pub use issue::{

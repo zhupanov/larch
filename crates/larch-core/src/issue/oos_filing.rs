@@ -28,10 +28,16 @@ use super::oos_record::{
     BlockBoundary, OosItemKind, filed_url_fields, is_oos_eligible_block, is_security_block_text,
     normalize_oos_block_header, oos_block_identity, parse_canonical_heading, parse_oos_blocks,
 };
+use crate::redaction::redact;
 use crate::text::ensure_ascii_json;
 
 /// The artifact stem the legacy unscoped stable ids were minted from.
 pub const LEGACY_PRIMARY_OOS_SOURCE: &str = "oos-accepted-main-agent";
+/// The line that marks a synthetic record of recovered filing evidence.
+const RECOVERY_DESCRIPTION: &str =
+    "- **Description**: Recovered already filed OOS disposition from prior sentinel evidence.";
+/// Prefix of the placeholder a carve-out run records instead of an issue URL.
+const PLACEHOLDER_PREFIX: &str = "skipped://";
 /// Footer a body part carries when the remainder continues in a later issue.
 const BODY_PART_FOOTER: &str = "\n\n*[Continued in a follow-up issue.]*";
 /// Header every continuation body part opens with.
@@ -62,6 +68,9 @@ static ISSUE_IDENTITY_RE: LazyLock<Regex> = LazyLock::new(|| {
     )
     .expect("issue identity expression")
 });
+/// Any value a run-log row holds as its filed URL, scrubbed or not.
+static ROW_URL_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?m)^- \*\*Filed URL\*\*: (.+)$").expect("row url expression"));
 /// The stable ids this module mints, scoped or not, with a body-part suffix.
 static MINTED_STABLE_ID_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
@@ -223,6 +232,59 @@ pub struct AcceptedSource<'a> {
     pub text: &'a str,
 }
 
+/// Return every stable id one accepted record answers for.
+///
+/// A synthetic recovery record is renumbered, so it answers for the ids it
+/// records and not for its heading.
+fn record_stable_ids(title: &str, body: &str, source_key: &str) -> Vec<String> {
+    if body.lines().nth(1) == Some(RECOVERY_DESCRIPTION) {
+        return stable_id_lines(body);
+    }
+    vec![stable_identifier(title, body, source_key)]
+}
+
+/// Return the value of every `Stable ID` line of `text`.
+fn stable_id_lines(text: &str) -> Vec<String> {
+    STABLE_ID_LINE_RE
+        .captures_iter(text)
+        .map(|captures| captures[1].to_owned())
+        .collect()
+}
+
+/// Return the stable ids of the records the artifacts hold, filed ones too.
+///
+/// With `private_only`, only the security-routed records count.
+#[must_use]
+pub fn accepted_stable_ids(sources: &[AcceptedSource<'_>], private_only: bool) -> BTreeSet<String> {
+    sources
+        .iter()
+        .flat_map(|source| {
+            parse_oos_blocks(source.text, BlockBoundary::ItemHeading)
+                .into_iter()
+                .map(|item| (item.title, item.block.trim_end().to_owned()))
+                .filter(|(_title, body)| !private_only || is_security_block_text(body))
+                .flat_map(|(title, body)| record_stable_ids(&title, &body, source.source_key))
+        })
+        .collect()
+}
+
+/// Return the stable id of every record heading in the artifacts, fenced or not.
+///
+/// This reads an artifact whose records can't be told apart.
+#[must_use]
+pub fn heading_stable_ids(sources: &[AcceptedSource<'_>]) -> BTreeSet<String> {
+    sources
+        .iter()
+        .flat_map(|source| {
+            source
+                .text
+                .lines()
+                .filter_map(parse_canonical_heading)
+                .map(|heading| format!("{}:{}", source.source_key, heading.item_id))
+        })
+        .collect()
+}
+
 /// Split the run's accepted-OOS artifacts into pending blocks, filed URLs, and
 /// private records.
 ///
@@ -255,7 +317,8 @@ pub fn working_batch(
                 continue;
             }
             let normalized = normalized_title(&item.title);
-            let stable_id = stable_identifier(&item.title, &body, source.source_key);
+            let ids = record_stable_ids(&item.title, &body, source.source_key);
+            let stable_id = ids.first().cloned().unwrap_or_default();
             let item_priority = is_high_risk_oos_block(&body);
             let filed = filed_url_fields(&body);
             if !filed.is_empty() {
@@ -272,7 +335,7 @@ pub fn working_batch(
                     url,
                     duplicate: true,
                     stable_id: stable_id.clone(),
-                    source_stable_ids: Vec::new(),
+                    source_stable_ids: ids.clone(),
                     priority: item_priority,
                 }));
                 continue;
@@ -325,6 +388,7 @@ pub fn combined_block_count(text: &str) -> usize {
 }
 
 /// Return the OOS blocks of one composed document, in order.
+#[must_use]
 pub fn combined_oos_blocks(text: &str) -> Vec<String> {
     parse_oos_blocks(text, BlockBoundary::ItemHeading)
         .into_iter()
@@ -411,10 +475,7 @@ pub fn ndjson_filed_evidence(text: &str) -> Vec<FiledIssue> {
             || "Recovered OOS disposition".to_owned(),
             |captures| captures[1].trim().to_owned(),
         );
-        let stable_ids: Vec<String> = STABLE_ID_LINE_RE
-            .captures_iter(body)
-            .map(|captures| captures[1].to_owned())
-            .collect();
+        let stable_ids = stable_id_lines(body);
         issues.extend(urls.into_iter().map(|url| FiledIssue {
             title: title.clone(),
             url,
@@ -466,11 +527,16 @@ fn covers_block(issue: &FiledIssue, block: &AcceptedBlock) -> bool {
 }
 
 /// Report whether one recovered issue is the one this block became.
+///
+/// A title binds only evidence that records no source id: recorded ids say
+/// exactly which records the issue stands for.
 fn issue_matches_block(issue: &FiledIssue, block: &AcceptedBlock, allow_title_match: bool) -> bool {
     if covers_block(issue, block) || block_has_filed_url(block, &issue.url) {
         return true;
     }
-    allow_title_match && normalized_title(&issue.title) == normalized_title(&block.title)
+    allow_title_match
+        && recorded_stable_ids(issue).is_empty()
+        && normalized_title(&issue.title) == normalized_title(&block.title)
 }
 
 /// Split pending blocks into the ones still to file and the ones already filed.
@@ -526,18 +592,18 @@ pub fn render_recovery_evidence(filed: &[FiledIssue]) -> String {
             } else {
                 issue.title.clone()
             };
-            let stable_id = if issue.stable_id.is_empty() {
-                format!("OOS_{index}")
-            } else {
-                issue.stable_id.clone()
-            };
+            let mut stable_ids = recorded_stable_ids(issue);
+            if stable_ids.is_empty() {
+                stable_ids.push(format!("OOS_{index}"));
+            }
             format!(
                 "### OOS_{index}: {title}\n\
-                 - **Description**: Recovered already filed OOS disposition from prior sentinel evidence.\n\
+                 {RECOVERY_DESCRIPTION}\n\
                  - **Filed URL**: {url}\n\
-                 - **Stable ID**: {stable_id}\n\
+                 - **Stable ID**: {stable_ids}\n\
                  - **Phase**: implement\n",
                 url = issue.url,
+                stable_ids = stable_ids.join("\n- **Stable ID**: "),
             )
         })
         .collect::<Vec<String>>()
@@ -655,9 +721,10 @@ pub fn render_sentinel(filed: &[FiledIssue]) -> String {
 ///
 /// Redaction is for prose: it rewrites a repository or a digest that only looks
 /// like an account or a phone number. A value that is not the exact identity it
-/// claims to be, or whose host is not public, is scrubbed like any other text.
+/// claims to be, that the secret scrub would change, or whose host is not public
+/// is scrubbed like any other text.
 fn identity_field(value: &str) -> String {
-    let exact = ISSUE_IDENTITY_RE.captures(value).map_or_else(
+    let identity = ISSUE_IDENTITY_RE.captures(value).map_or_else(
         || MINTED_STABLE_ID_RE.is_match(value),
         |captures| {
             captures
@@ -665,7 +732,7 @@ fn identity_field(value: &str) -> String {
                 .is_none_or(|host| sanitize_public_text(host.as_str()).trim_end() == host.as_str())
         },
     );
-    if exact {
+    if identity && redact(value).text() == value {
         value.to_owned()
     } else {
         sanitize_public_text(value).trim_end().to_owned()
@@ -708,9 +775,57 @@ pub fn render_oos_ndjson(filed: &[FiledIssue], status: &str) -> String {
     format!("{}\n", records.join("\n"))
 }
 
+/// Return the issues whose evidence the run-log OOS batch does not hold yet.
+///
+/// An issue needs a row when no row names its URL, or when it answers for a
+/// source id those rows don't record. Carve-out placeholders are numbered anew
+/// in each pass, so only their ids identify them.
+#[must_use]
+pub fn unrecorded_issues(batch: &str, filed: &[FiledIssue]) -> Vec<FiledIssue> {
+    let row_key = |url: &str| {
+        if url.starts_with(PLACEHOLDER_PREFIX) {
+            PLACEHOLDER_PREFIX.to_owned()
+        } else {
+            url.to_owned()
+        }
+    };
+    let mut recorded: HashMap<String, HashSet<String>> = HashMap::new();
+    for issue in ndjson_filed_evidence(batch) {
+        let ids = recorded_stable_ids(&issue);
+        recorded.entry(issue.url).or_default().extend(ids);
+    }
+    for line in batch.lines() {
+        let Ok(serde_json::Value::Object(record)) = serde_json::from_str(line) else {
+            continue;
+        };
+        let Some(body) = record.get("body").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        for captures in ROW_URL_RE.captures_iter(body) {
+            recorded
+                .entry(row_key(&captures[1]))
+                .or_default()
+                .extend(stable_id_lines(body));
+        }
+    }
+    filed
+        .iter()
+        .filter(|issue| {
+            recorded
+                .get(&row_key(&identity_field(&issue.url)))
+                .is_none_or(|ids| {
+                    recorded_stable_ids(issue)
+                        .iter()
+                        .any(|id| !ids.contains(&identity_field(id)))
+                })
+        })
+        .cloned()
+        .collect()
+}
+
 /// Report whether a filed record is a live issue rather than a carve-out stub.
 fn is_real(issue: &FiledIssue) -> bool {
-    !issue.url.starts_with("skipped://")
+    !issue.url.starts_with(PLACEHOLDER_PREFIX)
 }
 
 /// Collect the filed URLs that must carry the high-risk OOS label.
@@ -724,12 +839,11 @@ pub fn priority_urls(filed: &[FiledIssue], blocks: &[AcceptedBlock]) -> BTreeSet
         .iter()
         .filter(|issue| is_real(issue))
         .filter(|issue| {
-            let by_title = recorded_stable_ids(issue).is_empty();
             issue.priority
                 || blocks
                     .iter()
                     .filter(|block| block.priority || is_high_risk_oos_block(&block.body))
-                    .any(|block| issue_matches_block(issue, block, by_title))
+                    .any(|block| issue_matches_block(issue, block, true))
         })
         .map(|issue| issue.url.clone())
         .collect()
@@ -744,8 +858,8 @@ static IDENTITY_FIELD_RE: LazyLock<Regex> = LazyLock::new(|| {
 /// Redact one run-log OOS batch payload, keeping each exact record identity.
 ///
 /// `redact` owns the scrub. A URL or a stable id that is exactly what its field
-/// claims is held out of it, because the scrub rewrites a repository name that
-/// only looks like an account. Every other byte is redacted.
+/// claims and carries no secret is held out of it, because the scrub rewrites a
+/// repository name that only looks like an account. Every other byte is redacted.
 #[must_use]
 pub fn redact_oos_batch(raw: &str, redact: impl Fn(&str) -> String) -> String {
     let mut held: Vec<&str> = Vec::new();
@@ -782,7 +896,7 @@ mod tests {
         dedupe_filed, issue_covers_stable_id, ndjson_filed_evidence, priority_urls,
         redact_oos_batch, render_blocks, render_oos_ndjson, render_recovery_evidence,
         render_sentinel, sentinel_urls, split_persisted_matches, split_to_github_limit,
-        stable_identifier, working_batch, wrap_oos_body,
+        stable_identifier, unrecorded_issues, working_batch, wrap_oos_body,
     };
     fn block(title: &str, stable_id: &str) -> AcceptedBlock {
         AcceptedBlock {
@@ -1067,6 +1181,42 @@ mod tests {
     }
 
     #[test]
+    fn a_title_never_overrides_the_recorded_sources() {
+        // The issue of A and C took B's title, and B's own issue was withdrawn.
+        let blocks = [
+            block("B", "s:OOS_2"),
+            block("A", "s:OOS_1"),
+            block("C", "s:OOS_3"),
+        ];
+        let persisted = [FiledIssue {
+            title: "B".to_owned(),
+            url: "https://github.com/o/r/issues/1".to_owned(),
+            source_stable_ids: vec!["s:OOS_1".to_owned(), "s:OOS_3".to_owned()],
+            ..FiledIssue::default()
+        }];
+        let (remaining, matched) = split_persisted_matches(&blocks, &persisted);
+        assert_eq!(remaining, [blocks[0].clone()]);
+        assert_eq!(matched.len(), 2);
+    }
+
+    #[test]
+    fn recovery_evidence_answers_for_the_ids_it_records() {
+        let rendered = render_recovery_evidence(&[FiledIssue {
+            title: "T".to_owned(),
+            url: "https://github.com/o/r/issues/1".to_owned(),
+            source_stable_ids: vec!["s:OOS_2".to_owned(), "s:OOS_3".to_owned()],
+            ..FiledIssue::default()
+        }]);
+        let (_blocks, filed, _private) = working_batch(&[AcceptedSource {
+            source_key: "s",
+            text: &rendered,
+        }]);
+        assert_eq!(filed.len(), 1);
+        assert_eq!(filed[0].source_stable_ids, ["s:OOS_2", "s:OOS_3"]);
+        assert!(!issue_covers_stable_id(&filed[0], "s:OOS_1"));
+    }
+
+    #[test]
     fn recovery_evidence_names_untitled_rows_by_position() {
         let rendered = render_recovery_evidence(&[FiledIssue {
             title: "Recovered OOS disposition".to_owned(),
@@ -1161,6 +1311,58 @@ mod tests {
             redact_oos_batch(forged, |text| text.replace("user-management", "X")),
             "- **Filed URL**: X\n"
         );
+    }
+
+    #[test]
+    fn a_credential_in_an_identity_is_scrubbed() {
+        // Built here so that no scanner reads a key in this file.
+        let key = ["s", "k-", &"a1".repeat(12)].concat();
+        let issue = |repo: &str| FiledIssue {
+            title: "T".to_owned(),
+            url: format!("https://github.com/acme/{repo}/issues/5"),
+            ..FiledIssue::default()
+        };
+        let filed = [issue(&key), issue("user-management")];
+        let rendered = render_oos_ndjson(&filed, "Filed");
+        let raw = filed
+            .each_ref()
+            .map(|issue| format!("- **Filed URL**: {}\n", issue.url))
+            .concat();
+        let batch = redact_oos_batch(&raw, |text| {
+            crate::redaction::redact(text).text().to_owned()
+        });
+        for text in [&rendered, &batch] {
+            assert!(!text.contains(&key), "{text}");
+            assert!(text.contains(&filed[1].url), "{text}");
+        }
+        // The scrubbed row still counts as recorded.
+        assert_eq!(unrecorded_issues(&rendered, &filed).len(), 0);
+    }
+
+    #[test]
+    fn a_batch_needs_a_row_for_every_source_id() {
+        let issue = |url: &str, ids: &[&str]| FiledIssue {
+            url: url.to_owned(),
+            source_stable_ids: ids.iter().map(|id| (*id).to_owned()).collect(),
+            ..FiledIssue::default()
+        };
+        let url = "https://github.com/o/r/issues/4";
+        let first = issue(url, &["OOS_1"]);
+        let both = issue(url, &["OOS_1", "OOS_2"]);
+        let mut batch = render_oos_ndjson(std::slice::from_ref(&first), "Filed");
+        assert_eq!(unrecorded_issues(&batch, &[first]).len(), 0);
+        let added = unrecorded_issues(&batch, std::slice::from_ref(&both));
+        assert_eq!(added, std::slice::from_ref(&both));
+        batch.push_str(&render_oos_ndjson(&added, "Filed"));
+        assert_eq!(unrecorded_issues(&batch, &[both]).len(), 0);
+
+        let skipped = render_oos_ndjson(&[issue("skipped://oos/1", &["OOS_1"])], "Skipped");
+        assert_eq!(
+            unrecorded_issues(&skipped, &[issue("skipped://oos/2", &["OOS_1"])]).len(),
+            0
+        );
+        let other = [issue("skipped://oos/1", &["OOS_2"])];
+        assert_eq!(unrecorded_issues(&skipped, &other), other);
     }
 
     #[test]

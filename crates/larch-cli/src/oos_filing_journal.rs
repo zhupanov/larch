@@ -99,8 +99,12 @@ impl FinishFailure {
 #[derive(Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Document {
-    /// The source ids the last pass found unfiled.
+    /// The source ids that no pass has filed or seen disposed of.
     pending: BTreeSet<String>,
+    /// The pending ids whose text a held pass kept privately. One that then
+    /// leaves the accepted files was disposed of there.
+    #[serde(default)]
+    held: BTreeSet<String>,
     receipts: Vec<Receipt>,
 }
 
@@ -109,6 +113,10 @@ struct Document {
 pub struct Journal {
     path: PathBuf,
     document: Document,
+    /// How many receipts earlier passes left; the later ones are this pass's.
+    loaded: usize,
+    /// The pending ids whose record this pass could not find any more.
+    lost: BTreeSet<String>,
 }
 
 impl Journal {
@@ -125,7 +133,12 @@ impl Journal {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Document::default(),
             Err(error) => return Err(format!("{JOURNAL_FILE} cannot be read: {error}")),
         };
-        Ok(Self { path, document })
+        Ok(Self {
+            path,
+            loaded: document.receipts.len(),
+            document,
+            lost: BTreeSet::new(),
+        })
     }
 
     fn save(&self) -> Result<(), String> {
@@ -135,12 +148,44 @@ impl Journal {
     }
 
     /// Record the source ids this pass found unfiled.
-    pub fn set_pending(&mut self, pending: BTreeSet<String>) -> Result<(), String> {
-        if self.document.pending == pending {
+    ///
+    /// An earlier id stays pending until `accounted` knows its record or a held
+    /// pass was disposed of. This pass must not clear the run while one is lost.
+    pub fn set_pending(
+        &mut self,
+        mut pending: BTreeSet<String>,
+        accounted: impl Fn(&str) -> bool,
+    ) -> Result<(), String> {
+        self.lost = self
+            .document
+            .pending
+            .difference(&pending)
+            .filter(|id| !accounted(id) && !self.document.held.contains(*id))
+            .cloned()
+            .collect();
+        pending.extend(self.lost.iter().cloned());
+        if self.document.pending == pending && self.document.held.is_empty() {
             return Ok(());
         }
         self.document.pending = pending;
+        self.document.held.clear();
         self.save()
+    }
+
+    /// Record that a held pass kept the text of `ids` for private disposition.
+    pub fn hold(&mut self, ids: &BTreeSet<String>) -> Result<(), String> {
+        let before = self.document.held.len();
+        let held: Vec<String> = self.document.pending.intersection(ids).cloned().collect();
+        self.document.held.extend(held);
+        if self.document.held.len() == before {
+            return Ok(());
+        }
+        self.save()
+    }
+
+    /// The pending ids whose record this pass could not find any more.
+    pub const fn lost(&self) -> &BTreeSet<String> {
+        &self.lost
     }
 
     /// Whether this run never created anything.
@@ -187,7 +232,10 @@ impl Journal {
     }
 
     /// Whether accepted work is incomplete, withdrawn or unresolved.
-    pub fn unfinished(&self) -> bool {
+    ///
+    /// `accepted` names the records the accepted files still hold. A held one
+    /// that left them was disposed of privately.
+    pub fn unfinished(&self, accepted: &BTreeSet<String>) -> bool {
         let covered: HashSet<&String> = self
             .document
             .receipts
@@ -196,7 +244,9 @@ impl Journal {
             .flat_map(|receipt| &receipt.source_ids)
             .collect();
         !self.unresolved().is_empty()
-            || self.document.pending.iter().any(|id| !covered.contains(id))
+            || self.document.pending.iter().any(|id| {
+                !covered.contains(id) && (accepted.contains(id) || !self.document.held.contains(id))
+            })
     }
 
     /// The issues whose whole group is completed, in creation order.
@@ -318,11 +368,21 @@ impl Journal {
                 .link_blocked_by(&receipt.repo, receipt.number, *blocker)
                 .map_err(FinishFailure::Link)?;
         }
-        self.document.receipts[index].state = ReceiptState::Completed;
-        self.save().map_err(FinishFailure::Save)
+        self.advance(index, ReceiptState::Completed)
+            .map_err(FinishFailure::Save)
+    }
+
+    /// Save one receipt's new state, or leave the receipt as it is saved.
+    fn advance(&mut self, index: usize, state: ReceiptState) -> Result<(), String> {
+        let saved = std::mem::replace(&mut self.document.receipts[index].state, state);
+        self.save()
+            .inspect_err(|_error| self.document.receipts[index].state = saved)
     }
 
     /// Ask the forge what became of an issue nobody proved.
+    ///
+    /// The issue list lags behind a create, so the pass that sent one can't
+    /// prove its absence. Only a later pass can.
     fn locate(&mut self, gateway: &dyn FilingGateway, index: usize) -> Result<(), String> {
         let receipt = &self.document.receipts[index];
         let (number, url, open) = match receipt.state {
@@ -334,6 +394,12 @@ impl Journal {
                     &receipt.started_at,
                 )? {
                     Some(found) => (found.number, found.url, found.open),
+                    None if index >= self.loaded => {
+                        return Err(
+                            "the create is not proven; the next pass looks for its issue again"
+                                .to_owned(),
+                        );
+                    }
                     None => (0, String::new(), false),
                 }
             }
@@ -371,7 +437,13 @@ impl Journal {
                 continue;
             }
             if let Err(error) = self.withdraw_one(gateway, index) {
-                errors.push(format!("{}: {error}", self.document.receipts[index].url));
+                let receipt = &self.document.receipts[index];
+                let name = if receipt.url.is_empty() {
+                    &receipt.title
+                } else {
+                    &receipt.url
+                };
+                errors.push(format!("{name}: {error}"));
             }
         }
         if errors.is_empty() {
@@ -388,14 +460,12 @@ impl Journal {
         if self.document.receipts[index].state == ReceiptState::Withdrawn {
             return Ok(());
         }
-        self.document.receipts[index].state = ReceiptState::Closing;
-        // The close goes out even when this save fails: an earlier save still
-        // names the issue, and the next pass reads its real state.
-        let saved = self.save();
+        // An issue saved as complete would keep its credit after an unsaved close.
+        self.advance(index, ReceiptState::Closing)?;
         let receipt = &self.document.receipts[index];
         gateway.close_orphan(&receipt.repo, receipt.number)?;
         self.document.receipts[index].state = ReceiptState::Withdrawn;
-        saved.and_then(|()| self.save())
+        self.save()
     }
 
     /// Settle every issue an earlier pass left uncertain.

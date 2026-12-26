@@ -116,11 +116,12 @@ pub use oos_disposition::{
 };
 pub use oos_filing::combined_oos_blocks;
 pub use oos_filing::{
-    AcceptedBlock, AcceptedSource, FiledIssue, LEGACY_PRIMARY_OOS_SOURCE, bare_oos_item_suffix,
-    combined_block_count, dedupe_filed, issue_covers_stable_id, ndjson_filed_evidence,
-    normalized_title, priority_urls, redact_oos_batch, render_blocks, render_oos_ndjson,
-    render_recovery_evidence, render_sentinel, sentinel_urls, split_persisted_matches,
-    split_to_github_limit, stable_identifier, working_batch, wrap_oos_body,
+    AcceptedBlock, AcceptedSource, FiledIssue, LEGACY_PRIMARY_OOS_SOURCE, accepted_stable_ids,
+    bare_oos_item_suffix, combined_block_count, dedupe_filed, heading_stable_ids,
+    issue_covers_stable_id, ndjson_filed_evidence, normalized_title, priority_urls,
+    redact_oos_batch, render_blocks, render_oos_ndjson, render_recovery_evidence, render_sentinel,
+    sentinel_urls, split_persisted_matches, split_to_github_limit, stable_identifier,
+    unrecorded_issues, working_batch, wrap_oos_body,
 };
 pub use oos_priority::{
     HIGH_RISK_FOCUS_VALUES, OOS_CORRECTNESS_LABEL, OOS_CORRECTNESS_LABEL_COLOR,
