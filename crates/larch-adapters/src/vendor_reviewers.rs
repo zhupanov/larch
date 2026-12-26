@@ -6,7 +6,7 @@
 
 use crate::{
     SecureTempDir, TemporaryRoot,
-    accounts::{account_decision, evidence_scope, require_vendor},
+    accounts::{account_decision, evidence_scope, installed_under, require_vendor},
     codex_home::populate_home,
     vendor_auth::{
         CursorPreflightConfig, CursorProbeSession, CursorTokenPreread, ProbeCache,
@@ -20,9 +20,9 @@ use larch_core::{
     CodexProbeAttempt, CodexProbeLoop, CursorModelListOutcome, CursorProbeLoop,
     ExternalProcessRunner, ExternalProgram, ModelTool, PROBE_NO_RETRY_RC, PROBE_TIMEOUT_EXIT_CODE,
     ProbeStep, ProbeTtl, ProcessCancellation, ProcessErrorKind, ProcessRequest, VendorProgram,
-    binary_on_path, codex_auth_args, codex_env_auth_from_key, codex_probe_identity,
-    detect_codex_cli_gate, external_auth_verdict, extract_model_from_argv, probe_attempt_rc,
-    resolve_model_args,
+    account_vendor, binary_on_path, codex_auth_args, codex_env_auth_from_key, codex_probe_identity,
+    cursor_probe_identity, detect_codex_cli_gate, external_auth_verdict, extract_model_from_argv,
+    probe_attempt_rc, resolve_model_args,
 };
 use std::{
     collections::BTreeMap, ffi::OsString, fs, num::NonZeroUsize, path::Path, time::Duration,
@@ -95,14 +95,19 @@ pub async fn check_reviewers<R: ExternalProcessRunner>(
     context: CheckReviewersContext<'_>,
     cancellation: &dyn ProcessCancellation,
 ) -> CheckReviewersResult {
-    let codex_binary_found = binary_on_path("codex", context.path_env);
-    let cursor_binary_found = binary_on_path("cursor", context.path_env);
     let cache = ProbeCache::new(
         context.temporary_root.clone(),
         context.user,
         ProbeTtl::from_seconds(config.ttl_seconds, config.negative_ttl_seconds),
     );
     let decision = account_decision(context.home);
+    let found = |program: VendorProgram| {
+        installed_under(&decision, account_vendor(program), context.path_env, || {
+            binary_on_path(program.executable(), context.path_env)
+        })
+    };
+    let codex_binary_found = found(VendorProgram::Codex);
+    let cursor_binary_found = found(VendorProgram::Cursor);
     let scope = |program| evidence_scope(&decision, program, context.path_env);
     let configured = |program| require_vendor(&decision, program).is_ok();
 
@@ -288,7 +293,16 @@ async fn probe_cursor<R: ExternalProcessRunner>(
     cache: &ProbeCache,
     cancellation: &dyn ProcessCancellation,
 ) -> (bool, bool) {
-    if let Some(cached) = cache.read_verdict("cursor") {
+    let model_args = resolve_model_args(
+        ModelTool::Cursor,
+        false,
+        "",
+        CodexModelRole::Default,
+        context.env_map,
+    )
+    .map_or_default(|result| result.argv().to_vec());
+    let identity = cursor_probe_identity(&extract_model_from_argv(&model_args));
+    if let Some(cached) = cache.read_verdict(&identity) {
         return (cached, false);
     }
 
@@ -316,18 +330,9 @@ async fn probe_cursor<R: ExternalProcessRunner>(
         retry_limits = retry_limits.after_failed_preflight();
     }
     let Some(session) = prepared.session else {
-        let _ = cache.write_verdict("cursor", false);
+        let _ = cache.write_verdict(&identity, false);
         return (false, false);
     };
-
-    let model_args = resolve_model_args(
-        ModelTool::Cursor,
-        false,
-        "",
-        CodexModelRole::Default,
-        context.env_map,
-    )
-    .map_or_default(|result| result.argv().to_vec());
 
     let mut loop_state = CursorProbeLoop::new(retry_limits);
     let conclusion = loop {
@@ -347,7 +352,7 @@ async fn probe_cursor<R: ExternalProcessRunner>(
         }
     };
     let _ = session.close();
-    let _ = cache.write_verdict("cursor", conclusion.present());
+    let _ = cache.write_verdict(&identity, conclusion.present());
     (conclusion.present(), conclusion.timed_out())
 }
 

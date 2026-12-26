@@ -19,8 +19,10 @@ use std::{
 
 use larch_adapters::{
     ConfinedPath, CursorConfigContext, NoopProcessObserver, PathIntent, TemporaryRoot,
-    TokioProcessRunner, atomic_write_bytes_in, atomic_write_utf8_in, ensure_directory_chain,
-    open_confined_read, read_optional_utf8_lossy,
+    TokioProcessRunner,
+    accounts::binary_installed,
+    atomic_write_bytes_in, atomic_write_utf8_in, ensure_directory_chain, open_confined_read,
+    read_optional_utf8_lossy,
     runtime::{Cancellation, LarchRuntime},
     vendor_auth::{
         CursorPreflightConfig, CursorTokenPreread, VendorAuthContext, cursor_auth_preflight,
@@ -306,10 +308,12 @@ pub fn is_non_empty_file(path: &Path) -> bool {
 /// Return whether a vendor executable is reachable on `PATH`.
 #[must_use]
 pub fn vendor_on_path(program: VendorProgram) -> bool {
-    let Ok(path) = env::var("PATH") else {
-        return false;
-    };
-    env::split_paths(&path).any(|directory| directory.join(program.executable()).is_file())
+    let executable = program.executable();
+    binary_installed(executable, || {
+        env::var("PATH").is_ok_and(|path| {
+            env::split_paths(&path).any(|directory| directory.join(executable).is_file())
+        })
+    })
 }
 
 /// Return whether a launcher argument is a positive decimal integer.

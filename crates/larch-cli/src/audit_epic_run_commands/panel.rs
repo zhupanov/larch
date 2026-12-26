@@ -14,7 +14,9 @@
 mod snapshot;
 
 use crate::implement_epic_commands::{
-    Outcome, Verb, bindings,
+    Outcome, Verb,
+    account::{EpicAccount, owner},
+    bindings,
     locks::link_whole,
     real_dir,
     review_cli::{
@@ -359,7 +361,7 @@ fn append(path: &Path, header: Option<&str>, line: &str) -> Result<(), String> {
 
 /// `panel`: one reviewer's review of the audit, or its vote in one round.
 pub fn panel(args: &PanelArgs) -> Verb {
-    let request = Request::read(args)?;
+    let mut request = Request::read(args)?;
     let output = request.output();
     match fs::symlink_metadata(&output) {
         Ok(meta) if meta.is_file() => {
@@ -369,16 +371,34 @@ pub fn panel(args: &PanelArgs) -> Verb {
         Err(_) => {}
     }
     let dir = request.make_dir()?;
+    // Asked on a resume too: the login may have become another's since.
+    let holder = match owner(&call_environment().accounts, request.cli) {
+        Ok(holder) => holder,
+        Err(why) => return request.failed(Vec::new(), &format!("unavailable {why}")),
+    };
+    let account = EpicAccount::of_audit(&request.run)?;
+    if let Some(session) = &request.session
+        && !account.is_held_by(session.session_id(), &holder)?
+    {
+        // Another account's conversation, or none's: a new one starts.
+        let kept = session_path(&request.run, request.cli);
+        fs::remove_file(&kept).map_err(|error| format!("{}: {error}", kept.display()))?;
+        request.session = None;
+    }
     if request.session.is_none()
         && let Some(why) = unavailable(&request)?
     {
         return request.failed(Vec::new(), &format!("unavailable {why}"));
     }
     let runtime = LarchRuntime::current_thread().map_err(|error| error.to_string())?;
-    runtime.block_on(async {
+    let outcome = runtime.block_on(async {
         let tree = snapshot::reviewer_tree(&request.run, &dir).await?;
         call(&request, &tree).await
-    })
+    })?;
+    if let Some(id) = read_optional(&session_path(&request.run, request.cli))? {
+        account.keep_for(id.lines().next().unwrap_or_default().trim(), &holder)?;
+    }
+    Ok(outcome)
 }
 
 /// Why the reviewer can't be called, by `/implement-epic`'s probe of its CLI

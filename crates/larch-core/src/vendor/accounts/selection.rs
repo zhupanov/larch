@@ -51,7 +51,7 @@ pub struct VendorAccount {
 }
 
 /// The one account decision of a run.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct AccountDecision {
     /// The selected entry's label; `None` without configured accounts.
     pub label: Option<String>,
@@ -59,6 +59,10 @@ pub struct AccountDecision {
     /// invoking session spells it, since a login can depend on the spelling.
     pub host_setting: Option<OsString>,
     pub vendors: BTreeMap<&'static str, VendorAccount>,
+    /// [`AccountsDocument::identity`] of the file it was made from.
+    pub document: String,
+    /// The vendors of each entry of that file, by label.
+    pub configured: BTreeMap<String, Vec<&'static str>>,
 }
 
 impl AccountDecision {
@@ -82,7 +86,8 @@ impl AccountDecision {
     }
 }
 
-/// Why no account can be selected. No message names a private path.
+/// Why no account can be selected. Its text names no path and no label, so
+/// that a log or a brief may hold it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SelectionError {
     /// `LARCH_ACCOUNT` is set, and no accounts are configured.
@@ -119,9 +124,10 @@ impl fmt::Display for SelectionError {
                 formatter,
                 "{LARCH_ACCOUNT_ENV} is set, but {FILE} configures no accounts; unset it or add the account"
             ),
-            Self::UnknownLabel(label) => {
-                write!(formatter, "{FILE} has no account named {label}")
-            }
+            Self::UnknownLabel(_) => write!(
+                formatter,
+                "{FILE} has no account of the name in {LARCH_ACCOUNT_ENV}"
+            ),
             Self::UnmatchedHost => write!(
                 formatter,
                 "no account in {FILE} has this session's Claude configuration directory; add it, or start Claude under a configured one"
@@ -134,14 +140,13 @@ impl fmt::Display for SelectionError {
                 formatter,
                 "{LARCH_ACCOUNT_ENV} names another account than this session's Claude configuration directory; unset one of them"
             ),
-            Self::MissingHome { vendor, label } => write!(
+            Self::MissingHome { vendor, .. } => write!(
                 formatter,
-                "account {label}'s {vendor} directory is missing or can't be read; larch uses no other in its place"
+                "this account's {vendor} directory is missing or can't be read; larch uses no other in its place"
             ),
-            Self::SharedHome { vendor, labels } => write!(
+            Self::SharedHome { vendor, .. } => write!(
                 formatter,
-                "accounts {} and {} have the same {vendor} directory under two spellings",
-                labels[0], labels[1]
+                "two accounts have the same {vendor} directory under two spellings"
             ),
             Self::HomeConflict { vendor, variable } => write!(
                 formatter,
@@ -152,6 +157,27 @@ impl fmt::Display for SelectionError {
 }
 
 impl Error for SelectionError {}
+
+impl SelectionError {
+    /// The error with its labels, for the operator's own terminal and nothing
+    /// that is kept.
+    #[must_use]
+    pub fn for_operator(&self) -> String {
+        match self {
+            Self::UnknownLabel(label) | Self::MissingHome { label, .. } => {
+                format!("{self} (account {label})")
+            }
+            Self::SharedHome { labels, .. } => {
+                format!("{self} (accounts {} and {})", labels[0], labels[1])
+            }
+            Self::NothingConfigured
+            | Self::UnmatchedHost
+            | Self::SelectorRequired
+            | Self::SelectorConflict
+            | Self::HomeConflict { .. } => self.to_string(),
+        }
+    }
+}
 
 /// Select the entry and each vendor's account.
 ///
@@ -173,7 +199,10 @@ pub fn select(
         if request.selector.is_some() {
             return Err(SelectionError::NothingConfigured);
         }
-        return Ok(unconfigured(request, vendors, stored));
+        return Ok(AccountDecision {
+            document: document.identity.clone(),
+            ..unconfigured(request, vendors, stored)
+        });
     }
     refuse_shared_homes(document, vendors, identify)?;
     let entry = select_entry(document, request, vendors, identify)?;
@@ -215,6 +244,12 @@ pub fn select(
         label: Some(entry.label.clone()),
         host_setting: host_setting(entry, request, vendors),
         vendors: accounts,
+        document: document.identity.clone(),
+        configured: document
+            .entries
+            .iter()
+            .map(|entry| (entry.label.clone(), entry.homes.keys().copied().collect()))
+            .collect(),
     })
 }
 
@@ -364,8 +399,8 @@ fn unconfigured(
         })
         .collect();
     AccountDecision {
-        label: None,
         host_setting: request.host_setting.clone(),
         vendors,
+        ..AccountDecision::default()
     }
 }

@@ -19,6 +19,7 @@ pub use selection::{
     select,
 };
 
+use crate::implement_epic::cost::prices::Billing;
 use std::{
     ffi::OsString,
     fmt::Debug,
@@ -30,6 +31,11 @@ use std::{
 pub const LARCH_ACCOUNT_ENV: &str = "LARCH_ACCOUNT";
 /// Claude Code's configuration directory.
 pub const CLAUDE_CONFIG_DIR_ENV: &str = "CLAUDE_CONFIG_DIR";
+/// Carries the identity of the operator's file into nested larch commands, so
+/// that one run never decides by two versions of it.
+pub const LARCH_ACCOUNTS_DOCUMENT_ENV: &str = "LARCH_ACCOUNTS_DOCUMENT";
+/// Its value where the operator has no file.
+pub const NO_ACCOUNTS_DOCUMENT: &str = "none";
 /// Set by Claude Code in every command it runs.
 pub const CLAUDE_HOST_ENV: &str = "CLAUDECODE";
 
@@ -84,6 +90,25 @@ pub struct AccountInspection {
     pub timeout: Duration,
 }
 
+/// What an option of a launch adds to the vendor's settings.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum OptionSettings {
+    /// Settings in the form [`AccountVendor::competing_setting`] reads.
+    Text(String),
+    /// A file of them, relative to the working directory.
+    File(PathBuf),
+}
+
+/// The operator's own side of a managed launch: what a child whose home is
+/// another one still has to find.
+#[derive(Clone, Copy)]
+pub struct Operator<'a> {
+    pub home: &'a Path,
+    /// The operator's own environment.
+    pub variable: &'a dyn Fn(&str) -> Option<OsString>,
+    pub is_file: &'a dyn Fn(&Path) -> bool,
+}
+
 /// One vendor's account rules: its fields, isolation, evidence and billing.
 ///
 /// Implementations are pure. The shared procedures take any registered
@@ -103,11 +128,24 @@ pub trait AccountVendor: Debug + Sync {
     fn default_home(&self, user_home: &Path) -> PathBuf;
     /// The credential file of a home, when the vendor keeps one there.
     fn credential_file(&self, home: &Path) -> Option<PathBuf>;
+    /// Whether a managed home must be the vendor's alone: never the ordinary
+    /// home, nor one whose login is another's file.
+    fn needs_private_home(&self) -> bool {
+        false
+    }
     /// How a stored credential signs in.
     fn stored_route(&self, credential: &[u8]) -> AccountRoute;
     /// Whether the vendor charges a call that signs in by `route` per token.
     fn metered(&self, route: AccountRoute) -> bool {
         route.is_metered()
+    }
+    /// How a call that signs in by `route` is billed.
+    fn billing(&self, route: AccountRoute) -> Billing {
+        if self.metered(route) {
+            Billing::Metered
+        } else {
+            Billing::Subscription
+        }
     }
     /// Variables that could give a launch another credential, provider or
     /// store. A managed launch carries none of them.
@@ -120,9 +158,14 @@ pub trait AccountVendor: Debug + Sync {
     fn settings_files(&self, _home: &Path, _directories: &[&Path]) -> Vec<PathBuf> {
         Vec::new()
     }
-    /// The option by which a launch takes one more setting file, or its text.
-    fn settings_argument(&self) -> Option<&'static str> {
-        None
+    /// The options by which a launch takes more settings.
+    fn settings_options(&self) -> &'static [&'static str] {
+        &[]
+    }
+    /// What `arg`, given to one of [`Self::settings_options`], adds under
+    /// `home`.
+    fn option_settings(&self, _option: &str, arg: &str, _home: &Path) -> OptionSettings {
+        OptionSettings::Text(arg.to_owned())
     }
     /// The first setting of a file's text that selects another credential or
     /// provider than the vendor's own login.
@@ -133,16 +176,26 @@ pub trait AccountVendor: Debug + Sync {
     fn competing_setting(&self, _settings: &str) -> Result<Option<String>, String> {
         Ok(None)
     }
-    /// Fragments of arguments that choose a credential. A managed launch that
-    /// carries one is refused.
+    /// The options that choose a credential or a service, each long one also
+    /// as the start of others. A managed launch that carries one is refused.
     fn refused_arguments(&self) -> &'static [&'static str];
-    /// The first argument by which a general launcher starts this vendor's
-    /// executable. A managed launch runs the executable itself in its place.
-    fn launcher_subcommand(&self) -> Option<&'static str> {
+    /// The commands that manage the installed product: they call no model and
+    /// sign in to nothing, so they belong to no account.
+    fn installation_commands(&self) -> &'static [&'static str] {
+        &[]
+    }
+    /// The general launcher that starts this vendor's executable by a first
+    /// argument, as the launcher's name and that argument. A managed launch
+    /// runs the executable itself in its place.
+    fn launcher(&self) -> Option<(&'static str, &'static str)> {
         None
     }
     /// The variables a managed launch under `home` sets.
-    fn managed_environment(&self, home: &Path, user_home: &Path) -> Vec<(&'static str, OsString)>;
+    fn managed_environment(
+        &self,
+        home: &Path,
+        operator: Operator<'_>,
+    ) -> Vec<(&'static str, OsString)>;
     /// The sign-in inspection.
     fn inspection(&self) -> AccountInspection;
     /// Read the inspection's output.
@@ -162,6 +215,8 @@ pub struct AccountCapability {
     pub sample_path: &'static str,
     pub sample: String,
     pub arguments: Vec<&'static str>,
+    /// Makes the executable say its version.
+    pub version_arguments: Vec<&'static str>,
     pub timeout: Duration,
 }
 
@@ -193,7 +248,7 @@ pub fn managed_launch(
     vendors: &[&'static dyn AccountVendor],
     vendor: &dyn AccountVendor,
     home: &Path,
-    user_home: &Path,
+    operator: Operator<'_>,
     arguments: &[OsString],
 ) -> Result<LaunchEnvironment, String> {
     for argument in arguments {
@@ -205,7 +260,7 @@ pub fn managed_launch(
         if let Some(refused) = vendor
             .refused_arguments()
             .iter()
-            .find(|refused| text.starts_with(**refused))
+            .find(|refused| carries(&text, refused))
         {
             return Err((*refused).to_owned());
         }
@@ -218,6 +273,18 @@ pub fn managed_launch(
     remove.dedup();
     Ok(LaunchEnvironment {
         remove,
-        set: vendor.managed_environment(home, user_home),
+        set: vendor.managed_environment(home, operator),
     })
+}
+
+/// Whether `argument` gives `option`: a long one by its start, a short one
+/// also with its value attached or among other letters behind one dash.
+fn carries(argument: &str, option: &str) -> bool {
+    match (option.strip_prefix('-'), argument.strip_prefix('-')) {
+        (Some(letter), Some(letters)) if letter.len() == 1 => letters
+            .split(|character: char| !character.is_ascii_alphabetic())
+            .next()
+            .is_some_and(|letters| letters.contains(letter)),
+        _ => argument.starts_with(option),
+    }
 }

@@ -14,7 +14,7 @@ use super::{
 };
 use crate::{
     SecureTempDir,
-    accounts::{account_decision, require_vendor},
+    accounts::{account_decision, installed_under, require_vendor},
     vendor_auth::{CursorPreflightConfig, VendorAuthContext},
     vendor_lifecycle::StartupLockGuard,
 };
@@ -22,7 +22,7 @@ use larch_core::{
     CURSOR_PREFLIGHT_AUTH_RC, CURSOR_PREREAD_FAIL_MSG, ChildEnvironment, CodexEnvAuth,
     CodexProbeAttempt, CodexProbeLoop, CursorProbeLoop, ExternalProcessRunner, ExternalProgram,
     PROBE_NO_RETRY_RC, PROBE_TIMEOUT_EXIT_CODE, ProbeRetryLimits, ProbeStep, ProcessCancellation,
-    ProcessRequest, VendorProgram,
+    ProcessRequest, VendorProgram, account_vendor,
     accounts::AccountRoute,
     binary_on_path, codex_env_auth_from_key,
     implement_epic::{
@@ -88,7 +88,12 @@ pub async fn probe_panel<R: ExternalProcessRunner>(
             Err(why.clone())
         } else if let Err(why) = require_vendor(&decision, cli.program()) {
             Err(why)
-        } else if !binary_on_path(cli.binary(), context.reviewers.path_env) {
+        } else if !installed_under(
+            &decision,
+            account_vendor(cli.program()),
+            context.reviewers.path_env,
+            || binary_on_path(cli.binary(), context.reviewers.path_env),
+        ) {
             Err(why::not_installed(cli.binary()))
         } else {
             match cli {

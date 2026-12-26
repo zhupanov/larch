@@ -35,23 +35,33 @@ pub fn reviewers(run: Option<&Path>, replace_account: bool) -> Verb {
     let limits = probe_limits(lookup)?;
     let pins = read_pins(reviewers_setting(lookup))?;
     let account = run.as_ref().map(EpicAccount::of).transpose()?;
-    if let Some(account) = &account {
-        let accounts = super::review_cli::call_environment().accounts;
-        if replace_account {
-            account.replace(&accounts)?;
-        }
-        account.bind(&accounts)?;
+    if let Some(account) = account.as_ref().filter(|_| replace_account) {
+        account.replace(&super::review_cli::call_environment().accounts)?;
     }
-    let probes = probe(&pins, &limits, |admission| {
-        account
-            .as_ref()
-            .map_or(Ok(()), |account| account.bind_identities(admission))
-    })?;
+    let probes = probe_bound(account.as_ref(), &pins, &limits)?;
     let lines = report_lines(&probes);
     if let Some(run) = run {
         append_log(&run.dir.join(LOG), &utc_now(), &lines)?;
     }
     Ok(Outcome::ok(lines))
+}
+
+/// Probe the panel once `account`, an epic's, is held to the account this
+/// process selects and to the identity of each login.
+///
+/// # Errors
+/// As [`probe`], and refuses another account or identity than the epic's.
+pub fn probe_bound(
+    account: Option<&EpicAccount>,
+    pins: &PanelPins,
+    limits: &ProbeLimits,
+) -> Result<Vec<ReviewerProbe>, String> {
+    if let Some(account) = account {
+        account.bind(&super::review_cli::call_environment().accounts)?;
+    }
+    probe(pins, limits, |admission| {
+        account.map_or(Ok(()), |account| account.bind_identities(admission))
+    })
 }
 
 /// The pins: the shipped file, or the file `REVIEWERS` names.

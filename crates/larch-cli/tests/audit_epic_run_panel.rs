@@ -866,6 +866,63 @@ fn a_vote_resumes_the_session_its_review_kept() {
     }
 }
 
+/// #9834: a kept session goes on only under the account and the identity it
+/// began with, which are asked before each call.
+#[test]
+fn a_kept_session_goes_on_only_under_the_login_that_holds_it() {
+    let world = World::voting("github");
+    let labels = ["one", "two"];
+    for label in labels {
+        world.write(
+            &format!("home/{label}/auth.json"),
+            r#"{"auth_mode":"chatgpt","tokens":{"refresh_token":"x"}}"#,
+        );
+        fs::create_dir_all(world.path(&format!("home/{label}-claude"))).expect("directory");
+    }
+    let accounts = labels.map(|label| {
+        format!(
+            "[accounts.{label}]\nclaude = \"~/{label}-claude\"\ncodex = {{ home = \"~/{label}\" }}\n"
+        )
+    });
+    world.write("home/.config/larch/larch.toml", &accounts.concat());
+    world.clis.fake(
+        "codex",
+        r#""login status") echo 'Logged in using ChatGPT';;
+"debug models") echo '{"models":[{"slug":"gpt-6.3-astra"}]}';;
+"app-server ")
+  who=$(cat "$HOME/who" 2>/dev/null || echo "${CODEX_HOME##*/}")
+  for message in 0 1 2; do read -r line; done
+  echo '{"id":1,"result":{"account":{"type":"chatgpt","email":"'$who'@b.c","planType":"pro"}}}';;"#,
+    );
+    let resumes = |label: &str| {
+        let vote = world.path("run/vote-2-codex.md");
+        let _ = fs::remove_file(&vote);
+        let _ = fs::remove_file(world.path("home/argv"));
+        let ended = world.vote("codex", &[("LARCH_ACCOUNT", label)]);
+        assert_eq!(ended.0, 0, "{ended:?}");
+        world.argv().iter().any(|word| word == "resume")
+    };
+    // A session that no account is recorded to hold.
+    world.write("run/panel/session-codex", &format!("{OTHER}\n"));
+    assert!(!resumes("one"));
+    assert_eq!(world.read("run/panel/session-codex"), format!("{THREAD}\n"));
+    assert!(resumes("one"));
+    assert!(!resumes("two"));
+    assert!(resumes("two"));
+    // The same account, signed in as someone else since.
+    world.write("home/who", "ada");
+    world.write(
+        "home/two/auth.json",
+        r#"{"auth_mode":"chatgpt","tokens":{"refresh_token":"y"}}"#,
+    );
+    let ended = world.vote("codex", &[("LARCH_ACCOUNT", "two")]);
+    assert_eq!(ended.0, 0, "the vote is kept: {ended:?}");
+    fs::remove_file(world.path("run/vote-2-codex.md")).expect("vote");
+    let ended = world.vote("codex", &[("LARCH_ACCOUNT", "two")]);
+    assert_eq!(ended.0, 2, "{ended:?}");
+    assert!(ended.1.contains("identity-mismatch"), "{ended:?}");
+}
+
 #[test]
 fn a_vote_uses_the_discuss_pins_and_starts_a_session_where_none_was_kept() {
     for forge in ["github", "gitlab"] {

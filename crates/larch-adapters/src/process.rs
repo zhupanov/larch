@@ -5,7 +5,8 @@ use crate::process_identity::OwnedProcessTree;
 use crate::runtime::{Cancellation, ChildProcess, ChildWait, shutdown_child};
 use crate::{
     SecureTempDir, TemporaryRoot,
-    accounts::{self, PreparedLaunch, StoreRecord},
+    account_health::{confirm_login, is_inspection},
+    accounts::{self, PreparedLaunch, PrivateRecord},
     atomic_write_utf8_in,
     filesystem::ConfinedPath,
     logging::JsonlJournal,
@@ -17,7 +18,9 @@ use larch_core::{
     BusinessClock, ChildEnvironment, ExternalProcessRunner, ExternalProgram, HostUtilityProgram,
     JournalRecord, ProcessCancellation, ProcessError, ProcessErrorKind, ProcessEvent,
     ProcessEventKind, ProcessFuture, ProcessObserver, ProcessOutput, ProcessRequest, ProcessStatus,
-    RunId, account_vendor, accounts::AccountCapability, env as larch_env,
+    RunId, VendorProgram, account_vendor,
+    accounts::{AccountCapability, Operator},
+    env as larch_env,
 };
 use std::{
     env,
@@ -296,7 +299,7 @@ impl TokioProcessRunner {
             self.observe(ProcessEventKind::Failed, request, None);
             ProcessError::new(ProcessErrorKind::Spawn, why, None)
         };
-        let launch = accounts::prepare_launch(request).map_err(refuse)?;
+        let mut launch = accounts::prepare_launch(request).map_err(refuse)?;
         if let (Some(vendor), Some(capability), Some(executable)) =
             (launch.vendor, &launch.capability, &launch.executable)
         {
@@ -304,16 +307,26 @@ impl TokioProcessRunner {
                 .await
                 .map_err(|why| {
                     refuse(format!(
-                        "the installed {vendor} can't be shown to keep this account's login apart ({why}); update {vendor}, then try again"
+                        "the installed {vendor} can't be shown to keep this account's login apart: {why}; update {vendor}, then try again"
                     ))
                 })?;
+        }
+        if let (Some(decision), ExternalProgram::Vendor(program)) =
+            (launch.decision.take(), request.program())
+            && !is_inspection(request, *program)
+        {
+            // The question itself passes here once more, and goes no deeper.
+            Box::pin(confirm_login(self, decision, *program, cancellation))
+                .await
+                .map_err(refuse)?;
         }
         Ok(launch)
     }
 
     /// Prove, for each new or updated executable, that it reads its login
     /// from the file store of the home it is given. The check runs in empty
-    /// homes, reaches no service and asks no model.
+    /// homes, reaches no service and asks no model. The version is asked each
+    /// time, since a launcher can stay as it is while what it starts changes.
     async fn prove_store(
         &self,
         request: &ProcessRequest,
@@ -327,55 +340,103 @@ impl TokioProcessRunner {
         };
         let identity = accounts::executable_identity(executable)
             .map_err(|_| "its executable can't be read".to_owned())?;
-        let record = StoreRecord::open(vendor).map_err(|error| error.to_string())?;
-        if record.proves(&identity) {
+        let record = PrivateRecord::proved_store(vendor).map_err(|error| error.to_string())?;
+        let check = StoreCheck {
+            program,
+            capability,
+            executable,
+        };
+        let observed = self.version_apart(check, cancellation).await?;
+        let proved = format!("{identity}\n{observed}");
+        if record.proves(&proved) {
             return Ok(());
         }
+        let refuse = |why: &str| format!("version {observed} {why}");
         let adapter = account_vendor(program);
         let mut readings = Vec::new();
         for with_sample in [true, false] {
-            let root = TemporaryRoot::resolve(Some(&env::temp_dir()))
-                .map_err(|error| error.to_string())?;
-            let home = SecureTempDir::create(&root, "larch-account-check-")
-                .map_err(|error| error.to_string())?;
-            if with_sample {
-                let sample = home.path().join(capability.sample_path);
-                if let Some(parent) = sample.parent() {
-                    root.ensure_directory(parent)
-                        .map_err(|error| error.to_string())?;
-                }
-                atomic_write_utf8_in(&root, &sample, &capability.sample, true, 0o600)
-                    .map_err(|error| error.to_string())?;
-            }
-            let check = ProcessRequest::new(
-                request.program().clone(),
-                capability.arguments.iter().copied(),
-                home.path().to_path_buf(),
-                capability.timeout,
-                Duration::from_secs(1),
-                NonZeroUsize::new(64 * 1024).unwrap_or(NonZeroUsize::MIN),
-            )
-            .map_err(|error| error.to_string())?
-            .with_environment(ChildEnvironment::NoOpenBrowser, "1");
-            let launch = PreparedLaunch {
-                set: adapter.managed_environment(home.path(), home.path()),
-                executable: Some(executable.to_path_buf()),
-                ..PreparedLaunch::default()
-            };
-            let output = self
-                .run_prepared(check, &launch, cancellation)
+            let printed = self
+                .ask_apart(check, &capability.arguments, with_sample, cancellation)
                 .await
-                .map_err(|error| error.to_string())?;
-            readings.push(adapter.read_inspection(&String::from_utf8_lossy(output.stdout())));
+                .map_err(|why| refuse(&why))?;
+            readings.push(adapter.read_inspection(&printed));
         }
         if !AccountCapability::proved_by(&readings[0], &readings[1]) {
-            return Err("it did not use the file store it was given".to_owned());
+            return Err(refuse("did not use the file store it was given"));
         }
         // An update during the check proves nothing of what runs next.
-        if accounts::executable_identity(executable).ok().as_ref() != Some(&identity) {
-            return Err("it was updated during the check".to_owned());
+        if self.version_apart(check, cancellation).await.as_ref() != Ok(&observed)
+            || accounts::executable_identity(executable).ok().as_ref() != Some(&identity)
+        {
+            return Err(refuse("was updated during the check"));
         }
-        record.write(&identity).map_err(|error| error.to_string())
+        record.write(&proved).map_err(|error| error.to_string())
+    }
+
+    /// The version a checked executable says it is, in an empty home.
+    async fn version_apart(
+        &self,
+        check: StoreCheck<'_>,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<String, String> {
+        let arguments = &check.capability.version_arguments;
+        let printed = self
+            .ask_apart(check, arguments, false, cancellation)
+            .await?;
+        shown_version(&printed).ok_or_else(|| "it does not say its version".to_owned())
+    }
+
+    /// What a checked executable prints for `arguments` in a new empty home,
+    /// which holds the capability's sample login when `with_sample`.
+    async fn ask_apart(
+        &self,
+        StoreCheck {
+            program,
+            capability,
+            executable,
+        }: StoreCheck<'_>,
+        arguments: &[&'static str],
+        with_sample: bool,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<String, String> {
+        let root =
+            TemporaryRoot::resolve(Some(&env::temp_dir())).map_err(|error| error.to_string())?;
+        let home = SecureTempDir::create(&root, "larch-account-check-")
+            .map_err(|error| error.to_string())?;
+        if with_sample {
+            let sample = home.path().join(capability.sample_path);
+            if let Some(parent) = sample.parent() {
+                root.ensure_directory(parent)
+                    .map_err(|error| error.to_string())?;
+            }
+            atomic_write_utf8_in(&root, &sample, &capability.sample, true, 0o600)
+                .map_err(|error| error.to_string())?;
+        }
+        let check = ProcessRequest::new(
+            ExternalProgram::Vendor(program),
+            arguments.iter().copied(),
+            home.path().to_path_buf(),
+            capability.timeout,
+            Duration::from_secs(1),
+            NonZeroUsize::new(64 * 1024).unwrap_or(NonZeroUsize::MIN),
+        )
+        .map_err(|error| error.to_string())?
+        .with_environment(ChildEnvironment::NoOpenBrowser, "1");
+        let operator = Operator {
+            home: home.path(),
+            variable: &|_| None,
+            is_file: &|_| false,
+        };
+        let launch = PreparedLaunch {
+            set: account_vendor(program).managed_environment(home.path(), operator),
+            executable: Some(executable.to_path_buf()),
+            ..PreparedLaunch::default()
+        };
+        let output = self
+            .run_prepared(check, &launch, cancellation)
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(String::from_utf8_lossy(output.stdout()).into_owned())
     }
 
     async fn run_prepared(
@@ -758,6 +819,29 @@ impl ExternalProcessRunner for TokioProcessRunner {
     ) -> ProcessFuture<'a> {
         Box::pin(self.run_owned(request, cancellation))
     }
+}
+
+/// One executable whose credential store is checked.
+#[derive(Clone, Copy)]
+struct StoreCheck<'a> {
+    program: VendorProgram,
+    capability: &'a AccountCapability,
+    executable: &'a Path,
+}
+
+/// The version an executable printed, short and plain enough for a message.
+fn shown_version(printed: &str) -> Option<String> {
+    let line = printed
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())?;
+    Some(
+        line.chars()
+            .filter(|character| character.is_ascii_graphic() || *character == ' ')
+            .take(64)
+            .collect::<String>(),
+    )
+    .filter(|version| !version.is_empty())
 }
 
 fn spawn_child(request: &ProcessRequest, launch: &PreparedLaunch) -> io::Result<OwnedChild> {

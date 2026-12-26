@@ -135,6 +135,26 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
             given: Option<&Path>,
             limit: Option<&str>,
         ) -> Result<Vec<String>, String> {
+            self.start_probing(
+                scratch,
+                protocol,
+                &|| Ok(probes.to_vec()),
+                prices,
+                given,
+                limit,
+            )
+        }
+
+        /// `loop-start` whose panel `probe` asks.
+        pub(in crate::implement_epic_commands::tests) fn start_probing(
+            &self,
+            scratch: &Path,
+            protocol: Option<&str>,
+            probe: &dyn Fn() -> Result<Vec<ReviewerProbe>, String>,
+            prices: Option<&str>,
+            given: Option<&Path>,
+            limit: Option<&str>,
+        ) -> Result<Vec<String>, String> {
             let pid = std::process::id().to_string();
             let lookup = |name: &str| match name {
                 "LARCH_IMPLEMENT_EPIC_PROTOCOL" => protocol.map(str::to_owned),
@@ -155,7 +175,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
                 &lookup,
                 &Pace::fake(0),
                 &NoStops,
-                &|| Ok(probes.to_vec()),
+                probe,
             )
         }
 

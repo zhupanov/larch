@@ -7,7 +7,8 @@
 
 use crate::{
     ConfinedPath, PathIntent, PathSafetyError, SecureTempDir, TemporaryRoot,
-    accounts::vendor_source_home, atomic_write_utf8, remove_optional_file,
+    accounts::{account_decision, vendor_source_home},
+    atomic_write_utf8, remove_optional_file,
 };
 use larch_core::{
     ChildEnvironment, CodexEnvAuth, CodexReviewAuthPort, ReviewAuthVerdict, VendorProgram,
@@ -197,7 +198,8 @@ pub(crate) fn populate_home(
 
     let user_codex =
         vendor_source_home(user_home, VendorProgram::Codex).map_err(CodexHomeError::setup)?;
-    let source_config = read_regular_file(&user_codex.join("config.toml"))?
+    let managed = account_decision(user_home).is_ok_and(|decision| decision.is_managed());
+    let source_config = read_config(&user_codex.join("config.toml"), managed)?
         .map_or_default(|bytes| String::from_utf8_lossy(&bytes).into_owned());
     let config = match trusted_instructions {
         Some(path) => {
@@ -254,11 +256,24 @@ fn read_trusted_instructions(path: &Path) -> Result<String, CodexHomeError> {
     Ok(body)
 }
 
-fn read_regular_file(path: &Path) -> Result<Option<Vec<u8>>, CodexHomeError> {
-    match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {
+/// Read the user's settings, also through a link that shares them between
+/// homes, as Codex itself does. What a link leads to must be the user's own
+/// file; another one is left out without accounts, and stops a managed launch.
+fn read_config(path: &Path, managed: bool) -> Result<Option<Vec<u8>>, CodexHomeError> {
+    use std::os::unix::fs::MetadataExt as _;
+    let linked = fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_symlink());
+    match fs::metadata(path) {
+        Ok(metadata)
+            if metadata.is_file()
+                && (!linked
+                    || (metadata.uid() == nix::unistd::Uid::effective().as_raw()
+                        && metadata.mode() & 0o022 == 0)) =>
+        {
             fs::read(path).map(Some).map_err(CodexHomeError::setup)
         }
+        Ok(_) if linked && managed => Err(CodexHomeError::setup(
+            "this account's config.toml links to a file that is not yours alone to write",
+        )),
         Ok(_) => Ok(None),
         Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
             Ok(None)

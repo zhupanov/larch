@@ -7,6 +7,7 @@ use std::{
 };
 
 use assert_cmd::Command as AssertCommand;
+use larch_test_support::ClaudeProject;
 
 const TOKEN_REPORT_LEDGER: &str =
     include_str!("../../larch-core/tests/fixtures/token_scan/ledger.jsonl");
@@ -44,6 +45,12 @@ impl Fixture {
     }
 
     fn run(&self, arguments: &[&str]) -> Output {
+        self.command(arguments)
+            .output()
+            .expect("token command should launch")
+    }
+
+    fn command(&self, arguments: &[&str]) -> AssertCommand {
         let mut command = AssertCommand::cargo_bin("larch").expect("larch binary should build");
         command
             .current_dir(&self.tmpdir)
@@ -59,7 +66,7 @@ impl Fixture {
             .env_remove("CLAUDE_CODE_SESSION_ID")
             .arg("token")
             .args(arguments);
-        command.output().expect("token command should launch")
+        command
     }
 }
 
@@ -652,25 +659,22 @@ fn corpus_measurements_preserve_disabled_storage_refusal() {
 #[test]
 fn report_replays_a_validated_source_snapshot() {
     let fixture = Fixture::new();
-    let (ledger, transcript) = fixture.report_sources();
-    let source = fixture.tmpdir.join("claude-source.env");
-    fs::write(
-        &source,
-        format!(
-            "TRANSCRIPT_PATH={}\nSESSION_DIR={}\nSESSION_UUID=fixture-session\n",
-            transcript.display(),
-            fixture.tmpdir.display()
-        ),
-    )
-    .expect("source snapshot");
-    let output = fixture.run(&[
-        "report",
-        "--summary",
-        "--ledger",
-        ledger.to_str().expect("ledger utf8"),
-        "--source-file",
-        source.to_str().expect("source utf8"),
-    ]);
+    let (ledger, _) = fixture.report_sources();
+    let project = ClaudeProject::at(&fixture.tmpdir);
+    let transcript = project.transcript(".claude", "fixture-session", TOKEN_REPORT_TRANSCRIPT);
+    let source = project.snapshot(&transcript);
+    let output = fixture
+        .command(&[
+            "report",
+            "--summary",
+            "--ledger",
+            ledger.to_str().expect("ledger utf8"),
+            "--source-file",
+            source.to_str().expect("source utf8"),
+        ])
+        .envs(project.environment(""))
+        .output()
+        .expect("token report");
     assert!(output.status.success(), "{}", stderr(&output));
     assert_eq!(
         stdout(&output),
@@ -681,28 +685,34 @@ fn report_replays_a_validated_source_snapshot() {
 #[test]
 fn claude_source_replays_a_validated_source_snapshot() {
     let fixture = Fixture::new();
-    let transcript = fixture.tmpdir.join("claude-session.jsonl");
-    fs::write(&transcript, "{\"type\":\"user\"}\n").expect("transcript");
-    let source = fixture.tmpdir.join("claude-source.env");
-    fs::write(
-        &source,
-        format!(
-            "TRANSCRIPT_PATH={}\nSESSION_DIR={}\nSESSION_UUID=fixture-session\n",
-            transcript.display(),
-            fixture.tmpdir.display()
-        ),
-    )
-    .expect("source snapshot");
-    let output = fixture.run(&["claude-source", source.to_str().expect("source utf8")]);
-    assert!(output.status.success(), "{}", stderr(&output));
-    assert_eq!(
-        stdout(&output),
-        format!(
-            "TRANSCRIPT_PATH={}\nSESSION_DIR={}\nSESSION_UUID=fixture-session\n",
-            transcript.display(),
-            fixture.tmpdir.display()
-        )
-    );
+    let project = ClaudeProject::at(&fixture.tmpdir);
+    let read = |account: &str, source: &Path| {
+        let output = fixture
+            .command(&["claude-source", source.to_str().expect("source utf8")])
+            .envs(project.environment(account))
+            .output()
+            .expect("claude-source");
+        assert!(output.status.success(), "{}", stderr(&output));
+        stdout(&output)
+    };
+    let user = "{\"type\":\"user\"}\n";
+    let source = project.snapshot(&project.transcript(".claude", "fixture-session", user));
+    let snapshot = fs::read_to_string(&source).expect("snapshot");
+    assert_eq!(read("", &source), snapshot);
+
+    // #9834: a snapshot that another account's session left is not read, nor
+    // one of this account's transcript with another's session directory.
+    project.two_accounts();
+    let one = project.transcript("one", "one", user);
+    let two = project.transcript("two", "two", user);
+    let source = project.snapshot(&one);
+    let snapshot = fs::read_to_string(&source).expect("snapshot");
+    assert_eq!(read("one", &source), snapshot);
+    assert!(read("two", &source).contains(&format!("TRANSCRIPT_PATH={}\n", two.display())));
+    let mixed = snapshot.replace(&one.display().to_string(), &two.display().to_string());
+    fs::write(&source, mixed).expect("a mixed snapshot");
+    let found = read("two", &source);
+    assert!(!found.contains("/one"), "{found}");
 }
 
 #[test]

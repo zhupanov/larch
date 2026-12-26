@@ -20,6 +20,7 @@ use std::{
     process::Command,
 };
 
+use larch_test_support::ClaudeProject;
 use recorded_support::{NormalizationRule, RecordedCase, Program, SeedFile, assert_recorded_case};
 
 fn repository_root() -> PathBuf {
@@ -329,23 +330,15 @@ fn design_gate_summary_refreshes_token_report_and_consumes_buckets() {
     fs::write(design_tmpdir.join("manifest.json"), MANIFEST_JSON).expect("manifest");
 
     let ledger = root.join("token-ledger.jsonl");
-    let transcript = root.join("transcript.jsonl");
-    let source = root.join("claude-source.env");
+    let project = ClaudeProject::at(&root);
     fs::write(&ledger, TOKEN_REPORT_LEDGER).expect("token ledger");
-    fs::write(&transcript, TOKEN_REPORT_TRANSCRIPT).expect("Claude transcript");
-    fs::write(
-        &source,
-        format!(
-            "TRANSCRIPT_PATH={}\nSESSION_DIR={}\nSESSION_UUID=fixture-session\n",
-            transcript.display(),
-            root.display()
-        ),
-    )
-    .expect("Claude source snapshot");
+    let transcript = project.transcript(".claude", "fixture-session", TOKEN_REPORT_TRANSCRIPT);
+    let source = project.snapshot(&transcript);
 
     let binary = env!("CARGO_BIN_EXE_larch");
     let output = Command::new(binary)
         .current_dir(&root)
+        .envs(project.environment(""))
         .env("CLAUDE_PLUGIN_ROOT", repository_root())
         .env("LARCH_BINARY", binary)
         .env("LARCH_CLAUDE_SOURCE_FILE", &source)

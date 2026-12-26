@@ -1,7 +1,7 @@
 //! The account decision and the launch it allows, over real directories and
 //! an environment of the test's own.
 
-use larch_adapters::accounts::{AccountContext, decide, prepare_vendor};
+use larch_adapters::accounts::{AccountContext, decide, host_directory, prepare_vendor};
 use larch_core::{
     account_vendors,
     accounts::{AccountRoute, AccountVendor},
@@ -12,7 +12,7 @@ use std::{
     ffi::OsString,
     fs,
     os::unix::fs::{PermissionsExt as _, symlink},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 struct World {
@@ -164,9 +164,12 @@ fn a_selection_that_does_not_fit_is_refused_and_picks_nothing() {
         let error = world.label().expect_err(words);
         assert!(error.contains(words), "{error}");
         assert!(!error.contains(&*world.home.path().to_string_lossy()));
+        for private in ["corporate", "absent", "accounts.private", "account private"] {
+            assert!(!error.contains(private), "{error}");
+        }
     };
     refused(&|world| { world.set("LARCH_ACCOUNT", "corporate"); }, "another account");
-    refused(&|world| { world.set("LARCH_ACCOUNT", "absent"); }, "no account named");
+    refused(&|world| { world.set("LARCH_ACCOUNT", "absent"); }, "no account of the name");
     refused(&|world| drop(world.variables.remove("CLAUDE_CONFIG_DIR")), "configuration directory");
     refused(
         &|world| {
@@ -209,6 +212,60 @@ fn a_selection_that_does_not_fit_is_refused_and_picks_nothing() {
         },
         "symbolic link",
     );
+}
+
+#[test]
+fn only_the_operators_own_text_names_the_labels() {
+    let mut world = World::new();
+    world.set("LARCH_ACCOUNT", "absent");
+    let shown = |world: &World| {
+        world.run(|context| decide(context).expect_err("a refusal").for_operator())
+    };
+    assert!(shown(&world).contains("(account absent)"));
+    world.configure("[accounts.odd]\nclaude = \"~/x\"\nkey = \"k\"\n");
+    assert!(shown(&world).contains("(account odd)"), "{}", shown(&world));
+}
+
+#[test]
+fn a_home_that_is_not_absolute_supplies_no_accounts() {
+    let world = World::new();
+    for home in ["", "relative"] {
+        let error = world.run(|context| {
+            decide(AccountContext {
+                user_home: Path::new(home),
+                ..context
+            })
+            .expect_err("no home")
+            .to_string()
+        });
+        assert!(error.contains("HOME is not set to an absolute path"), "{error}");
+    }
+    for home in [None, Some("relative")] {
+        host_directory(&|name| {
+            (name == "HOME").then_some(home).flatten().map(OsString::from)
+        })
+        .expect_err("no home");
+    }
+}
+
+#[test]
+fn a_nested_command_refuses_another_version_of_the_file() {
+    let mut world = World::new();
+    world.set("LARCH_ACCOUNT", "private");
+    let identity = world.run(|context| decide(context).expect("decision").document);
+    world.set("LARCH_ACCOUNTS_DOCUMENT", identity);
+    world.launch("codex", &["exec"], &[]).expect("the same file");
+    let file = world.path(".config/larch/larch.toml");
+    let paired = fs::read_to_string(&file).expect("file");
+    world.configure(&paired.replacen("~/private/codex", "~/corporate/codex", 1).replacen(
+        "\"~/corporate/codex\" }\ninvented = { home = \"~/corporate/invented",
+        "\"~/private/codex\" }\ninvented = { home = \"~/corporate/invented",
+        1,
+    ));
+    let error = world.launch("codex", &["exec"], &[]).expect_err("changed");
+    assert!(error.contains("changed after this command"), "{error}");
+    world.set("LARCH_ACCOUNTS_DOCUMENT", "none");
+    world.label().expect_err("accounts where there were none");
 }
 
 #[test]
@@ -264,6 +321,151 @@ fn a_launcher_cannot_bring_another_login() {
 }
 
 #[test]
+fn every_option_that_moves_a_cursor_login_is_refused() {
+    let mut world = World::new();
+    world.under_claude("private/claude");
+    let url = "http://elsewhere";
+    for arguments in [
+        vec!["agent", "-e", url],
+        vec!["agent", "-ehttp://elsewhere"],
+        vec!["agent", "-e=http://elsewhere"],
+        vec!["agent", "-pe", url],
+        vec!["agent", "--endpoint", url],
+        vec!["agent", "-H", "authorization: x"],
+        vec!["agent", "--header=authorization: x"],
+        vec!["agent", "--api-key-file", "key"],
+    ] {
+        let error = world.launch("cursor", &arguments, &[]).expect_err("refused");
+        assert!(error.contains("selects another sign-in"), "{error}");
+    }
+    for arguments in [
+        vec!["agent", "-p", "-f", "--trust", "--model", "m"],
+        vec!["agent", "-p", "--output-format", "stream-json", "--", "-e"],
+    ] {
+        world.launch("cursor", &arguments, &[]).expect("a launch");
+    }
+}
+
+#[test]
+fn a_cursor_home_is_never_the_ordinary_one() {
+    let pairing = |home: &str| {
+        format!("[accounts.private]\nclaude = \"~/private/claude\"\ncursor = {{ home = \"{home}\" }}\n")
+    };
+    let mut world = World::new();
+    world.under_claude("private/claude");
+    fs::create_dir(world.path(".cursor")).expect("ordinary");
+    let ordinary = world.path(".cursor/auth.json");
+    fs::write(&ordinary, r#"{"refreshToken":"r"}"#).expect("ordinary login");
+    let refused = |world: &World, words: &str| {
+        let error = world.launch("cursor", &["agent"], &[]).expect_err(words);
+        assert!(error.contains(words), "{error}");
+    };
+    symlink(world.home.path(), world.path("alias")).expect("alias");
+    for home in ["~/", "~/alias"] {
+        world.configure(&pairing(home));
+        refused(&world, "is your own home");
+    }
+    world.configure(&pairing("~/private/cursor"));
+    world.launch("cursor", &["agent"], &[]).expect("its own login");
+    let login = world.path("private/cursor/.cursor/auth.json");
+    let elsewhere = world.path("elsewhere.json");
+    fs::rename(&login, &elsewhere).expect("move");
+    for target in [&ordinary, &elsewhere] {
+        symlink(target, &login).expect("link");
+        refused(&world, "is a link to one outside");
+        fs::remove_file(&login).expect("unlink");
+    }
+    fs::hard_link(&ordinary, &login).expect("hard link");
+    refused(&world, "is a link to one outside");
+}
+
+#[test]
+fn codex_settings_that_sign_in_otherwise_stop_its_launch() {
+    let mut world = World::new();
+    world.under_claude("private/claude");
+    let refused = |world: &World, arguments: &[&str], given: &[(&str, PathBuf)], setting: &str| {
+        let error = world.launch("codex", arguments, given).expect_err(setting);
+        assert!(error.contains(setting), "{error}");
+        assert!(!error.contains("secret"), "{error}");
+    };
+    let config = world.path("private/codex/config.toml");
+    fs::write(&config, "model = \"m\"\nmodel_provider = \"openai\"\n").expect("config");
+    world.launch("codex", &["exec"], &[]).expect("a login");
+    let proxy = "model_provider = \"proxy\"\n[model_providers.proxy]\nexperimental_bearer_token = \"secret\"\n";
+    fs::write(&config, proxy).expect("config");
+    refused(&world, &["exec"], &[], "model_provider");
+    // The inspection's own launch reads the same settings.
+    refused(&world, &["app-server"], &[], "model_provider");
+    let shared = world.path("shared.toml");
+    fs::write(&shared, "[profiles.x]\ncli_auth_credentials_store = \"keyring\"\n").expect("shared");
+    fs::remove_file(&config).expect("config");
+    symlink(&shared, &config).expect("link");
+    refused(&world, &["exec"], &[], "cli_auth_credentials_store");
+    fs::remove_file(&config).expect("config");
+
+    // A launcher's private home is what the child reads.
+    let own = world.path("own");
+    fs::create_dir(&own).expect("own home");
+    symlink(world.path("private/codex/auth.json"), own.join("auth.json")).expect("link");
+    let given = [("CODEX_HOME", own.clone())];
+    world.launch("codex", &["exec"], &given).expect("linked");
+    fs::write(own.join("config.toml"), proxy).expect("config");
+    refused(&world, &["exec"], &given, "model_provider");
+
+    for arguments in [
+        ["exec", "-c", "model_provider=\"proxy\""],
+        ["exec", "-cmodel_provider=proxy", "-"],
+        ["exec", "--config=profiles.x.model_provider=\"proxy\"", "-"],
+        ["exec", "--config", "cli_auth_credentials_store=\"auto\""],
+        ["exec", "--oss", "-"],
+        ["exec", "--local-provider=ollama", "-"],
+    ] {
+        world.launch("codex", &arguments, &[]).expect_err("an override");
+    }
+    world
+        .launch("codex", &["exec", "-c", "model_reasoning_effort=high"], &[])
+        .expect("another setting");
+    fs::write(world.path("private/codex/mine.config.toml"), proxy).expect("profile");
+    refused(&world, &["exec", "--profile", "mine"], &[], "model_provider");
+}
+
+#[test]
+fn cursor_keeps_a_git_and_gh_configuration_kept_elsewhere() {
+    let mut world = World::new();
+    world.under_claude("private/claude");
+    let launch = |world: &World| world.launch("cursor", &["agent"], &[]).expect("launch");
+    let at = |world: &World, name: &str| world.path(name).to_string_lossy().into_owned();
+    fs::create_dir_all(world.path(".config/git")).expect("git");
+    fs::write(world.path(".config/git/config"), "").expect("git");
+    assert_eq!(launch(&world)["GIT_CONFIG_GLOBAL"], at(&world, ".config/git/config"));
+    assert_eq!(launch(&world)["GH_CONFIG_DIR"], at(&world, ".config/gh"));
+    fs::write(world.path(".gitconfig"), "").expect("git");
+    assert_eq!(launch(&world)["GIT_CONFIG_GLOBAL"], at(&world, ".gitconfig"));
+    world.set("GIT_CONFIG_GLOBAL", "/work/git").set("GH_CONFIG_DIR", "/work/gh");
+    assert_eq!(launch(&world)["GIT_CONFIG_GLOBAL"], "/work/git");
+    assert_eq!(launch(&world)["GH_CONFIG_DIR"], "/work/gh");
+}
+
+#[test]
+fn a_plugin_command_acts_on_the_shared_installation() {
+    let mut world = World::new();
+    fs::write(
+        world.path("private/claude/settings.json"),
+        r#"{"apiKeyHelper":"x"}"#,
+    )
+    .expect("settings");
+    // From a terminal that selects no account, and from a session.
+    for _ in 0..2 {
+        for command in ["list", "marketplace", "install", "update"] {
+            let launch = world.launch("claude", &["plugin", command], &[]);
+            assert_eq!(launch, Ok(BTreeMap::new()));
+        }
+        world.launch("claude", &["-p", "plugin"], &[]).expect_err("a model call");
+        world.under_claude("private/claude");
+    }
+}
+
+#[test]
 fn cursor_gets_its_home_and_file_store_and_the_operators_repository_access() {
     let mut world = World::new();
     world.under_claude("private/claude");
@@ -294,7 +496,15 @@ fn without_accounts_the_ordinary_sign_in_stands() {
     assert_eq!(route(&world), AccountRoute::ApiKey);
     world.set("OPENAI_API_KEY", "k");
     assert!(route(&world).is_metered());
-    assert_eq!(world.launch("codex", &["exec"], &[]), Ok(BTreeMap::new()));
+    // The child's environment is cleared, so the chosen home is named again,
+    // unless the launcher made one of its own.
+    let home = world.path("private/codex").to_string_lossy().into_owned();
+    assert_eq!(
+        world.launch("codex", &["exec"], &[]),
+        Ok(BTreeMap::from([("CODEX_HOME".to_owned(), home)]))
+    );
+    let given = [("CODEX_HOME", world.path("own"))];
+    assert_eq!(world.launch("codex", &["exec"], &given), Ok(BTreeMap::new()));
     world.set("LARCH_ACCOUNT", "private");
     assert!(world.label().expect_err("selector").contains("no accounts"));
 }

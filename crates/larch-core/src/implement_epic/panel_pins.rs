@@ -130,11 +130,7 @@ impl Cli {
     /// vendor's account rules.
     #[must_use]
     pub fn billing(self, route: AccountRoute) -> Billing {
-        if account_vendor(self.program()).metered(route) {
-            Billing::Metered
-        } else {
-            Billing::Subscription
-        }
+        account_vendor(self.program()).billing(route)
     }
 }
 

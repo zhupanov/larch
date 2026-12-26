@@ -448,7 +448,7 @@ pub struct ProbeUpdateLock {
 
 impl ProbeUpdateLock {
     #[cfg(unix)]
-    fn acquire(path: &ConfinedPath) -> Result<Self, FileIoError> {
+    pub(crate) fn acquire(path: &ConfinedPath) -> Result<Self, FileIoError> {
         use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
         let file = fs::OpenOptions::new()
@@ -479,7 +479,7 @@ impl ProbeUpdateLock {
     }
 
     #[cfg(not(unix))]
-    fn acquire(path: &ConfinedPath) -> Result<Self, FileIoError> {
+    pub(crate) fn acquire(path: &ConfinedPath) -> Result<Self, FileIoError> {
         let file = fs::OpenOptions::new()
             .read(true)
             .write(true)

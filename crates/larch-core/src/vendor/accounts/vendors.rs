@@ -2,7 +2,7 @@
 
 use super::{
     AccountCapability, AccountIdentity, AccountInspection, AccountReading, AccountRole,
-    AccountRoute, AccountVendor, CLAUDE_CONFIG_DIR_ENV,
+    AccountRoute, AccountVendor, CLAUDE_CONFIG_DIR_ENV, Operator, OptionSettings,
 };
 use crate::config::env;
 use serde_json::Value;
@@ -121,8 +121,20 @@ impl AccountVendor for ClaudeAccounts {
         files
     }
 
-    fn settings_argument(&self) -> Option<&'static str> {
-        Some("--settings")
+    fn settings_options(&self) -> &'static [&'static str] {
+        &["--settings"]
+    }
+
+    fn option_settings(&self, _option: &str, arg: &str, _home: &Path) -> OptionSettings {
+        if arg.trim_start().starts_with('{') {
+            OptionSettings::Text(arg.to_owned())
+        } else {
+            OptionSettings::File(PathBuf::from(arg))
+        }
+    }
+
+    fn installation_commands(&self) -> &'static [&'static str] {
+        &["plugin"]
     }
 
     fn competing_setting(&self, settings: &str) -> Result<Option<String>, String> {
@@ -147,7 +159,7 @@ impl AccountVendor for ClaudeAccounts {
     fn managed_environment(
         &self,
         _home: &Path,
-        _user_home: &Path,
+        _operator: Operator<'_>,
     ) -> Vec<(&'static str, OsString)> {
         // The caller sets the directory as the session spells it.
         Vec::new()
@@ -253,14 +265,55 @@ impl AccountVendor for CodexAccounts {
     }
 
     fn refused_arguments(&self) -> &'static [&'static str] {
-        &[
-            "model_provider",
-            "--config=model_provider",
-            "-cmodel_provider",
+        &["--oss", "--local-provider"]
+    }
+
+    fn settings_files(&self, home: &Path, _directories: &[&Path]) -> Vec<PathBuf> {
+        // Codex takes no provider and no credential store from a project.
+        vec![
+            home.join("config.toml"),
+            PathBuf::from("/etc/codex/config.toml"),
+            PathBuf::from("/etc/codex/managed_config.toml"),
         ]
     }
 
-    fn managed_environment(&self, home: &Path, _user_home: &Path) -> Vec<(&'static str, OsString)> {
+    fn settings_options(&self) -> &'static [&'static str] {
+        &["--config", "-c", "--profile", "-p"]
+    }
+
+    fn option_settings(&self, option: &str, arg: &str, home: &Path) -> OptionSettings {
+        if matches!(option, "--profile" | "-p") {
+            return OptionSettings::File(home.join(format!("{arg}.config.toml")));
+        }
+        // As Codex reads it: a dotted key, then TOML, or else a plain text.
+        let (key, given) = arg.split_once('=').unwrap_or((arg, ""));
+        let setting = format!("{}={given}", key.trim());
+        OptionSettings::Text(if setting.parse::<toml::Table>().is_ok() {
+            setting
+        } else {
+            format!("{}={}", key.trim(), serde_json::Value::from(given.trim()))
+        })
+    }
+
+    fn competing_setting(&self, settings: &str) -> Result<Option<String>, String> {
+        let settings: toml::Table = settings
+            .parse()
+            .map_err(|_| "it is not valid TOML".to_owned())?;
+        let profiles = settings.get("profiles").and_then(toml::Value::as_table);
+        let in_profile = profiles
+            .into_iter()
+            .flat_map(toml::Table::values)
+            .filter_map(|profile| codex_competing(profile.as_table()?))
+            .map(|setting| format!("a profile's {setting}"))
+            .next();
+        Ok(codex_competing(&settings).map(str::to_owned).or(in_profile))
+    }
+
+    fn managed_environment(
+        &self,
+        home: &Path,
+        _operator: Operator<'_>,
+    ) -> Vec<(&'static str, OsString)> {
         vec![(env::CODEX_HOME, home.as_os_str().to_owned())]
     }
 
@@ -336,10 +389,14 @@ impl AccountVendor for CursorAccounts {
         &["cursor-agent", "agent"]
     }
 
-    fn launcher_subcommand(&self) -> Option<&'static str> {
+    fn launcher(&self) -> Option<(&'static str, &'static str)> {
         // `cursor agent` looks for the agent under `HOME`, which a managed
         // launch changes.
-        Some("agent")
+        Some(("cursor", "agent"))
+    }
+
+    fn needs_private_home(&self) -> bool {
+        true
     }
 
     fn home_variable(&self) -> Option<&'static str> {
@@ -375,6 +432,7 @@ impl AccountVendor for CursorAccounts {
     fn excluded_environment(&self) -> &'static [&'static str] {
         &[
             env::CURSOR_API_KEY,
+            "GROK_BUILD_API_KEY",
             "CURSOR_AUTH_TOKEN",
             "CURSOR_API_KEY_FILE",
             "CURSOR_AUTH_TOKEN_FILE",
@@ -387,23 +445,46 @@ impl AccountVendor for CursorAccounts {
     }
 
     fn refused_arguments(&self) -> &'static [&'static str] {
-        &["--api-key", "--auth-token", "--endpoint"]
+        // A header can carry a credential too.
+        &[
+            "--api-key",
+            "--auth-token",
+            "--endpoint",
+            "-e",
+            "--header",
+            "-H",
+        ]
     }
 
-    fn managed_environment(&self, home: &Path, user_home: &Path) -> Vec<(&'static str, OsString)> {
+    fn managed_environment(
+        &self,
+        home: &Path,
+        operator: Operator<'_>,
+    ) -> Vec<(&'static str, OsString)> {
+        let exported = |name: &str| (operator.variable)(name).filter(|value| !value.is_empty());
+        let settings = exported(env::XDG_CONFIG_HOME)
+            .map(PathBuf::from)
+            .filter(|directory| directory.is_absolute())
+            .unwrap_or_else(|| operator.home.join(".config"));
+        let git = exported("GIT_CONFIG_GLOBAL").unwrap_or_else(|| {
+            let ordinary = operator.home.join(".gitconfig");
+            let other = settings.join("git/config");
+            if !(operator.is_file)(&ordinary) && (operator.is_file)(&other) {
+                other
+            } else {
+                ordinary
+            }
+            .into_os_string()
+        });
+        let forge =
+            exported(env::GH_CONFIG_DIR).unwrap_or_else(|| settings.join("gh").into_os_string());
         vec![
             (env::HOME, home.as_os_str().to_owned()),
             (CURSOR_CREDENTIAL_STORE_ENV, CURSOR_FILE_STORE.into()),
             // The child's home is not the operator's, so name what Git and
             // the forge's CLI read there.
-            (
-                "GIT_CONFIG_GLOBAL",
-                user_home.join(".gitconfig").into_os_string(),
-            ),
-            (
-                env::GH_CONFIG_DIR,
-                user_home.join(".config/gh").into_os_string(),
-            ),
+            ("GIT_CONFIG_GLOBAL", git),
+            (env::GH_CONFIG_DIR, forge),
         ]
     }
 
@@ -453,9 +534,28 @@ impl AccountVendor for CursorAccounts {
             sample: format!(r#"{{"accessToken":"{token}","refreshToken":"{token}"}}"#),
             // A closed local port, so that the check reaches no service.
             arguments: vec!["-e", "http://127.0.0.1:9", "status", "--format", "json"],
+            version_arguments: vec!["--version"],
             timeout: INSPECTION_TIMEOUT,
         })
     }
+}
+
+/// The settings by which one table of Codex's configuration signs in by
+/// something else than the login in its home's file, or sends it elsewhere;
+/// each with the one value that doesn't.
+const CODEX_SIGN_IN: [(&str, &str); 5] = [
+    ("model_provider", "openai"),
+    ("cli_auth_credentials_store", "file"),
+    ("forced_login_method", "chatgpt"),
+    ("openai_base_url", ""),
+    ("chatgpt_base_url", ""),
+];
+
+fn codex_competing(table: &toml::Table) -> Option<&'static str> {
+    CODEX_SIGN_IN.iter().find_map(|(name, own)| {
+        let value = table.get(*name)?;
+        (value.as_str() != Some(own)).then_some(*name)
+    })
 }
 
 #[cfg(test)]
@@ -501,6 +601,45 @@ mod tests {
             assert_eq!(competing(settings).expect("settings").as_deref(), name);
         }
         competing("{").expect_err("damaged");
+    }
+
+    #[test]
+    fn codex_settings_that_sign_in_otherwise_are_named() {
+        let competing = |text: &str| CodexAccounts.competing_setting(text).expect("settings");
+        assert_eq!(competing("model = \"m\"\n[model_providers.proxy]\n"), None);
+        assert_eq!(competing("model_provider = \"openai\"\n"), None);
+        assert_eq!(competing("cli_auth_credentials_store = \"file\"\n"), None);
+        for (text, name) in [
+            ("model_provider = \"proxy\"\n", "model_provider"),
+            (
+                "cli_auth_credentials_store = \"auto\"\n",
+                "cli_auth_credentials_store",
+            ),
+            (
+                "[profiles.mine]\nmodel_provider = \"proxy\"\n",
+                "a profile's model_provider",
+            ),
+            ("openai_base_url = \"http://x\"\n", "openai_base_url"),
+        ] {
+            assert_eq!(competing(text).as_deref(), Some(name));
+        }
+        CodexAccounts.competing_setting("a =").expect_err("damaged");
+        let option = |value: &str| {
+            let home = std::path::Path::new("/home");
+            match CodexAccounts.option_settings("-c", value, home) {
+                super::OptionSettings::Text(text) => competing(&text),
+                super::OptionSettings::File(_) => panic!("a file"),
+            }
+        };
+        assert_eq!(option("model_reasoning_effort=\"high\""), None);
+        assert_eq!(option("sandbox_mode=read-only"), None);
+        for value in ["model_provider=\"proxy\"", "model_provider = proxy"] {
+            assert_eq!(option(value).as_deref(), Some("model_provider"));
+        }
+        assert_eq!(
+            option("profiles.mine.cli_auth_credentials_store=keyring").as_deref(),
+            Some("a profile's cli_auth_credentials_store")
+        );
     }
 
     #[test]

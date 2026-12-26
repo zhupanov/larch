@@ -1,6 +1,7 @@
 //! The `[accounts]` table of the operator's `larch.toml`.
 
 use super::{AccountRole, AccountVendor};
+use sha2::{Digest as _, Sha256};
 use std::{
     collections::BTreeMap,
     fmt,
@@ -42,13 +43,30 @@ pub struct AccountEntry {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct AccountsDocument {
     pub entries: Vec<AccountEntry>,
+    /// A digest of the whole file's text; empty when there is no file.
+    pub identity: String,
 }
 
-/// One fault of the document, with its line.
+/// One fault of the document, with its line. Its text names no label.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AccountsFault {
     pub line: usize,
     pub message: String,
+    /// The labels the fault is about, for the operator alone.
+    pub labels: Vec<String>,
+}
+
+impl AccountsFault {
+    /// The fault with its labels, for the operator's own terminal and
+    /// nothing that is kept.
+    #[must_use]
+    pub fn for_operator(&self) -> String {
+        if self.labels.is_empty() {
+            self.to_string()
+        } else {
+            format!("{self} (account {})", self.labels.join(" and "))
+        }
+    }
 }
 
 impl fmt::Display for AccountsFault {
@@ -75,10 +93,15 @@ impl Reader<'_> {
     }
 
     fn fault(&mut self, offset: usize, message: impl Into<String>) {
+        self.fault_of(offset, message, &[]);
+    }
+
+    fn fault_of(&mut self, offset: usize, message: impl Into<String>, labels: &[&str]) {
         let line = self.line(offset);
         self.faults.push(AccountsFault {
             line,
             message: message.into(),
+            labels: labels.iter().map(|label| (*label).to_owned()).collect(),
         });
     }
 
@@ -157,16 +180,21 @@ impl Reader<'_> {
                         homes.insert(vendor.key(), home);
                     }
                 }
-                None => self.fault(
+                None => self.fault_of(
                     name.span().start,
-                    format!("unknown field {} in account {label}", name.get_ref()),
+                    format!("unknown field {}", name.get_ref()),
+                    &[label],
                 ),
             }
         }
         for vendor in self.vendors {
             let named = table.iter().any(|(name, _)| name.get_ref() == vendor.key());
             if vendor.role() == AccountRole::Host && !named {
-                self.fault(start, format!("account {label} has no {}", vendor.key()));
+                self.fault_of(
+                    start,
+                    format!("this account has no {}", vendor.key()),
+                    &[label],
+                );
             }
         }
         AccountEntry {
@@ -197,7 +225,7 @@ impl Reader<'_> {
                 continue;
             }
             let Some(fields) = value.get_ref().as_table() else {
-                self.fault(start, format!("account {label} must be a table"));
+                self.fault_of(start, "an account must be a table", &[label]);
                 continue;
             };
             let entry = self.entry(label, start, fields);
@@ -206,10 +234,8 @@ impl Reader<'_> {
                     if earlier.homes.get(key) == Some(home) {
                         self.faults.push(AccountsFault {
                             line: entry.line,
-                            message: format!(
-                                "accounts {} and {label} have the same {key} directory",
-                                earlier.label
-                            ),
+                            message: format!("two accounts have the same {key} directory"),
+                            labels: vec![earlier.label.clone(), entry.label.clone()],
                         });
                     }
                 }
@@ -269,7 +295,10 @@ pub fn parse_accounts(
         }
     }
     if reader.faults.is_empty() {
-        Ok(AccountsDocument { entries })
+        Ok(AccountsDocument {
+            entries,
+            identity: crate::hex_lower(&Sha256::digest(source)),
+        })
     } else {
         reader.faults.sort_by_key(|fault| fault.line);
         Err(reader.faults)

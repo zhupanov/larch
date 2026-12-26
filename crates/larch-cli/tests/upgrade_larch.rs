@@ -199,6 +199,37 @@ fn ordinary_upgrade_preflights_then_preserves_the_active_old_root() {
     assert!(log.contains("bootstrap-gh-config-present"));
 }
 
+/// The installation is one for every account: plugin commands act on it from
+/// any session's configuration directory, and under accounts that select none.
+#[test]
+fn an_upgrade_acts_on_the_shared_installation_whatever_the_account() {
+    for accounts in [false, true] {
+        let harness = Harness::new();
+        let private = harness.home.join("private");
+        fs::create_dir_all(&private).expect("private");
+        fs::write(private.join("settings.json"), r#"{"apiKeyHelper":"x"}"#).expect("settings");
+        if accounts {
+            let directory = harness.home.join(".config/larch");
+            fs::create_dir_all(&directory).expect("directory");
+            let entry = "[accounts.other]\nclaude = \"~/other\"\n";
+            fs::write(directory.join("larch.toml"), entry).expect("accounts");
+        }
+        harness
+            .command()
+            .env("CLAUDECODE", "1")
+            .env("CLAUDE_CONFIG_DIR", &private)
+            .arg("upgrade-larch")
+            .arg("run")
+            .assert()
+            .success()
+            .stderr(predicate::str::contains("LARCH_NEW_VERSION_INSTALLED=true"));
+        assert_eq!(harness.installed_version(), "2.0.0");
+        let log = fs::read_to_string(&harness.log).expect("log");
+        assert!(log.contains("claude plugin"), "{log}");
+        assert!(!log.contains("claude under"), "{log}");
+    }
+}
+
 #[test]
 fn upgrade_queries_the_driver_for_latest_stable_when_no_expected_version_is_set() {
     let harness = Harness::new();
@@ -839,6 +870,7 @@ fn claude_script(
     format!(
         r#"#!/bin/sh
 printf 'claude %s\n' "$*" >> '{log}'
+[ -z "$CLAUDE_CONFIG_DIR" ] || echo "claude under $CLAUDE_CONFIG_DIR" >> '{log}'
 installed="$(/usr/bin/sed -n 's/.*"version":"\([^"]*\)".*/\1/p' '{registry}' 2>/dev/null)"
 case "$*" in
   'plugin list --json')

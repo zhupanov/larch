@@ -7,7 +7,7 @@
 //! never interpret issue text, comments, or hand-backs beyond their fixed
 //! grammars. Only the session agent writes the state tables.
 
-mod account;
+pub mod account;
 mod allowance;
 mod approvals;
 mod attempts;

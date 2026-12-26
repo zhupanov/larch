@@ -24,7 +24,7 @@ use larch_adapters::{
     ExactDiffRequest, GitCli, GitCliError, GitCliPolicy, GitPath as GitCliPath, GitRef,
     GixRepository, NoopProcessObserver, PathIntent, PluginRoot, TemporaryRoot, TokioProcessRunner,
     account_health::{AccountAdmission, admit_accounts, evidence_path},
-    accounts::{AccountContext, decide, evidence_scope, process_account_decision},
+    accounts::{AccountContext, decide_once, evidence_scope, process_account_decision},
     atomic_write_bytes, check_reviewers, read_optional_utf8_lossy, read_utf8,
     run_cursor_model_list,
     runtime::{Cancellation, LarchRuntime},
@@ -369,6 +369,8 @@ pub fn resolve_claude_model_from_environment() -> String {
 pub fn resolve_claude_model_from_source_file(source_file: &Path) -> Option<String> {
     let text = fs::read_to_string(source_file).ok()?;
     let path = transcript_path_from_claude_source(&text)?;
+    // A snapshot another account's session left says nothing of this one's.
+    let path = crate::token_commands::in_selected_project(Path::new(&path))?;
     let body = fs::read_to_string(path).ok()?;
     Some(claude_model_from_transcript(&body))
 }
@@ -530,6 +532,10 @@ pub fn with_reviewer_probe<T>(
     let openai_api_key = larch_adapters::accounts::exported_key(larch_core::VendorProgram::Codex);
     let cursor_api_key = larch_adapters::accounts::exported_key(larch_core::VendorProgram::Cursor);
     let admission = admission(&runtime, &variable);
+    // The labels are for the operator's terminal alone.
+    if let Some(why) = &admission.for_operator {
+        eprintln!("{caller}: {why}");
+    }
     let refused = |program| {
         admission
             .refused
@@ -593,7 +599,7 @@ fn admission(
     variable: &dyn Fn(&str) -> Option<OsString>,
 ) -> AccountAdmission {
     let home = variable(env_names::HOME).unwrap_or_default();
-    let decision = decide(AccountContext {
+    let decision = decide_once(AccountContext {
         vendors: &account_vendors(),
         user_home: Path::new(&home),
         variable,

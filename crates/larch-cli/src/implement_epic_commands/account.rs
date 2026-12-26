@@ -14,7 +14,7 @@ use larch_adapters::{
 };
 use larch_core::{
     account_vendor,
-    accounts::AccountDecision,
+    accounts::{AccountDecision, AccountRoute, VendorHome},
     hex_lower,
     implement_epic::{panel_pins::Cli, panel_sessions},
 };
@@ -33,6 +33,7 @@ pub const ANOTHER_ACCOUNT: &str = "another account";
 
 const SELECTION: &str = "selection";
 const REPLACED: &str = "replaced";
+const UNCONFIGURED: &str = "unconfigured";
 
 /// An epic's private account record: one small file per fact, so that calls
 /// of several steps at once never write over each other.
@@ -57,9 +58,29 @@ impl EpicAccount {
     /// # Errors
     /// Says that the operator's state directory is unknown.
     pub fn of(run: &Run) -> Result<Self, String> {
+        Self::of_epic(&run.epic())
+    }
+
+    /// The record of `epic`, by its normalized reference.
+    ///
+    /// # Errors
+    /// As [`Self::of`].
+    pub fn of_epic(epic: &str) -> Result<Self, String> {
+        Self::under("epics", epic)
+    }
+
+    /// The record of the audit whose run directory is `run`.
+    ///
+    /// # Errors
+    /// As [`Self::of`].
+    pub fn of_audit(run: &Path) -> Result<Self, String> {
+        Self::under("audits", &run.to_string_lossy())
+    }
+
+    fn under(kind: &str, name: &str) -> Result<Self, String> {
         let evidence = evidence_path(&bindings::env_os).ok_or("HOME is not set")?;
         let state = evidence.parent().ok_or("HOME is not set")?;
-        Ok(Self::at(state.join("epics").join(digest(&run.epic()))))
+        Ok(Self::at(state.join(kind).join(digest(name))))
     }
 
     pub const fn at(directory: PathBuf) -> Self {
@@ -95,12 +116,92 @@ impl EpicAccount {
         match self.read(SELECTION)? {
             None => match self.write(SELECTION, &mine) {
                 // Ordinary operation needs no state directory.
-                Err(_) if !decision.is_managed() => Ok(()),
-                written => written,
+                Err(_) if !decision.is_managed() => return Ok(()),
+                written => written?,
             },
-            Some(kept) if kept == mine => Ok(()),
-            Some(_) => Err("this epic began under another account; go on from a session of that account, or, if the operator says to replace it, run `reviewers --run <run> --replace-account` first".to_owned()),
+            Some(kept) if kept == mine => {}
+            Some(_) => return Err(ANOTHER_BEGAN.to_owned()),
         }
+        if decision.is_managed() {
+            Ok(())
+        } else {
+            self.bind_ordinary(decision)
+        }
+    }
+
+    /// Hold an epic without configured accounts to each vendor's home and way
+    /// to sign in. What can't be told, and a renewed login, change nothing.
+    fn bind_ordinary(&self, decision: &AccountDecision) -> Result<(), String> {
+        for (key, account) in &decision.vendors {
+            let VendorHome::Ordinary(home) = &account.home else {
+                continue;
+            };
+            let Ok(home) = fs::canonicalize(home) else {
+                continue;
+            };
+            let home = digest(&home.to_string_lossy());
+            let route = account.route.as_str();
+            let unknown = AccountRoute::Unknown.as_str();
+            let name = format!("ordinary-{key}");
+            let kept = self.read(&name)?;
+            let known = match kept.as_deref().and_then(|kept| kept.split_once(' ')) {
+                Some((kept_home, kept_route)) => {
+                    let another = kept_route != route && kept_route != unknown && route != unknown;
+                    if kept_home != home || another {
+                        return Err(ANOTHER_BEGAN.to_owned());
+                    }
+                    kept_route != unknown || route == unknown
+                }
+                None => false,
+            };
+            if !known {
+                // As in `bind`, without a state directory nothing is kept.
+                let _ = self.write(&name, &format!("{home} {route}"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the epic's own account holds the conversation `id`. Without
+    /// configured accounts one that was never recorded is the operator's.
+    ///
+    /// # Errors
+    /// Returns when the record can't be read.
+    pub fn holds(&self, id: &str) -> Result<bool, String> {
+        Ok(match self.read(SELECTION)?.as_deref() {
+            None => true,
+            Some(_) if self.read(&conversation(id))?.is_some() => true,
+            Some(UNCONFIGURED) => self.read(REPLACED)?.is_none(),
+            Some(_) => false,
+        })
+    }
+
+    /// Whether the epic works under configured accounts.
+    pub fn is_managed(&self) -> bool {
+        self.read(SELECTION)
+            .is_ok_and(|kept| kept.is_some_and(|kept| kept != UNCONFIGURED))
+    }
+
+    /// Whether `owner`, as [`owner`] names it, holds the conversation `id`.
+    ///
+    /// # Errors
+    /// Returns when the record can't be read.
+    pub fn is_held_by(&self, id: &str, owner: &str) -> Result<bool, String> {
+        Ok(self
+            .read(&conversation(id))?
+            .map_or(owner == UNCONFIGURED, |kept| kept == owner))
+    }
+
+    /// Record the conversation `id` as `owner`'s. Without configured accounts
+    /// nothing is written: [`Self::is_held_by`] reads that as the operator's.
+    ///
+    /// # Errors
+    /// Returns when it can't be recorded.
+    pub fn keep_for(&self, id: &str, owner: &str) -> Result<(), String> {
+        if owner == UNCONFIGURED {
+            return Ok(());
+        }
+        self.write(&conversation(id), owner)
     }
 
     /// Hold each login to the identity the epic first used it by.
@@ -143,24 +244,18 @@ impl EpicAccount {
     }
 
     /// Before a call of `cli` in `step_dir`: set the CLI's session aside when
-    /// an account the epic no longer has holds it, so a new one starts.
+    /// it isn't shown to be the epic's account's, so a new one starts.
     ///
     /// # Errors
     /// Returns when that can't be told or recorded.
     pub fn retire_conversation(&self, step_dir: &Path, cli: Cli) -> Result<(), String> {
-        if self.read(REPLACED)?.is_none() {
-            return Ok(());
-        }
         let Some(id) = last_session(step_dir, cli) else {
             return Ok(());
         };
-        if self.read(&conversation(&id))?.is_some() {
+        if self.holds(&id)? {
             return Ok(());
         }
-        write_atomic(
-            &step_dir.join(panel_sessions::lost_file(cli.as_str())),
-            &format!("{id}\n{ANOTHER_ACCOUNT}\n"),
-        )
+        set_conversation_aside(step_dir, cli, &id)
     }
 
     /// After a call: record the session it left as this account's.
@@ -178,7 +273,8 @@ impl EpicAccount {
     }
 
     /// Ask a managed login again before a call when its credential or its
-    /// CLI changed, or a call failed to sign in, since it was last asked.
+    /// CLI changed, or a call failed to sign in, since it was last asked. A
+    /// login that no file shows, such as one in the Keychain, is always asked.
     ///
     /// # Errors
     /// Says why the login can't be used: an infrastructure stop.
@@ -187,36 +283,91 @@ impl EpicAccount {
             return Ok(());
         }
         let program = cli.program();
+        let vendor = account_vendor(program);
         let path = bindings::env("PATH");
-        let name = format!("asked-{}", account_vendor(program).key());
-        let scope = || evidence_scope(accounts, program, path.as_deref());
-        let asked = scope();
-        if !asked.is_empty() && self.read(&name)?.as_deref() == Some(asked.as_str()) {
+        let name = format!("asked-{}", vendor.key());
+        // As it is before the question: a change while it is asked is another
+        // question.
+        let asked = evidence_scope(accounts, program, path.as_deref());
+        let watched = vendor.credential_file(Path::new("")).is_some();
+        if watched && !asked.is_empty() && self.read(&name)?.as_deref() == Some(asked.as_str()) {
             return Ok(());
         }
-        let runtime = LarchRuntime::current_thread()
-            .map_err(|_| "could not start the local runtime".to_owned())?;
-        let admission = runtime.block_on(admit_accounts(
-            &TokioProcessRunner::new(Arc::new(NoopProcessObserver)),
-            accounts,
-            &[program],
-            evidence_path(&bindings::env_os).as_deref(),
-            &Cancellation::new(),
-        ));
-        admission
-            .refused
-            .into_values()
-            .next()
-            .map_or(Ok(()), Err)
-            .and_then(|()| self.bind_identities(&AccountAdmission {
-                refused: std::collections::BTreeMap::new(),
-                ..admission
-            }))
-            .map_err(|why| {
-                format!("infrastructure: {why}. Nothing was called; hand back `escalate: infra`, and make the same call again after the repair")
-            })?;
-        self.write(&name, &scope())
+        ask(accounts, cli)
+            .and_then(|admission| self.bind_identities(&admission))
+            .map_err(|why| infrastructure_stop(&why, "Nothing was called"))?;
+        self.write(&name, &asked)
     }
+}
+
+/// The refusal of a session of another account than the epic's.
+const ANOTHER_BEGAN: &str = "this epic began under another account; go on from a session of that account, or, if the operator says to replace it, run `reviewers --run <run> --replace-account` first";
+
+/// The line of a call that an account's login stops, and what follows from it.
+pub fn infrastructure_stop(why: &str, done: &str) -> String {
+    format!(
+        "infrastructure: {why}. {done}; hand back `escalate: infra`, and make the same call again after the repair"
+    )
+}
+
+/// What a login that failed during a call of `cli` stops the call with, when
+/// the epic works under configured accounts.
+pub fn login_stop(account: Option<&EpicAccount>, cli: Cli) -> Option<String> {
+    let vendor = account_vendor(cli.program());
+    account.filter(|account| account.is_managed()).map(|_| {
+        infrastructure_stop(
+            &format!(
+                "account {} signed-out: {name} ended the call as not signed in; sign in to {name} in this account's own directory",
+                vendor.key(),
+                name = vendor.display_name()
+            ),
+            "Its usage is recorded and no attempt is spent",
+        )
+    })
+}
+
+/// Ask `cli`'s login by this process's account whether a call may start.
+fn ask(accounts: &Decision, cli: Cli) -> Result<AccountAdmission, String> {
+    let runtime = LarchRuntime::current_thread()
+        .map_err(|_| "could not start the local runtime".to_owned())?;
+    let admission = runtime.block_on(admit_accounts(
+        &TokioProcessRunner::new(Arc::new(NoopProcessObserver)),
+        accounts,
+        &[cli.program()],
+        evidence_path(&bindings::env_os).as_deref(),
+        &Cancellation::new(),
+    ));
+    let refused = admission.refused.values().next().cloned();
+    refused.map_or(Ok(admission), Err)
+}
+
+/// Who holds a conversation `cli` starts now: the selected account and the
+/// identity of its login, which is asked, with nothing that names either.
+///
+/// # Errors
+/// Says why the login can't be used.
+pub fn owner(accounts: &Decision, cli: Cli) -> Result<String, String> {
+    let decision = accounts.as_ref().map_err(ToString::to_string)?;
+    if !decision.is_managed() {
+        return Ok(UNCONFIGURED.to_owned());
+    }
+    let admission = ask(accounts, cli)?;
+    let identity = admission
+        .identities
+        .get(account_vendor(cli.program()).key())
+        .map_or("", String::as_str);
+    Ok(digest(&format!("{} {identity}", selection(decision))))
+}
+
+/// Mark `cli`'s session `id` in `step_dir` as another account's.
+///
+/// # Errors
+/// Names the file that can't be written.
+pub fn set_conversation_aside(step_dir: &Path, cli: Cli, id: &str) -> Result<(), String> {
+    write_atomic(
+        &step_dir.join(panel_sessions::lost_file(cli.as_str())),
+        &format!("{id}\n{ANOTHER_ACCOUNT}\n"),
+    )
 }
 
 /// Whether `file`'s lost-session mark says another account holds `id`.
@@ -231,7 +382,7 @@ fn selection(decision: &AccountDecision) -> String {
     decision
         .label
         .as_deref()
-        .map_or_else(|| "unconfigured".to_owned(), digest)
+        .map_or_else(|| UNCONFIGURED.to_owned(), digest)
 }
 
 fn conversation(id: &str) -> String {
@@ -248,7 +399,7 @@ fn last_session(step_dir: &Path, cli: Cli) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::{AccountAdmission, Cli, Decision, EpicAccount, held_by_another};
-    use larch_core::accounts::AccountDecision;
+    use larch_core::accounts::{AccountDecision, AccountRoute, VendorAccount, VendorHome};
     use std::{collections::BTreeMap, fs};
 
     #[expect(
@@ -258,8 +409,7 @@ mod tests {
     fn under(label: Option<&str>) -> Decision {
         Ok(AccountDecision {
             label: label.map(str::to_owned),
-            host_setting: None,
-            vendors: BTreeMap::new(),
+            ..AccountDecision::default()
         })
     }
 
@@ -308,6 +458,8 @@ mod tests {
         };
         epic.bind(&under(Some("work"))).expect("bind");
         session(0, old);
+        epic.keep_conversation(step.path(), Cli::Codex)
+            .expect("keep");
         assert!(!retired(old));
         epic.replace(&under(Some("home"))).expect("replace");
         assert!(retired(old));
@@ -319,5 +471,52 @@ mod tests {
         epic.keep_conversation(step.path(), Cli::Codex)
             .expect("keep");
         assert!(!retired(new));
+    }
+
+    /// Without configured accounts, another home or way to sign in is another
+    /// login; what can't be told, and the same again, are not.
+    #[test]
+    fn an_epic_without_accounts_goes_on_only_under_the_login_it_began_with() {
+        let state = tempfile::tempdir().expect("state");
+        let homes = tempfile::tempdir().expect("homes");
+        let epic = EpicAccount::at(state.path().join("epic"));
+        let ordinary = |home: &str, route| -> Decision {
+            let home = homes.path().join(home);
+            fs::create_dir_all(&home).expect("home");
+            Ok(AccountDecision {
+                vendors: BTreeMap::from([(
+                    "codex",
+                    VendorAccount {
+                        home: VendorHome::Ordinary(home),
+                        route,
+                        reason: "a test",
+                    },
+                )]),
+                ..AccountDecision::default()
+            })
+        };
+        epic.bind(&ordinary("one", AccountRoute::Unknown))
+            .expect("not signed in yet");
+        epic.bind(&ordinary("one", AccountRoute::Login))
+            .expect("signed in");
+        for same in [AccountRoute::Login, AccountRoute::Unknown] {
+            epic.bind(&ordinary("one", same)).expect("the same login");
+        }
+        for (home, route) in [
+            ("two", AccountRoute::Login),
+            ("two", AccountRoute::Unknown),
+            ("one", AccountRoute::ApiKey),
+        ] {
+            let why = epic.bind(&ordinary(home, route)).expect_err("another");
+            assert!(why.contains("--replace-account"), "{why}");
+        }
+        epic.replace(&ordinary("two", AccountRoute::Login))
+            .expect("the operator");
+        epic.bind(&ordinary("two", AccountRoute::Login))
+            .expect("replaced");
+        epic.bind(&ordinary("one", AccountRoute::Login))
+            .expect_err("the earlier");
+        let kept = fs::read_to_string(state.path().join("epic/ordinary-codex")).expect("record");
+        assert!(!kept.contains("two"), "{kept}");
     }
 }

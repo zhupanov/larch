@@ -807,15 +807,9 @@ fn claude_source_from_snapshot(source_file: &Path) -> Option<ClaudeSource> {
     if !bounded_ascii_identifier(session_uuid, false) {
         return None;
     }
-    let transcript = fs::canonicalize(transcript).ok()?;
-    let session_dir = resolve_lenient(Path::new(session_dir));
+    let transcript = in_selected_project(Path::new(transcript))?;
+    let session_dir = in_selected_project(Path::new(session_dir))?;
     if !transcript.is_file() {
-        return None;
-    }
-    let under_session = transcript.starts_with(&session_dir);
-    let under_project =
-        claude_project_dir().is_ok_and(|project_dir| transcript.starts_with(project_dir));
-    if !under_session && !under_project {
         return None;
     }
     Some(ClaudeSource {
@@ -871,6 +865,14 @@ fn claude_source_from_project() -> Result<ClaudeSource, String> {
         session_dir: Some(session_dir),
         session_uuid,
     })
+}
+
+/// `path` resolved, when it lies in this repository's project of the selected
+/// account's Claude directory. A session directory need not be there yet.
+pub fn in_selected_project(path: &Path) -> Option<PathBuf> {
+    let project = fs::canonicalize(claude_project_dir().ok()?).ok()?;
+    let path = resolve_lenient(path);
+    path.starts_with(project).then_some(path)
 }
 
 fn claude_project_dir() -> Result<PathBuf, String> {

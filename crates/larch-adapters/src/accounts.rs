@@ -10,13 +10,17 @@ use larch_core::{
     VendorProgram, account_vendor, account_vendors,
     accounts::{
         AccountCapability, AccountDecision, AccountRequest, AccountRole, AccountRoute,
-        AccountVendor, AccountsDocument, CLAUDE_CONFIG_DIR_ENV, CLAUDE_HOST_ENV, DirectoryIdentity,
-        LARCH_ACCOUNT_ENV, SelectionError, VendorHome, managed_launch, parse_accounts, select,
+        AccountVendor, AccountsDocument, AccountsFault, CLAUDE_CONFIG_DIR_ENV, CLAUDE_HOST_ENV,
+        DirectoryIdentity, LARCH_ACCOUNT_ENV, LARCH_ACCOUNTS_DOCUMENT_ENV, NO_ACCOUNTS_DOCUMENT,
+        Operator, OptionSettings, SelectionError, VendorHome, managed_launch, parse_accounts,
+        select,
     },
     codex_env_auth_from_key, env as env_names, external_auth_verdict, hex_lower, is_executable,
 };
 use sha2::{Digest as _, Sha256};
 use std::{
+    borrow::Cow,
+    collections::BTreeMap,
     env,
     error::Error,
     ffi::{OsStr, OsString},
@@ -24,6 +28,7 @@ use std::{
     fs::{self, File},
     io::{self, Read},
     path::{Path, PathBuf},
+    sync::{Mutex, PoisonError},
 };
 
 /// The operator's file, under the home directory.
@@ -31,18 +36,46 @@ pub const ACCOUNTS_FILE: &str = ".config/larch/larch.toml";
 const ACCOUNTS_FILE_LIMIT: u64 = 1024 * 1024;
 const CREDENTIAL_LIMIT: u64 = 1024 * 1024;
 
-/// Why this process has no account decision.
+/// The version of each operator's file this process decided by.
+static DECIDED: Mutex<BTreeMap<PathBuf, String>> = Mutex::new(BTreeMap::new());
+
+/// Why this process has no account decision. Its text names no label, so that
+/// a log or a brief may hold it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum AccountError {
     /// The operator's file can't be trusted, read or understood.
     File(String),
+    Faults(Vec<AccountsFault>),
     Selection(SelectionError),
+}
+
+impl AccountError {
+    /// The error with the labels it is about, for the operator's own terminal
+    /// and nothing that is kept.
+    #[must_use]
+    pub fn for_operator(&self) -> String {
+        match self {
+            Self::File(_) => self.to_string(),
+            Self::Faults(faults) => file_error(faults.iter().map(AccountsFault::for_operator)),
+            Self::Selection(error) => error.for_operator(),
+        }
+    }
+}
+
+fn file_error(faults: impl Iterator<Item = String>) -> String {
+    format!(
+        "~/{ACCOUNTS_FILE}: {}",
+        faults.collect::<Vec<_>>().join("; ")
+    )
 }
 
 impl fmt::Display for AccountError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::File(why) => write!(formatter, "~/{ACCOUNTS_FILE}: {why}"),
+            Self::Faults(faults) => {
+                formatter.write_str(&file_error(faults.iter().map(ToString::to_string)))
+            }
             Self::Selection(error) => error.fmt(formatter),
         }
     }
@@ -64,8 +97,17 @@ pub struct AccountContext<'a> {
 ///
 /// Returns why no account can be selected; the caller must not launch.
 pub fn decide(context: AccountContext<'_>) -> Result<AccountDecision, AccountError> {
+    // A relative home would let the working directory supply the file.
+    if !context.user_home.is_absolute() {
+        return Err(no_home());
+    }
     let document = read_document(context)?;
     let variable = |name: &str| (context.variable)(name).filter(|value| !value.is_empty());
+    if variable(LARCH_ACCOUNTS_DOCUMENT_ENV)
+        .is_some_and(|carried| carried != carried_identity(&document.identity))
+    {
+        return Err(changed_file());
+    }
     let mut request = AccountRequest {
         hosted: variable(CLAUDE_HOST_ENV).is_some(),
         host_setting: variable(CLAUDE_CONFIG_DIR_ENV),
@@ -97,32 +139,71 @@ pub fn decide(context: AccountContext<'_>) -> Result<AccountDecision, AccountErr
     .map_err(AccountError::Selection)
 }
 
+/// What carries a document's identity into nested commands.
+const fn carried_identity(identity: &str) -> &str {
+    if identity.is_empty() {
+        NO_ACCOUNTS_DOCUMENT
+    } else {
+        identity
+    }
+}
+
+fn changed_file() -> AccountError {
+    AccountError::File(
+        "the file changed after this command began to use it; start the command again".to_owned(),
+    )
+}
+
 /// The decision for this process, with `user_home` as the operator's home.
+///
+/// Every decision of one process is made from one version of the operator's
+/// file: a later version is refused, so what was admitted is what is launched
+/// and billed.
 ///
 /// # Errors
 ///
-/// As [`decide`].
+/// As [`decide`], or when the file changed since the first decision.
 pub fn account_decision(user_home: &Path) -> Result<AccountDecision, AccountError> {
-    decide(AccountContext {
+    decide_once(AccountContext {
         vendors: &account_vendors(),
         user_home,
         variable: &|name| env::var_os(name),
     })
 }
 
+/// [`account_decision`] by an environment the caller gives.
+///
+/// # Errors
+///
+/// As [`account_decision`].
+pub fn decide_once(context: AccountContext<'_>) -> Result<AccountDecision, AccountError> {
+    let decision = decide(context)?;
+    let first = DECIDED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .entry(context.user_home.to_path_buf())
+        .or_insert_with(|| decision.document.clone())
+        .clone();
+    if first == decision.document {
+        Ok(decision)
+    } else {
+        Err(changed_file())
+    }
+}
+
 /// The decision for this process under its own `HOME`.
 ///
 /// # Errors
 ///
-/// As [`decide`], or when no home directory is known.
+/// As [`account_decision`], or when no home directory is known.
 pub fn process_account_decision() -> Result<AccountDecision, AccountError> {
     account_decision(&process_home()?)
 }
 
 fn process_home() -> Result<PathBuf, AccountError> {
     env::var_os(env_names::HOME)
-        .filter(|home| !home.is_empty())
         .map(PathBuf::from)
+        .filter(|home| home.is_absolute())
         .ok_or_else(no_home)
 }
 
@@ -136,7 +217,6 @@ pub fn host_directory(
     variable: &dyn Fn(&str) -> Option<OsString>,
 ) -> Result<PathBuf, AccountError> {
     let user_home = variable(env_names::HOME)
-        .filter(|home| !home.is_empty())
         .map(PathBuf::from)
         .ok_or_else(no_home)?;
     let vendors = account_vendors();
@@ -162,7 +242,7 @@ pub fn process_host_directory() -> Result<PathBuf, AccountError> {
 }
 
 fn no_home() -> AccountError {
-    AccountError::File("HOME is not set".to_owned())
+    AccountError::File("HOME is not set to an absolute path".to_owned())
 }
 
 /// The exported key a launch of `program` may sign in by, `None` when a
@@ -192,10 +272,18 @@ pub fn key_under(
     program: VendorProgram,
     variable: &dyn Fn(&str) -> Option<OsString>,
 ) -> Option<String> {
+    vendor_key(decision, account_vendor(program), variable)
+}
+
+fn vendor_key(
+    decision: &AccountDecision,
+    vendor: &dyn AccountVendor,
+    variable: &dyn Fn(&str) -> Option<OsString>,
+) -> Option<String> {
     if decision.is_managed() {
         return None;
     }
-    account_vendor(program)
+    vendor
         .key_variables()
         .iter()
         .find_map(|name| variable(name)?.into_string().ok())
@@ -231,8 +319,19 @@ pub fn require_vendor(
     decision: &Result<AccountDecision, AccountError>,
     program: VendorProgram,
 ) -> Result<(), String> {
+    require_account(decision, account_vendor(program))
+}
+
+/// [`require_vendor`] for any registered vendor.
+///
+/// # Errors
+///
+/// As [`require_vendor`].
+pub fn require_account(
+    decision: &Result<AccountDecision, AccountError>,
+    vendor: &dyn AccountVendor,
+) -> Result<(), String> {
     let decision = decision.as_ref().map_err(ToString::to_string)?;
-    let vendor = account_vendor(program);
     match decision.vendor(vendor.key()).map(|account| &account.home) {
         Some(VendorHome::Managed(_) | VendorHome::Ordinary(_)) => Ok(()),
         Some(VendorHome::Omitted) | None => Err(omitted(vendor)),
@@ -245,6 +344,45 @@ fn omitted(vendor: &dyn AccountVendor) -> String {
         name = vendor.display_name(),
         key = vendor.key(),
     )
+}
+
+/// Whether `vendor` is installed on `path`. A managed launch runs one of the
+/// adapter's own executables, so that is what is looked for; `ordinary` looks
+/// for the launcher used without accounts.
+#[must_use]
+pub fn installed_under(
+    decision: &Result<AccountDecision, AccountError>,
+    vendor: &dyn AccountVendor,
+    path: Option<&str>,
+    ordinary: impl FnOnce() -> bool,
+) -> bool {
+    if decision
+        .as_ref()
+        .is_ok_and(|decision| decision.managed_home(vendor.key()).is_some())
+    {
+        find_on_path(vendor, path.unwrap_or_default().as_ref()).is_some()
+    } else {
+        ordinary()
+    }
+}
+
+/// [`installed_under`] this process's decision and `PATH`, for a binary of
+/// any name: one that is no vendor's launcher is looked for by `ordinary`.
+#[must_use]
+pub fn binary_installed(name: &str, ordinary: impl FnOnce() -> bool) -> bool {
+    let path = env::var(ChildEnvironment::Path.name()).ok();
+    match account_vendors()
+        .into_iter()
+        .find(|vendor| vendor.key() == name)
+    {
+        Some(vendor) => installed_under(
+            &process_account_decision(),
+            vendor,
+            path.as_deref(),
+            ordinary,
+        ),
+        None => ordinary(),
+    }
 }
 
 /// What the runner changes in one child's launch.
@@ -260,6 +398,8 @@ pub struct PreparedLaunch {
     pub skip_first_argument: bool,
     /// The store check this executable must have passed.
     pub capability: Option<AccountCapability>,
+    /// The login a managed launch signs in by, for its confirmation.
+    pub decision: Option<AccountDecision>,
 }
 
 /// Decide a child's sign-in, or refuse the launch.
@@ -278,17 +418,20 @@ pub fn prepare_launch(request: &ProcessRequest) -> Result<PreparedLaunch, String
         }
         _ => return Ok(PreparedLaunch::default()),
     };
-    let vendors = account_vendors();
-    let Ok(user_home) = process_home() else {
+    let vendor = account_vendor(program);
+    if manages_installation(vendor, request.arguments()) {
         return Ok(PreparedLaunch::default());
-    };
-    prepare_vendor(
+    }
+    let user_home = process_home().map_err(|error| error.to_string())?;
+    let decision = account_decision(&user_home).map_err(|error| error.to_string())?;
+    prepare_decided(
         AccountContext {
-            vendors: &vendors,
+            vendors: &account_vendors(),
             user_home: &user_home,
             variable: &|name| env::var_os(name),
         },
-        account_vendor(program),
+        decision,
+        vendor,
         request.arguments(),
         request.working_directory(),
         &|name| {
@@ -299,6 +442,17 @@ pub fn prepare_launch(request: &ProcessRequest) -> Result<PreparedLaunch, String
                 .map(|(_, value)| value.clone())
         },
     )
+}
+
+/// Whether a launch only manages the installed product, which every account
+/// shares. It calls no model, so it belongs to no account.
+fn manages_installation(vendor: &dyn AccountVendor, arguments: &[OsString]) -> bool {
+    arguments.first().is_some_and(|first| {
+        vendor
+            .installation_commands()
+            .iter()
+            .any(|command| first == command)
+    })
 }
 
 /// [`prepare_launch`] for one registered vendor. `given` is the variable the
@@ -314,54 +468,97 @@ pub fn prepare_vendor(
     working_directory: &Path,
     given: &dyn Fn(&str) -> Option<OsString>,
 ) -> Result<PreparedLaunch, String> {
+    if manages_installation(vendor, arguments) {
+        return Ok(PreparedLaunch::default());
+    }
     let decision = decide(context).map_err(|error| error.to_string())?;
+    prepare_decided(
+        context,
+        decision,
+        vendor,
+        arguments,
+        working_directory,
+        given,
+    )
+}
+
+fn prepare_decided(
+    context: AccountContext<'_>,
+    decision: AccountDecision,
+    vendor: &'static dyn AccountVendor,
+    arguments: &[OsString],
+    working_directory: &Path,
+    given: &dyn Fn(&str) -> Option<OsString>,
+) -> Result<PreparedLaunch, String> {
     let mut launch = PreparedLaunch::default();
+    // The home the launcher made for the child, if it made one.
+    let private = vendor
+        .home_variable()
+        .filter(|_| vendor.role() == AccountRole::External)
+        .and_then(|name| Some((name, PathBuf::from(given(name)?))));
     if vendor.role() == AccountRole::Host
         && let (Some(name), Some(setting)) = (vendor.home_variable(), &decision.host_setting)
     {
         launch.set.push((name, setting.clone()));
     }
     let Some(home) = decision.managed_home(vendor.key()) else {
-        return if decision.is_managed() {
-            Err(omitted(vendor))
-        } else {
-            Ok(launch)
-        };
+        if decision.is_managed() {
+            return Err(omitted(vendor));
+        }
+        // The child's environment is cleared, so a home the operator chose is
+        // named again.
+        if vendor.role() == AccountRole::External
+            && private.is_none()
+            && let Some(name) = vendor.home_variable()
+            && (context.variable)(name).is_some_and(|value| !value.is_empty())
+            && let Some(VendorHome::Ordinary(home)) =
+                decision.vendor(vendor.key()).map(|account| &account.home)
+        {
+            let home = std::path::absolute(home).map_err(|_| format!("{name} is not a path"))?;
+            launch.set.push((name, home.into_os_string()));
+        }
+        return Ok(launch);
     };
     if vendor.role() == AccountRole::External {
         check_home(vendor, home)?;
     }
-    check_settings(vendor, home, arguments, working_directory)?;
-    let environment = managed_launch(context.vendors, vendor, home, context.user_home, arguments)
-        .map_err(|argument| {
-        format!(
-            "{} argument {argument} selects another sign-in than this account's",
-            vendor.display_name()
-        )
-    })?;
+    if vendor.needs_private_home() {
+        check_private(vendor, home, context.user_home)?;
+    }
+    let effective = private.as_ref().map_or(home, |(_, private)| private);
+    check_settings(vendor, effective, arguments, working_directory)?;
+    let operator = Operator {
+        home: context.user_home,
+        variable: context.variable,
+        is_file: &|path| path.is_file(),
+    };
+    let environment =
+        managed_launch(context.vendors, vendor, home, operator, arguments).map_err(|argument| {
+            format!(
+                "{} argument {argument} selects another sign-in than this account's",
+                vendor.display_name()
+            )
+        })?;
     launch.vendor = Some(vendor.key());
     launch.remove = environment.remove;
     launch.set.extend(environment.set);
     // A launcher may give the child a private home for its settings, as long
     // as the login in it is the selected account's own file.
-    if vendor.role() == AccountRole::External
-        && let Some(name) = vendor.home_variable()
-        && let Some(private) = given(name)
-    {
+    if let Some((name, private)) = &private {
         let same = |home: &Path| {
             vendor
                 .credential_file(home)
                 .and_then(|file| fs::canonicalize(file).ok())
         };
-        if same(Path::new(&private)).is_none() || same(Path::new(&private)) != same(home) {
+        if same(private).is_none() || same(private) != same(home) {
             return Err(format!(
                 "{name} given to {} holds another login than this account's",
                 vendor.display_name()
             ));
         }
-        launch.set.retain(|(set, _)| *set != name);
+        launch.set.retain(|(set, _)| set != name);
     }
-    if let Some(subcommand) = vendor.launcher_subcommand() {
+    if let Some((_, subcommand)) = vendor.launcher() {
         launch.skip_first_argument = arguments.first().is_some_and(|first| first == subcommand);
         launch.executable =
             Some(find_executable(vendor, context).ok_or_else(|| {
@@ -369,6 +566,7 @@ pub fn prepare_vendor(
             })?);
     }
     launch.capability = vendor.capability();
+    launch.decision = Some(decision);
     Ok(launch)
 }
 
@@ -394,13 +592,16 @@ fn nested_environment(request: &ProcessRequest) -> Vec<(&'static str, OsString)>
             .map(|value| (name, value))
     })
     .collect();
-    // Name the entry, so that a child that loses a setting refuses to run
-    // instead of selecting another account.
-    if let Ok(decision) = process_account_decision()
-        && let Some(label) = decision.label
-    {
-        set.retain(|(name, _)| *name != LARCH_ACCOUNT_ENV);
-        set.push((LARCH_ACCOUNT_ENV, label.into()));
+    // Name the entry and the version of the file, so that a child that loses
+    // a setting or reads another version refuses to run instead of selecting
+    // another account.
+    if let Ok(decision) = process_account_decision() {
+        let document = carried_identity(&decision.document);
+        set.push((LARCH_ACCOUNTS_DOCUMENT_ENV, document.into()));
+        if let Some(label) = decision.label {
+            set.retain(|(name, _)| *name != LARCH_ACCOUNT_ENV);
+            set.push((LARCH_ACCOUNT_ENV, label.into()));
+        }
     }
     set
 }
@@ -446,8 +647,46 @@ fn check_home(vendor: &dyn AccountVendor, home: &Path) -> Result<(), String> {
     }
 }
 
+/// Refuse a home that is the operator's own, or whose login is not a file of
+/// its own: a managed call would read or renew the ordinary login.
+fn check_private(vendor: &dyn AccountVendor, home: &Path, user_home: &Path) -> Result<(), String> {
+    let name = vendor.display_name();
+    let ordinary = vendor.default_home(user_home);
+    let own = directory_identity(home);
+    if own == directory_identity(user_home) || own == directory_identity(&ordinary) {
+        return Err(format!(
+            "this account's {name} directory is your own home; give the account a directory of its own and sign in to {name} there"
+        ));
+    }
+    let Some(login) = vendor.credential_file(home) else {
+        return Ok(());
+    };
+    let shared = vendor
+        .credential_file(&ordinary)
+        .is_some_and(|ordinary| same_file(&login, &ordinary));
+    let inside = fs::canonicalize(home)
+        .and_then(|home| Ok(fs::canonicalize(&login)?.starts_with(home)))
+        .unwrap_or(false);
+    if shared || !inside {
+        return Err(format!(
+            "this account's {name} login is a link to one outside its directory; remove the link and sign in to {name} there"
+        ));
+    }
+    Ok(())
+}
+
+fn same_file(one: &Path, other: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    let identity = |path| {
+        fs::metadata(path)
+            .ok()
+            .map(|metadata| (metadata.dev(), metadata.ino()))
+    };
+    identity(one).is_some() && identity(one) == identity(other)
+}
+
 /// Refuse a launch whose settings sign in by something else than the selected
-/// login. The operator's settings are never changed or switched off.
+/// login. `home` is the one the child reads its settings from. The operator's settings are never changed or switched off.
 fn check_settings(
     vendor: &dyn AccountVendor,
     home: &Path,
@@ -492,30 +731,41 @@ fn check_settings(
             check(&place, &text)?;
         }
     }
-    let Some(option) = vendor.settings_argument() else {
-        return Ok(());
-    };
     let mut arguments = arguments.iter().map(|argument| argument.to_string_lossy());
     while let Some(argument) = arguments.next() {
         if argument == "--" {
             break;
         }
-        let value = if argument == option {
-            arguments.next()
-        } else {
-            argument
-                .strip_prefix(option)
-                .and_then(|rest| rest.strip_prefix('='))
-                .map(|value| value.to_owned().into())
-        };
-        let Some(value) = value else { continue };
-        if value.trim_start().starts_with('{') {
-            check(option, &value)?;
-        } else if let Some(text) = read(&working_directory.join(&*value))? {
-            check(option, &text)?;
+        for option in vendor.settings_options() {
+            let value = if argument == *option {
+                arguments.next()
+            } else {
+                attached_value(&argument, option).map(|value| Cow::Owned(value.to_owned()))
+            };
+            let Some(value) = value else { continue };
+            match vendor.option_settings(option, &value, home) {
+                OptionSettings::Text(text) => check(option, &text)?,
+                OptionSettings::File(file) => {
+                    if let Some(text) = read(&working_directory.join(file))? {
+                        check(option, &text)?;
+                    }
+                }
+            }
+            break;
         }
     }
     Ok(())
+}
+
+/// The value one argument gives `option` itself: `--name=value` for a long
+/// option, and also `-nvalue` for a short one.
+fn attached_value<'a>(argument: &'a str, option: &str) -> Option<&'a str> {
+    let rest = argument.strip_prefix(option)?;
+    if option.starts_with("--") {
+        rest.strip_prefix('=')
+    } else {
+        Some(rest.strip_prefix('=').unwrap_or(rest))
+    }
 }
 
 /// How a home's stored credential signs in. Its bytes go no further.
@@ -581,15 +831,7 @@ fn read_document(context: AccountContext<'_>) -> Result<AccountsDocument, Accoun
     let bytes = read_bounded(file, ACCOUNTS_FILE_LIMIT)
         .map_err(|_| refuse("the file can't be read, or is over 1 MiB"))?;
     let source = String::from_utf8(bytes).map_err(|_| refuse("the file is not UTF-8"))?;
-    parse_accounts(&source, context.user_home, context.vendors).map_err(|faults| {
-        AccountError::File(
-            faults
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join("; "),
-        )
-    })
+    parse_accounts(&source, context.user_home, context.vendors).map_err(AccountError::Faults)
 }
 
 /// Identify an executable so that an update of it, or another in its place,
@@ -615,18 +857,30 @@ pub fn executable_identity(executable: &Path) -> io::Result<String> {
 
 /// Names what a probe's verdict of `program` holds for.
 ///
-/// That is the account, its credential's state, the executable, and the last
-/// failure to sign in. Any
-/// change gives another name, so no earlier verdict is found. Empty when
-/// nothing is there to tell apart.
+/// That is the account, the state of its credential or exported key, the
+/// executable, and the last failure to sign in. Any change gives another name,
+/// so no earlier verdict is found. Empty when nothing is there to tell apart.
 #[must_use]
 pub fn evidence_scope(
     decision: &Result<AccountDecision, AccountError>,
     program: VendorProgram,
     path_env: Option<&str>,
 ) -> String {
-    let vendor = account_vendor(program);
+    vendor_scope(decision, account_vendor(program), path_env)
+}
+
+/// [`evidence_scope`] for any registered vendor.
+pub(crate) fn vendor_scope(
+    decision: &Result<AccountDecision, AccountError>,
+    vendor: &dyn AccountVendor,
+    path_env: Option<&str>,
+) -> String {
     let home = decided_home(decision, vendor);
+    let exported = decision
+        .as_ref()
+        .ok()
+        .and_then(|decision| vendor_key(decision, vendor, &|name| env::var_os(name)))
+        .map(|key| hex_lower(&Sha256::digest(key.as_bytes())));
     let executable = find_on_path(vendor, path_env.unwrap_or_default().as_ref())
         .and_then(|file| executable_identity(&file).ok());
     let credential = home
@@ -635,7 +889,7 @@ pub fn evidence_scope(
         .and_then(|file| executable_identity(&file).ok());
     let failure =
         failure_mark(vendor, home.as_deref()).and_then(|(_, file)| executable_identity(&file).ok());
-    if executable.is_none() && credential.is_none() && failure.is_none() {
+    if executable.is_none() && credential.is_none() && failure.is_none() && exported.is_none() {
         return String::new();
     }
     let route = decision.as_ref().ok().and_then(|decision| {
@@ -643,11 +897,12 @@ pub fn evidence_scope(
             .vendor(vendor.key())
             .map(|account| account.route.as_str())
     });
-    let evidence = format!("{home:?} {route:?} {credential:?} {executable:?} {failure:?}");
+    let evidence =
+        format!("{home:?} {route:?} {credential:?} {executable:?} {failure:?} {exported:?}");
     short_hash(&evidence)
 }
 
-fn decided_home(
+pub(crate) fn decided_home(
     decision: &Result<AccountDecision, AccountError>,
     vendor: &dyn AccountVendor,
 ) -> Option<PathBuf> {
@@ -707,20 +962,38 @@ pub fn forget_evidence(key: &str) {
     }
 }
 
-/// The private record of the executables whose credential store was proved.
+/// A private record of one thing that was shown to hold: an executable whose
+/// credential store was proved, or a login that was confirmed.
 #[derive(Debug)]
-pub struct StoreRecord {
+pub struct PrivateRecord {
     root: TemporaryRoot,
     path: PathBuf,
 }
 
-impl StoreRecord {
+impl PrivateRecord {
+    /// The record of the login `vendor` was last confirmed with in `home`,
+    /// beside `evidence`.
+    ///
+    /// # Errors
+    ///
+    /// Returns when that directory isn't there or is unsafe.
+    pub fn confirmed_login(
+        evidence: &Path,
+        vendor: &str,
+        home: &Path,
+    ) -> Result<Self, PathSafetyError> {
+        let root = TemporaryRoot::resolve(evidence.parent())?;
+        let home = short_hash(&home.to_string_lossy());
+        let path = root.path().join(format!("confirmed-{vendor}-{home}"));
+        Ok(Self { root, path })
+    }
+
     /// The record of this user's `vendor` executable.
     ///
     /// # Errors
     ///
     /// Returns when the temporary root is unsafe.
-    pub fn open(vendor: &str) -> Result<Self, PathSafetyError> {
+    pub fn proved_store(vendor: &str) -> Result<Self, PathSafetyError> {
         let root = TemporaryRoot::resolve(Some(&env::temp_dir()))?;
         let uid = nix::unistd::Uid::effective();
         let path = root

@@ -41,6 +41,7 @@ pub fn try_call(world: &World, bin: &Path, openai: &str, args: &ReviewCliArgs) -
         environment: &given.variables,
         codex_env_key: given.codex_env_key,
         codex_route: given.codex_route,
+        account: None,
     };
     let stop = std::future::pending();
     block_on(review_cli(

@@ -2481,8 +2481,10 @@ fn keepalive_clone_path(path: &Path) -> Option<PathBuf> {
 
 fn vendor_on_path(program: VendorProgram) -> bool {
     let executable = program.executable();
-    env::var_os("PATH").is_some_and(|path| {
-        env::split_paths(&path).any(|directory| directory.join(executable).is_file())
+    larch_adapters::accounts::binary_installed(executable, || {
+        env::var_os("PATH").is_some_and(|path| {
+            env::split_paths(&path).any(|directory| directory.join(executable).is_file())
+        })
     })
 }
 

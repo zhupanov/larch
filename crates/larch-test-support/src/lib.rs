@@ -22,7 +22,7 @@ mod snapshot_util;
 mod vendor;
 
 #[cfg(unix)]
-pub use accounts::Invented;
+pub use accounts::{ClaudeProject, Invented};
 pub use audit_panel::{AuditPanelClis, CLAUDE_SESSION, CODEX_THREAD, CURSOR_CHAT, codex_answers};
 pub use clock::TestClock;
 pub use design::{

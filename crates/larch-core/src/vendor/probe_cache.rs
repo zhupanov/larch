@@ -150,7 +150,18 @@ pub fn codex_probe_identity(auth: CodexEnvAuth, model: &str) -> String {
         CodexEnvAuth::Include => "env-key",
         CodexEnvAuth::Omit => "login",
     };
-    let hex = Sha256::digest(model.as_bytes())
+    format!("codex-{mode}-{}", model_digest(model))
+}
+
+/// Derive the cache identity for a Cursor probe: another model is another
+/// verdict.
+#[must_use]
+pub fn cursor_probe_identity(model: &str) -> String {
+    format!("cursor-{}", model_digest(model))
+}
+
+fn model_digest(model: &str) -> String {
+    Sha256::digest(model.as_bytes())
         .iter()
         .take(IDENTITY_DIGEST_CHARS / 2)
         .fold(
@@ -159,8 +170,7 @@ pub fn codex_probe_identity(auth: CodexEnvAuth, model: &str) -> String {
                 let _written = write!(text, "{byte:02x}");
                 text
             },
-        );
-    format!("codex-{mode}-{hex}")
+        )
 }
 
 #[derive(Deserialize, Serialize)]

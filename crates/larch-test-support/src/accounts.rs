@@ -1,11 +1,15 @@
-//! A vendor of tests alone, for the shared account procedures.
+//! A vendor of tests alone, for the shared account procedures, and the Claude
+//! transcripts of an operator's accounts.
 
 use larch_core::accounts::{
     AccountIdentity, AccountInspection, AccountReading, AccountRole, AccountRoute, AccountVendor,
+    Operator,
 };
 use std::{
     ffi::OsString,
+    fs,
     path::{Path, PathBuf},
+    process::Command,
     time::Duration,
 };
 
@@ -51,7 +55,7 @@ impl AccountVendor for Invented {
     fn refused_arguments(&self) -> &'static [&'static str] {
         &["--key"]
     }
-    fn managed_environment(&self, home: &Path, _: &Path) -> Vec<(&'static str, OsString)> {
+    fn managed_environment(&self, home: &Path, _: Operator<'_>) -> Vec<(&'static str, OsString)> {
         vec![("INVENTED_HOME", home.as_os_str().to_owned())]
     }
     fn inspection(&self) -> AccountInspection {
@@ -73,5 +77,93 @@ impl AccountVendor for Invented {
             }),
             login_expires_at: None,
         }
+    }
+}
+
+/// A repository and the transcripts of its Claude sessions, for a command
+/// that reads those of one configuration directory.
+pub struct ClaudeProject {
+    home: PathBuf,
+    pub repository: PathBuf,
+}
+
+impl ClaudeProject {
+    /// `root`, which becomes a repository, with an operator's home in it.
+    ///
+    /// # Panics
+    /// When it can't be made.
+    #[must_use]
+    pub fn at(root: &Path) -> Self {
+        let repository = fs::canonicalize(root).expect("a root");
+        let made = Command::new("git") // lint-subprocess-via-runner: ok test-only repository
+            .args(["init", "-q", "-b", "main"])
+            .current_dir(&repository)
+            .status();
+        assert!(made.expect("git").success(), "git init");
+        Self {
+            home: repository.join("operator-home"),
+            repository,
+        }
+    }
+
+    /// The project's directory under the configuration directory
+    /// `configuration` of the home, with a transcript `session`.
+    ///
+    /// # Panics
+    /// When it can't be written.
+    #[must_use]
+    pub fn transcript(&self, configuration: &str, session: &str, text: &str) -> PathBuf {
+        let dashed = self.repository.to_string_lossy().replace('/', "-");
+        let project = self.home.join(configuration).join("projects").join(dashed);
+        fs::create_dir_all(&project).expect("project");
+        let path = project.join(format!("{session}.jsonl"));
+        fs::write(&path, text).expect("transcript");
+        path
+    }
+
+    /// A session's snapshot of `transcript`, as larch writes one.
+    ///
+    /// # Panics
+    /// When it can't be written.
+    #[must_use]
+    pub fn snapshot(&self, transcript: &Path) -> PathBuf {
+        let path = self.repository.join("claude-source.env");
+        let uuid = transcript.file_stem().expect("a name").to_string_lossy();
+        let text = format!(
+            "TRANSCRIPT_PATH={}\nSESSION_DIR={}\nSESSION_UUID={uuid}\n",
+            transcript.display(),
+            transcript.with_extension("").display()
+        );
+        fs::write(&path, text).expect("snapshot");
+        path
+    }
+
+    /// Two configured accounts, `one` and `two`, of the directories of those
+    /// names.
+    ///
+    /// # Panics
+    /// When they can't be written.
+    pub fn two_accounts(&self) {
+        let configuration = self.home.join(".config/larch");
+        fs::create_dir_all(&configuration).expect("configuration");
+        fs::write(
+            configuration.join("larch.toml"),
+            "[accounts.one]\nclaude = \"~/one\"\n[accounts.two]\nclaude = \"~/two\"\n",
+        )
+        .expect("accounts");
+    }
+
+    /// What a command of an operator's terminal under `account` is given; an
+    /// empty value is an unset one.
+    #[must_use]
+    pub fn environment(&self, account: &str) -> [(&'static str, OsString); 6] {
+        [
+            ("HOME", self.home.clone().into_os_string()),
+            ("LARCH_ACCOUNT", account.into()),
+            ("CLAUDECODE", OsString::new()),
+            ("CLAUDE_CONFIG_DIR", OsString::new()),
+            ("CLAUDE_CODE_SESSION_ID", OsString::new()),
+            ("LARCH_CLAUDE_SESSION_ID", OsString::new()),
+        ]
     }
 }

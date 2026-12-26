@@ -39,8 +39,12 @@ const VENDOR: &str = r#"#!/bin/sh
 root='@ROOT@'
 name=${0##*/}
 case "$name" in codex) login="$CODEX_HOME/auth.json" ;; *) login="$HOME/.cursor/auth.json" ;; esac
-case "$login" in */corporate/*) who=2 ;; *) who=1 ;; esac
+case "$CLAUDE_CONFIG_DIR $login" in */corporate/*) who=2 ;; *) who=1 ;; esac
+if [ -f "$root/who" ]; then who=$(cat "$root/who"); fi
 case "$name $*" in
+cursor*" --version")
+  echo 2026.12
+  exit 0 ;;
 cursor*"status --format json")
   if [ -f "$login" ]; then
     echo '{"isAuthenticated":true,"userInfo":{"userId":'$who',"email":"ada@b.c"}}'
@@ -49,7 +53,7 @@ cursor*"status --format json")
   fi
   exit 0 ;;
 "claude auth status --json")
-  echo '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","email":"ada@b.c","orgId":"o"}'
+  echo '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","email":"'$who'@b.c","orgId":"o"}'
   exit 0 ;;
 codex*" app-server")
   # A process that ends before it reads its input breaks its writer's pipe.
@@ -161,6 +165,10 @@ impl Operator {
     /// Run one larch command as an unattended process of `label`. In an
     /// argument, `@` is the operator's directory.
     fn run(&self, label: &str, arguments: &str) -> std::process::Output {
+        self.command(label, arguments).output().expect("a run")
+    }
+
+    fn command(&self, label: &str, arguments: &str) -> AssertCommand {
         let mut command = AssertCommand::cargo_bin("larch").expect("larch");
         command.env_clear();
         for name in EXCLUDED {
@@ -185,7 +193,30 @@ impl Operator {
                     .split_whitespace()
                     .map(|part| part.replace('@', &self.root.display().to_string())),
             );
-        command.output().expect("a run")
+        command
+    }
+
+    /// [`Self::command`] of an operator with no accounts and no exported key.
+    fn unconfigured(&self, arguments: &str) -> AssertCommand {
+        let _ = fs::remove_file(self.root.join(".config/larch/larch.toml"));
+        let mut command = self.command("", arguments);
+        command.env_remove("LARCH_ACCOUNT");
+        for name in EXCLUDED {
+            command.env_remove(name);
+        }
+        command
+    }
+
+    /// Run `command`, which must start no vendor and say `words`.
+    fn refuses(&self, command: &mut AssertCommand, words: &str) {
+        let output = command.output().expect("a run");
+        let mut said = String::from_utf8_lossy(&output.stderr).into_owned();
+        said.push_str(&String::from_utf8_lossy(&output.stdout));
+        let report = self.root.join("work/out.txt.diag");
+        said.push_str(&fs::read_to_string(report).unwrap_or_default());
+        assert!(!output.status.success(), "{said}");
+        assert!(said.contains(words), "{said}");
+        assert_eq!(self.calls(), Vec::<String>::new());
     }
 
     /// What the vendors were given since the last call of this.
@@ -447,4 +478,73 @@ fn reviewer_probes() {
 }
         }
     }
+}
+
+const GENERAL: &str = "--output @/work/out.txt --timeout 30 --capture-stdout --";
+
+#[test]
+fn a_launch_that_could_sign_in_otherwise_is_refused() {
+    let operator = Operator::new();
+    let codex = format!("agent run-external-agent --tool codex {GENERAL} codex exec hello");
+    let cursor = format!("agent run-external-agent --tool cursor {GENERAL} cursor agent");
+    for option in ["-e http://127.0.0.1:9", "-ehttp://127.0.0.1:9", "--endpoint=x"] {
+        let mut command = operator.command("private", &format!("{cursor} {option} hello"));
+        operator.refuses(&mut command, "selects another sign-in");
+    }
+    let mut command = operator.command("private", &codex);
+    operator.refuses(command.env_remove("HOME"), "HOME");
+    let mut command = operator.command("private", &codex);
+    operator.refuses(command.env("HOME", "relative"), "HOME");
+    let mut command = operator.command("private", &codex);
+    let another = command.env("LARCH_ACCOUNTS_DOCUMENT", "another version");
+    operator.refuses(another, "changed after this command");
+
+    // The same call under the login it was confirmed with, then another's.
+    operator.launches("codex", "hello", &codex);
+    write(&operator.root.join("who"), "9");
+    write(
+        &operator.root.join("private/codex/auth.json"),
+        r#"{"auth_mode":"chatgpt","tokens":{"refresh_token":"another"}}"#,
+    );
+    let mut command = operator.command("private", &codex);
+    operator.refuses(&mut command, "identity-mismatch");
+}
+
+#[test]
+fn without_accounts_general_execution_keeps_the_chosen_codex_home() {
+    let operator = Operator::new();
+    let chosen = operator.root.join("private/codex");
+    let codex = format!("agent run-external-agent --tool codex {GENERAL} codex exec hello");
+    let mut command = operator.unconfigured(&codex);
+    command.env("CODEX_HOME", &chosen).output().expect("a run");
+    let calls = operator.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].contains(&format!("\nCODEX_HOME={}\n", chosen.display())), "{}", calls[0]);
+}
+
+#[test]
+fn a_rotated_key_ends_a_probes_verdict() {
+    let operator = Operator::new();
+    let probes = |key: &str| {
+        let mut command = operator.unconfigured("agent check-reviewers --skip-cursor-probe");
+        command.env("OPENAI_API_KEY", key).output().expect("a run");
+        operator.calls().len()
+    };
+    assert_eq!([probes("one"), probes("one"), probes("two")], [1, 0, 1]);
+}
+
+#[test]
+fn a_standalone_cursor_agent_is_found_under_an_account_alone() {
+    let operator = Operator::new();
+    fs::remove_file(operator.root.join("bin/cursor")).expect("removed");
+    let found = |output: std::process::Output| {
+        String::from_utf8_lossy(&output.stdout).contains("CURSOR_PRESENT=true")
+    };
+    let probe = "agent check-reviewers --skip-codex-probe";
+    assert!(found(operator.run("private", probe)));
+    let launch = format!("agent launch-review --tool cursor {REVIEWS} --prompt review");
+    operator.calls();
+    operator.launches("cursor-agent", "-p", &launch);
+    let output = operator.unconfigured(probe).output().expect("a run");
+    assert!(!found(output));
 }
