@@ -11,10 +11,9 @@ use larch_core::{
         inputs::Inputs,
         read_evidence,
         reformat::{self, Changed, Recheck},
-        rounds::finding_heading,
     },
 };
-use std::{fs, io::Write as _, path::Path};
+use std::{collections::BTreeSet, fs, io::Write as _, path::Path};
 
 /// The way on from a path limit that nothing proves.
 const WAY_ON: &str = "read the whole change with no --paths, or run `reformat-check` on the step again if its PR is a scripted reformat's";
@@ -97,7 +96,8 @@ pub(super) fn keep(dir: &Path, recheck: &Recheck) -> Result<(), String> {
 /// for the target and from the merge base that are the PR's now.
 ///
 /// A fixer's brief, of round `fixes`, also needs that recheck at the PR's
-/// head, and the round one whose reviews had the limit, or a conflict's. A
+/// head, and the round's record to limit its reviews of that PR to the same
+/// paths: a red's or a conflict's round, which has none, is an ordinary one. A
 /// reviewer's does not: its text holds only where `review-cli --paths`, which
 /// proves the head it stages, left a `diff-<i>.stat`.
 ///
@@ -112,11 +112,18 @@ pub(super) fn limit(
     let ([change], Ok(commands)) = (changes, reformat::parse_block(issue_body)) else {
         return Ok(Vec::new());
     };
-    if let Some(round) = fixes
-        && !limited_round(dir, round)?
-    {
-        return Ok(Vec::new());
-    }
+    let round = match fixes {
+        Some(round) => read_evidence(&dir.join(Inputs::file(round)))?
+            .and_then(|text| Inputs::parse(&text))
+            .filter(|inputs| inputs.prs.iter().any(|pr| pr.reference == change.reference)),
+        None => None,
+    };
+    let read = |recheck: &Recheck| {
+        let paths = |paths: &[String]| paths.iter().cloned().collect::<BTreeSet<_>>();
+        round
+            .as_ref()
+            .is_some_and(|inputs| paths(&inputs.paths) == paths(&recheck.paths))
+    };
     let own = change.merge_base_head.as_ref() == Some(&change.head);
     let commands = reformat::instructions(&commands);
     let holds = |recheck: &Recheck| {
@@ -125,28 +132,13 @@ pub(super) fn limit(
             && recheck.target == change.base
             && own
             && change.merge_base.as_ref() == Some(&recheck.base)
-            && (fixes.is_none() || recheck.head == change.head)
+            && (fixes.is_none() || (recheck.head == change.head && read(recheck)))
     };
     let record = read_evidence(&dir.join(RECHECK_FILE))?.unwrap_or_default();
     let open = change.state != ChangeState::Merged;
     Ok(reformat::rechecks(&record, step, &change.reference)
         .find(|recheck| open && holds(recheck))
         .map_or_default(|recheck| recheck.paths))
-}
-
-/// Whether the reviews of round `round`, whose findings a fixer fixes, read
-/// only a limit's paths, or its list is a conflict's, which no review made.
-fn limited_round(dir: &Path, round: u32) -> Result<bool, String> {
-    if let Some(text) = read_evidence(&dir.join(Inputs::file(round)))? {
-        return Ok(Inputs::parse(&text).is_some_and(|inputs| !inputs.paths.is_empty()));
-    }
-    let list = read_evidence(&dir.join(format!("findings-{round}.md")))?.unwrap_or_default();
-    let mut headings = list
-        .lines()
-        .filter(|line| finding_heading(line).is_some())
-        .peekable();
-    Ok(headings.peek().is_some()
-        && headings.all(|line| line.contains(". blocking: a conflict with ")))
 }
 
 /// The newest recheck of `pr` that found paths beyond the formatters.

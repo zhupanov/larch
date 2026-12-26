@@ -1254,6 +1254,9 @@ impl Lander<'_> {
             }
             _ => return Ok(Some(Next::Again)),
         }
+        if let Some(end) = self.regate_reformat().await {
+            return Ok(Some(Next::Done(Some(end))));
+        }
         Ok(held(self.run, self.row)?.map(|end| Next::Done(Some(end))))
     }
 
@@ -2351,8 +2354,21 @@ impl Lander<'_> {
         }
     }
 
+    /// A reformat's recheck is its only review, and stands only for the merge
+    /// base it started from (#9789): its gate is asked again wherever the PR
+    /// is read, since a target taken back changes neither its name nor what a
+    /// new head seems to change. `Some` ends the landing.
+    async fn regate_reformat(&self) -> Option<Landing> {
+        if self.step.kind == StepKind::Reformat {
+            reviewed_gate(self.forge, self.run, &self.step).await
+        } else {
+            None
+        }
+    }
+
     /// What each pass on an open PR checks first: the table, and under
-    /// protocol 2 the `reviewed` gate again for a target it hasn't passed.
+    /// protocol 2 the `reviewed` gate again for a target it hasn't passed, or
+    /// for a reformat.
     async fn may_go_on(
         &self,
         attempt: &mut Attempt,
@@ -2367,6 +2383,10 @@ impl Lander<'_> {
                 return Ok(Some(end));
             }
             attempt.target = Some(change.base.clone());
+        } else if self.protocol == 2
+            && let Some(end) = self.regate_reformat().await
+        {
+            return Ok(Some(end));
         }
         Ok(None)
     }

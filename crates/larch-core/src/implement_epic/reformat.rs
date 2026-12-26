@@ -410,6 +410,10 @@ impl Recheck {
         let [step, pr, head, target, base, commands, rest] = fields else {
             return None;
         };
+        // Only `-` says that no path differs.
+        if paths.split(',').any(str::is_empty) {
+            return None;
+        }
         Some(Self {
             step: (*step).to_owned(),
             pr: (*pr).to_owned(),
@@ -607,6 +611,19 @@ mod tests {
         let first = older.find(" b,c ").expect("paths");
         for cut in [first + 1, first + 2, first + 4, first + 5, older.len() - 1] {
             assert_eq!(Recheck::parse(&older[..cut]), None, "{}", &older[..cut]);
+        }
+        // A whole line whose paths field is empty, or lists an empty path.
+        let (body, _) = older.rsplit_once(" b,c ").expect("paths");
+        for (paths, whole) in [
+            ("-", true),
+            ("b", true),
+            ("", false),
+            (",", false),
+            ("b,", false),
+        ] {
+            let line = format!("{body} {paths}");
+            let line = format!("{line} {}", digest(&line));
+            assert_eq!(Recheck::parse(&line).is_some(), whole, "{line}");
         }
     }
 

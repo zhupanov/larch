@@ -391,7 +391,7 @@ mod panel_brief_tests {
 
     /// #9789: once the limit no longer holds, a fixer has an ordinary
     /// issue's brief: an edit past the recheck, another block, target or merge
-    /// base, or a round whose review read everything. A reviewer's text needs
+    /// base, or a round with no review of those paths alone. A reviewer's text needs
     /// no head, since `review-cli --paths` proves the one it stages.
     #[test]
     fn a_limit_that_ended_gives_a_fixer_no_paths_rule() {
@@ -401,7 +401,7 @@ mod panel_brief_tests {
             edit(world.forge.state().changes.get_mut(&pr).expect("pr"));
         }
         let conflict = "heads: x\n## 1. blocking: a conflict with main\nwhy\nFix: merge\n";
-        let cases: [(&str, Edit, bool, bool); 8] = [
+        let cases: [(&str, Edit, bool, bool); 10] = [
             ("as it was", |_| {}, true, true),
             (
                 "a moved head",
@@ -435,6 +435,24 @@ mod panel_brief_tests {
             ),
             ("a full review", |world| limited_to(world, "-"), false, true),
             (
+                "a review of other paths",
+                |world| limited_to(world, "src/a.rs,src/b.rs"),
+                false,
+                true,
+            ),
+            (
+                "a review of another PR",
+                |world| {
+                    let file = dir(world).join(Inputs::file(1));
+                    let text = fs::read_to_string(&file).expect("inputs");
+                    let mut inputs = Inputs::parse(&text).expect("inputs");
+                    inputs.prs[0].reference.push('9');
+                    fs::write(&file, inputs.text()).expect("inputs");
+                },
+                false,
+                true,
+            ),
+            (
                 "a red round",
                 |world| fs::remove_file(dir(world).join("inputs-1.md")).expect("inputs"),
                 false,
@@ -453,9 +471,9 @@ mod panel_brief_tests {
                 let review = Call::new("review", "v2/review.md", Some("codex"));
                 assert_eq!((rule(&fix), rule(&review)), (fixer, reviewer), "{what}");
                 if what == "a red round" {
-                    // A conflict's list, which no review made, keeps it.
+                    // Nor does a conflict's list, which no review made.
                     put(&world, "findings-1.md", conflict);
-                    assert!(rule(&fix), "a conflict");
+                    assert!(!rule(&fix), "a conflict");
                 }
             }
         }

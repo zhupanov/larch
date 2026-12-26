@@ -3,12 +3,14 @@
 //! step, and the note of each fallback, on both fake forges.
 #[cfg(test)]
 mod reformat_proof_tests {
-    use super::super::{FakeWorkspace, World, block_on, check, names};
+    use super::super::{FakeWorkspace, World, block_on, check, lines, names};
     use crate::implement_epic_commands::{
+        COUNTED_FILE, LIMIT_FILE, StepArgs,
         attempts::{record_reformat, reformat_check, reformat_do},
         land_check::land_check,
         landing::land_given,
         scripted::{Compared, Formatted, GitWorkspace, Workspace as _},
+        steps,
     };
     use larch_core::implement_epic::{
         agreement::RECHECK_FILE,
@@ -17,7 +19,7 @@ mod reformat_proof_tests {
         reformat::parse_command,
         table::{StateTable, Step, StepKind, StepState},
     };
-    use larch_test_support::{FakeChange, FakePipeline, GitFixture, GitRepository};
+    use larch_test_support::{CallHook, FakeChange, FakePipeline, GitFixture, GitRepository};
     use std::fs;
 
     const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
@@ -171,6 +173,60 @@ mod reformat_proof_tests {
         }
     }
 
+    /// A target taken back past the recheck's merge base while the landing
+    /// waits ends it, with a push of the same tree or none; one that moved on
+    /// does not.
+    #[test]
+    fn a_target_taken_back_during_the_landing_blocks_it() {
+        const BASE: &str = "ba5e000";
+        for kind in KINDS {
+            for (rewound, head) in [(true, TIP), (true, HEAD), (false, TIP)] {
+                let (world, pr) = world(kind, BLOCK);
+                checked(&world, &[]);
+                let project = names(kind).app;
+                let mut state = world.forge.state();
+                for made in [HEAD, TIP] {
+                    state.trees.insert(made.to_owned(), "formatted".to_owned());
+                }
+                let common = if rewound { "older" } else { BASE };
+                state
+                    .merge_bases
+                    .insert(format!("{project}:{BASE}:moved"), common.to_owned());
+                let (forge, change) = (world.forge.clone(), pr.clone());
+                let act = move || {
+                    let mut state = forge.state();
+                    let change = state.changes.get_mut(&change).expect("pr");
+                    head.clone_into(&mut change.head);
+                    change.merge_base = Some("moved".to_owned());
+                };
+                let hook = CallHook(Box::new(act));
+                state.before.insert("gating_ci".to_owned(), hook);
+                drop(state);
+                if kind == ForgeKind::GitLab {
+                    let pipeline = FakePipeline {
+                        change: pr.clone(),
+                        project: project.to_owned(),
+                        sha: Some(head.to_owned()),
+                        git_ref: "30-reformat".to_owned(),
+                        ..FakePipeline::default()
+                    };
+                    world.forge.set_head_pipeline(&pr, "95", pipeline);
+                }
+                let lines = land(&world, None).expect("land");
+                let last = lines.last().expect("line");
+                if rewound {
+                    assert!(
+                        last.contains("the PR's merge base is not the one"),
+                        "{head}: {lines:?}"
+                    );
+                    assert_eq!(row(&world).state, StepState::Agreed);
+                } else {
+                    assert_eq!(last, "merged s1", "{lines:?}");
+                }
+            }
+        }
+    }
+
     /// The landing's preview refuses another head as the landing does, though
     /// it makes the same change.
     #[test]
@@ -290,13 +346,33 @@ mod reformat_proof_tests {
             let proof = failed.run.step_dir("s1").expect("dir").join(RECHECK_FILE);
             assert!(!proof.exists(), "it proves nothing");
 
-            // With no PR the started step goes back to be started as an issue.
+            // With no PR the started step goes back to be started as an
+            // issue, which a limited run has counted already.
             let (world, _) = world(kind, "No block.");
             let mut table = world.run.table().expect("table");
-            assert_eq!(table.steps[0].state, StepState::Doing);
+            table.protocol = 2;
+            table.steps[0].state = StepState::Todo;
             table.steps[0].mr.clear();
             table.steps[0].head.clear();
             world.run.save_table(&table).expect("table");
+            let limit = |name: &str, text: &str| world.run.write(name, text).expect("limit");
+            limit(LIMIT_FILE, "1/20260102T030405Z\n");
+            limit(COUNTED_FILE, "");
+            let start = || {
+                lines(steps::step(&StepArgs {
+                    run: world.run.dir.clone(),
+                    operation: "start".to_owned(),
+                    step: "s1".to_owned(),
+                    argument: None,
+                }));
+                assert_eq!(row(&world).state, StepState::Doing);
+            };
+            let counted = || {
+                let kept = world.run.allowance().expect("allowance");
+                kept.expect("limited").counted
+            };
+            start();
+            assert_eq!(counted(), ["s1"]);
             let workspace = FakeWorkspace {
                 formatted: Formatted::default(),
                 ..FakeWorkspace::default()
@@ -307,6 +383,9 @@ mod reformat_proof_tests {
             let step = row(&world);
             assert!(step.note.starts_with("reformat failed: "), "{}", step.note);
             assert_eq!((step.kind, step.state), (StepKind::Issue, StepState::Todo));
+            assert_eq!(counted(), ["s1"], "the count stays");
+            start();
+            assert_eq!(counted(), ["s1"], "counted once");
         }
     }
 }

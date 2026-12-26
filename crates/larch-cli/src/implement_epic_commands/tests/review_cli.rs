@@ -794,22 +794,25 @@ fi
             let pr = setup.prs[0].clone();
             let mut args = two;
             args.prs = Some(pr.clone());
-            // An ordinary issue has no limit, whatever its directory holds.
-            setup.limit_refused(&args, "the step's note is no `reformat paths:`");
-            let note = "reformat paths: hand.txt, [m]ore.txt";
-            note.clone_into(&mut table.get_mut("s1").expect("s1").note);
-            setup.run.save_table(&table).expect("table");
-            setup.limit_refused(&args, "no recheck of");
             let base = git(&setup.source, &["rev-parse", "main"]);
             let paths = ["[m]ore.txt".to_owned(), "hand.txt".to_owned()];
             let recheck = recheck_of(&clone, (&pr, &base, &proved), body, &paths);
             let first = format!("{}\n", recheck.line());
+            // An ordinary issue has no limit, though its block and a recheck
+            // of its PR would prove these very paths.
+            setup.step_file(RECHECK_FILE, &first);
+            setup.limit_refused(&args, "the step's note is no `reformat paths:`");
+            let note = "reformat paths: hand.txt, [m]ore.txt";
+            note.clone_into(&mut table.get_mut("s1").expect("s1").note);
+            setup.run.save_table(&table).expect("table");
+            setup.step_file(RECHECK_FILE, "");
+            setup.limit_refused(&args, "no recheck of");
             setup.step_file(RECHECK_FILE, &first);
             args.paths = Some("hand.txt".to_owned());
             setup.limit_refused(&args, "it leaves out [m]ore.txt");
             args.paths = Some("hand.txt,[m]ore.txt,.".to_owned());
             setup.limit_refused(&args, "it adds .");
-            args.paths = Some(paths.join(","));
+            args.paths = Some("hand.txt,[m]ore.txt".to_owned());
             setup.call(&args).expect("review");
             let dir = stage(&clone, "review-review-1-codex-1");
             let diff = read(&dir, "diff-1.patch");
