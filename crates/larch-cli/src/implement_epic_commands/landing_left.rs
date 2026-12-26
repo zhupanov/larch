@@ -80,16 +80,20 @@ fn items(findings: &str) -> &str {
 }
 
 /// The digest of the findings file of round `number` when it is `findings` but
-/// for its `heads:` line: an earlier larch named the heads agreed on there, not
-/// the ones tested.
+/// for the heads its first line names: an earlier larch named the heads agreed
+/// on there, not the ones tested. That line names as many, each in full.
 fn stale(dir: &Path, number: u32, findings: &str) -> Result<Option<String>, String> {
-    let rest = |text: &str| -> Vec<String> {
-        let lines = text.lines().filter(|line| !line.starts_with("heads:"));
-        lines.map(str::to_owned).collect()
-    };
+    /// How many heads the first line names, and all that follows it.
+    fn parts(text: &str) -> Option<(usize, &str)> {
+        let (first, rest) = text.split_once('\n')?;
+        let heads: Vec<&str> = first.strip_prefix("heads: ")?.split(',').collect();
+        let full = heads.iter().all(|head| is_full_sha(head));
+        full.then_some((heads.len(), rest))
+    }
+    let own = parts(findings);
     let there = read_evidence(&dir.join(format!("findings-{number}.md")))?;
     Ok(there
-        .filter(|text| text != findings && rest(text) == rest(findings))
+        .filter(|text| text != findings && own.is_some() && parts(text) == own)
         .map(|text| digest(text.as_bytes())))
 }
 
@@ -120,6 +124,20 @@ fn rounds(dir: &Path, findings: &str, began: jiff::Timestamp) -> Result<(Vec<u32
     let mut found = if matched { ours } else { bare };
     found.sort_unstable();
     Ok((found, matched))
+}
+
+/// Whether the step has every head that `output` names, whatever change
+/// another one makes.
+fn has_heads(step: &Step, output: &str) -> bool {
+    let mut heads = output.lines().filter_map(|line| line.strip_prefix("head "));
+    heads.all(|line| {
+        let mut words = line.split(' ');
+        let (pr, head) = (words.next(), words.next());
+        let mut saved = step.mr.iter().zip(&step.head);
+        saved.any(|(mr, at)| {
+            pr == Some(mr.as_str()) && head.is_some_and(|head| at.eq_ignore_ascii_case(head))
+        })
+    })
 }
 
 /// The replay's lines for a landing an earlier larch recorded to the end.
@@ -191,7 +209,7 @@ pub(super) fn begun_earlier(
                 note_lifts(&mut noted, output);
                 if row.kind == WaitingKind::Approval
                     && row.why == one_line(why)
-                    && effects.heads.is_empty()
+                    && has_heads(step, output)
                     && noted.note == step.note
                 {
                     return Ok(whole(name, Vec::new()));

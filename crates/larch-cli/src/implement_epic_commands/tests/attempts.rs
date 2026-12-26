@@ -16,6 +16,7 @@ mod attempts_tests {
     use larch_core::implement_epic::{
         ci::Conclusion,
         forge::{Branch, ChangeState, ChildStatus, ForgeKind, Mergeability},
+        handback::recording::digest,
         table::{StateTable, Step, StepKind, StepState, WaitingKind},
     };
     use larch_test_support::CallHook;
@@ -917,21 +918,26 @@ mod attempts_tests {
     }
 
     /// Each effect of an approval but its row's reason is checked as well: the
-    /// row's kind, the head adopted and the note.
+    /// row's kind, the head adopted, one that makes another change, and the note.
     #[test]
     fn an_approval_row_alone_shows_no_whole_recording() {
         for kind in KINDS {
-            for part in ["kind", "head", "note"] {
+            for part in ["kind", "head", "change", "note"] {
                 let world = stacks(kind);
                 let (one, moved) = (pr(&world, 11), sha(99));
                 let mut head = sha(11);
-                if part == "head" {
+                if ["head", "change"].contains(&part) {
                     let mut fake = world.forge.state();
                     let change = fake.changes.get_mut(&one).expect("pr");
                     change.head.clone_from(&moved);
                     change.base_commit = Some(sha(1));
                     fake.trees.insert(head, "reviewed".to_owned());
-                    fake.trees.insert(moved.clone(), "reviewed".to_owned());
+                    let tree = if part == "head" {
+                        "reviewed"
+                    } else {
+                        "another"
+                    };
+                    fake.trees.insert(moved.clone(), tree.to_owned());
                     drop(fake);
                     head = moved;
                 }
@@ -993,39 +999,54 @@ mod attempts_tests {
     /// An older larch adopted a head, then wrote its findings at the old one.
     #[test]
     fn an_older_larchs_findings_get_the_heads_it_tested() {
+        let at = |head| format!("heads: {},{}\n", sha(head), sha(12));
         for kind in KINDS {
-            for (added, taken) in [("", true), ("target: x\n", false)] {
+            for (top, taken) in [
+                (at(98), true),
+                (at(98) + "target: x\n", false),
+                (String::new(), false),
+                (at(98) + &at(98), false),
+                (format!("\n{}", at(98)), false),
+                (format!("heads: {}\n", sha(98)), false),
+                (format!("heads: x,{}\n", sha(12)), false),
+            ] {
                 let world = stacks(kind);
                 let red = older_red(&world);
                 record(&world, "s1", &red).expect("recorded");
-                let own = fs::read_to_string(file(&world, "findings-2.md")).expect("findings");
+                let findings = file(&world, "findings-2.md");
+                let own = fs::read_to_string(&findings).expect("findings");
                 for name in ["landings.tsv", "fix-round"] {
                     fs::remove_file(file(&world, name)).expect("an older larch");
                 }
-                let stale = own.replacen(&sha(11), &sha(98), 1).replacen(
-                    "## 1.",
-                    &format!("{added}## 1."),
-                    1,
-                );
-                assert_ne!(stale, own);
-                fs::write(file(&world, "findings-2.md"), &stale).expect("stale");
+                let items = own.strip_prefix(&at(11)).expect("its heads");
+                let stale = format!("{top}{items}");
+                fs::write(&findings, &stale).expect("stale");
                 if taken {
-                    // Cut off, what was found is kept; another's is refused.
-                    fs::create_dir(file(&world, "fix-round")).expect("cut");
-                    let half = record(&world, "s1", &red).expect_err("cut");
-                    assert!(half.contains("fix-round"), "{half}");
-                    fs::write(file(&world, "findings-2.md"), &stale).expect("not yet written");
-                    fs::remove_dir(file(&world, "fix-round")).expect("uncut");
+                    // Cut off once the recording has the digest of what was
+                    // found, before that is written over.
+                    let cut = file(&world, "findings-2-codex.md");
+                    fs::write(&cut, "x").expect("cut");
+                    let why = record(&world, "s1", &red).expect_err("cut");
+                    assert!(why.contains("has findings-2-codex.md, not of it"), "{why}");
+                    fs::remove_file(&cut).expect("uncut");
+                    assert_eq!(fs::read_to_string(&findings).expect("text"), stale);
+                    let dir = world.run.step_dir("s1").expect("dir");
+                    let half = unfinished::read(&dir).expect("read").expect("half");
+                    let kept = half.landing.expect("a landing's").stale;
+                    assert_eq!(kept, Some(digest(stale.as_bytes())));
+                    // One put there since is not what was found.
+                    fs::write(&findings, at(97) + items).expect("replaced");
+                    let why = record(&world, "s1", &red).expect_err("replaced");
+                    assert!(why.contains("has findings-2.md, not of it"), "{why}");
+                    fs::write(&findings, &stale).expect("as found");
                     let lines = record(&world, "s1", &red).expect("resumed");
                     assert_eq!(lines[1], "findings s1 findings-2.md");
-                    let now = fs::read_to_string(file(&world, "findings-2.md")).expect("text");
-                    assert_eq!(now, own);
+                    assert_eq!(fs::read_to_string(&findings).expect("text"), own);
                     assert_eq!(saved(&world).red_after, 1);
                 } else {
-                    let why = record(&world, "s1", &red).expect_err("another's");
+                    let why = record(&world, "s1", &red).expect_err(&top);
                     assert!(why.contains("has findings-2.md, not of it"), "{why}");
-                    let now = fs::read_to_string(file(&world, "findings-2.md")).expect("text");
-                    assert_eq!(now, stale);
+                    assert_eq!(fs::read_to_string(&findings).expect("text"), stale);
                 }
                 assert!(!file(&world, "round-3").exists());
             }
