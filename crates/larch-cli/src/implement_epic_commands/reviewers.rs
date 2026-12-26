@@ -4,12 +4,8 @@
 use super::{Outcome, Run, Verb, read_file};
 use crate::agent_commands::with_reviewer_probe;
 use larch_adapters::{
-    NoopProcessObserver, PanelProbeContext, TokioProcessRunner,
-    account_health::{AccountReport, account_programs, evidence_path, inspect_accounts},
-    probe_panel,
-    runtime::Cancellation,
+    NoopProcessObserver, PanelProbeContext, TokioProcessRunner, probe_panel, runtime::Cancellation,
 };
-use larch_core::accounts::AccountHealth;
 use larch_core::implement_epic::{
     panel_pins::{PanelPins, ReviewerProbe, report_lines},
     settings::{ProbeLimits, probe_limits, reviewers_setting},
@@ -68,8 +64,7 @@ pub fn read_pins(path: Option<String>) -> Result<PanelPins, String> {
 ///
 /// # Errors
 /// Names a probe that could not start: no runtime, working directory,
-/// temporary root, or `HOME`; or a record of account identities that can't be
-/// read. Under configured accounts each login is also asked who it is.
+/// temporary root, or `HOME`. Under configured accounts each login is also asked who it is.
 pub fn probe(pins: &PanelPins, limits: &ProbeLimits) -> Result<Vec<ReviewerProbe>, String> {
     with_reviewer_probe(
         "implement-epic reviewers",
@@ -77,56 +72,23 @@ pub fn probe(pins: &PanelPins, limits: &ProbeLimits) -> Result<Vec<ReviewerProbe
         false,
         &BTreeMap::new(),
         super::bindings::env_os,
-        |runtime, config, reviewers| {
+        |runtime, config, reviewers, admission| {
             let given = super::review_cli::call_environment();
             let context = PanelProbeContext {
                 reviewers,
                 retry_limits: config.retry_limits,
                 limits,
                 environment: &given.variables,
+                refused: &admission.refused,
             };
             let runner = TokioProcessRunner::new(Arc::new(NoopProcessObserver));
             let cancellation = Cancellation::new();
-            let mut probes = runtime.block_on(probe_panel(&runner, pins, context, &cancellation));
-            let Ok(decision) = &given.accounts else {
-                return Ok(probes);
-            };
-            if !decision.is_managed() {
-                return Ok(probes);
+            for line in &admission.warnings {
+                eprintln!("{line}");
             }
-            let evidence = evidence_path(&super::bindings::env_os)
-                .ok_or_else(|| "HOME is unset".to_owned())?;
-            let reports = runtime.block_on(inspect_accounts(
-                &runner,
-                decision,
-                &account_programs(),
-                &evidence,
-                u64::try_from(jiff::Timestamp::now().as_second()).unwrap_or_default(),
-                &cancellation,
-            ))?;
-            apply_health(&mut probes, &reports);
-            Ok(probes)
+            runtime.block_on(probe_panel(&runner, pins, context, &cancellation))
         },
-    )?
-}
-
-/// Leave out every CLI whose login can't be used, and warn of a login that
-/// ends soon.
-fn apply_health(probes: &mut [ReviewerProbe], reports: &[AccountReport]) {
-    for report in reports {
-        if report.is_usable() {
-            if matches!(report.health, AccountHealth::Expiring { .. }) {
-                eprintln!("{}", report.line());
-            }
-            continue;
-        }
-        for probe in probes
-            .iter_mut()
-            .filter(|probe| probe.cli.program() == report.program)
-        {
-            probe.unavailable = Some(report.line());
-        }
-    }
+    )
 }
 
 /// Append `- <time> <line>` for each line.

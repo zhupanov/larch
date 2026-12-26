@@ -35,7 +35,7 @@ use larch_core::{
     parse_cursor_model_list,
     reviewer_panel::panel_variables,
 };
-use std::{ffi::OsString, num::NonZeroUsize};
+use std::{collections::BTreeMap, ffi::OsString, num::NonZeroUsize};
 
 /// Capture ceiling for a model list: `codex debug models` prints each model's
 /// instructions, near 1 MB in codex-cli 0.177 (#9430).
@@ -53,6 +53,8 @@ pub struct PanelProbeContext<'a> {
     /// What the caller has for a child's environment. A command gets of it
     /// only what [`panel_variables`] allows.
     pub environment: &'a [(ChildEnvironment, OsString)],
+    /// Why the selected account can't use a vendor, by registry key.
+    pub refused: &'a BTreeMap<&'static str, String>,
 }
 
 /// Probe every CLI of the panel, Codex, Cursor, Opus, Fable, in that order.
@@ -82,6 +84,8 @@ pub async fn probe_panel<R: ExternalProcessRunner>(
         let mut newer = Vec::new();
         let outcome = if models.is_empty() {
             Err(NO_PIN.to_owned())
+        } else if let Some(why) = context.refused.get(cli.auth_tool()) {
+            Err(why.clone())
         } else if let Err(why) = require_vendor(&decision, cli.program()) {
             Err(why)
         } else if !binary_on_path(cli.binary(), context.reviewers.path_env) {

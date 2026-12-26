@@ -255,6 +255,7 @@ impl FakePanel {
             None,
         );
         let context = PanelProbeContext {
+            refused: &BTreeMap::new(),
             reviewers: CheckReviewersContext {
                 temporary_root: &tmp,
                 home: &home,

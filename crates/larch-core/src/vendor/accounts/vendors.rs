@@ -86,7 +86,10 @@ impl AccountVendor for ClaudeAccounts {
             env::ANTHROPIC_API_KEY,
             "ANTHROPIC_AUTH_TOKEN",
             "ANTHROPIC_BASE_URL",
+            "ANTHROPIC_AWS_API_KEY",
+            "CLAUDE_CODE_OAUTH_REFRESH_TOKEN",
             "CLAUDE_CODE_OAUTH_TOKEN",
+            "CLAUDE_CODE_USE_ANTHROPIC_AWS",
             "CLAUDE_CODE_USE_BEDROCK",
             "CLAUDE_CODE_USE_FOUNDRY",
             "CLAUDE_CODE_USE_VERTEX",
@@ -99,6 +102,46 @@ impl AccountVendor for ClaudeAccounts {
 
     fn refused_arguments(&self) -> &'static [&'static str] {
         &[]
+    }
+
+    fn settings_files(&self, home: &Path, directories: &[&Path]) -> Vec<PathBuf> {
+        let mut files = vec![
+            home.join("settings.json"),
+            home.join("remote-settings.json"),
+            PathBuf::from("/Library/Application Support/ClaudeCode/managed-settings.json"),
+            PathBuf::from("/etc/claude-code/managed-settings.json"),
+        ];
+        files.extend(directories.iter().flat_map(|directory| {
+            let project = directory.join(".claude");
+            [
+                project.join("settings.json"),
+                project.join("settings.local.json"),
+            ]
+        }));
+        files
+    }
+
+    fn settings_argument(&self) -> Option<&'static str> {
+        Some("--settings")
+    }
+
+    fn competing_setting(&self, settings: &str) -> Result<Option<String>, String> {
+        let settings: Value =
+            serde_json::from_str(settings).map_err(|_| "it is not valid JSON".to_owned())?;
+        let given = |value: &Value| match value {
+            Value::Null | Value::Bool(false) => false,
+            Value::String(text) => !text.trim().is_empty(),
+            _ => true,
+        };
+        if settings.get("apiKeyHelper").is_some_and(given) {
+            return Ok(Some("apiKeyHelper".to_owned()));
+        }
+        Ok(settings.get("env").and_then(|variables| {
+            self.excluded_environment()
+                .iter()
+                .find(|name| variables.get(**name).is_some_and(given))
+                .map(|name| format!("env.{name}"))
+        }))
     }
 
     fn managed_environment(
@@ -140,6 +183,7 @@ impl AccountVendor for ClaudeAccounts {
             signed_in,
             route,
             identity: text(&answer, "email").map(|user| AccountIdentity {
+                shown: Some(user.clone()),
                 user,
                 workspace: text(&answer, "orgId"),
             }),
@@ -264,6 +308,7 @@ impl AccountVendor for CodexAccounts {
                 .or_else(|| text(account, "email"))
                 .map(|user| AccountIdentity {
                     user,
+                    shown: text(account, "email"),
                     workspace: result
                         .get("workspaceRouting")
                         .and_then(|routing| text(routing, "chatgptAccountId"))
@@ -388,6 +433,7 @@ impl AccountVendor for CursorAccounts {
                 Some(AccountIdentity {
                     user: identifier(info, "userId").or_else(|| text(info, "email"))?,
                     workspace: identifier(info, "teamId"),
+                    shown: text(info, "email"),
                 })
             }),
             login_expires_at: None,
@@ -438,6 +484,23 @@ mod tests {
         assert_eq!(read(provider).route, AccountRoute::Unknown);
         assert_eq!(read(r#"{"loggedIn":false}"#).signed_in, Some(false));
         assert_eq!(read("Error").signed_in, None);
+    }
+
+    #[test]
+    fn claude_settings_that_sign_in_otherwise_are_named() {
+        let competing = |text: &str| ClaudeAccounts.competing_setting(text);
+        for (settings, name) in [
+            (r#"{"model":"opus","env":{"EDITOR":"vi"}}"#, None),
+            (r#"{"apiKeyHelper":""}"#, None),
+            (r#"{"apiKeyHelper":"key.sh"}"#, Some("apiKeyHelper")),
+            (
+                r#"{"env":{"CLAUDE_CODE_USE_BEDROCK":"1"}}"#,
+                Some("env.CLAUDE_CODE_USE_BEDROCK"),
+            ),
+        ] {
+            assert_eq!(competing(settings).expect("settings").as_deref(), name);
+        }
+        competing("{").expect_err("damaged");
     }
 
     #[test]

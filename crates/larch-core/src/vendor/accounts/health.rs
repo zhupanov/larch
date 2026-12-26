@@ -14,9 +14,32 @@ pub struct AccountIdentity {
     pub user: String,
     /// The workspace, team or organization, when the vendor names one.
     pub workspace: Option<String>,
+    /// The name or address an operator knows the login by. No evidence.
+    pub shown: Option<String>,
 }
 
+/// The most characters of each part of [`AccountIdentity::confirmation`].
+const SHOWN_LIMIT: usize = 100;
+
 impl AccountIdentity {
+    /// One short line for the operator to confirm the login by, for the
+    /// interface the operator chose and nothing else: never a log, a record
+    /// or a model's context.
+    #[must_use]
+    pub fn confirmation(&self) -> String {
+        let bounded = |text: &str| -> String {
+            text.chars()
+                .filter(|character| !character.is_control())
+                .take(SHOWN_LIMIT)
+                .collect()
+        };
+        let user = bounded(self.shown.as_deref().unwrap_or(&self.user));
+        match &self.workspace {
+            Some(workspace) => format!("{user} (workspace {})", bounded(workspace)),
+            None => user,
+        }
+    }
+
     /// What a private record keeps of the identity: enough to know it again,
     /// and no name or address.
     #[must_use]
@@ -163,6 +186,7 @@ mod tests {
             identity: Some(AccountIdentity {
                 user: "user-1".to_owned(),
                 workspace: Some(workspace.to_owned()),
+                shown: None,
             }),
             login_expires_at,
         }
@@ -212,5 +236,20 @@ mod tests {
             judge(&AccountReading::signed_out(), None, NOW),
             AccountHealth::SignedOut
         );
+    }
+
+    #[test]
+    fn a_confirmation_is_one_short_line_and_no_evidence() {
+        let mut identity = AccountIdentity {
+            user: "7".to_owned(),
+            workspace: None,
+            shown: None,
+        };
+        let evidence = identity.evidence();
+        identity.shown = Some(format!("ada@b.c\n\u{1b}[2J{}", "x".repeat(500)));
+        assert_eq!(identity.evidence(), evidence);
+        let line = identity.confirmation();
+        assert!(line.starts_with("ada@b.c[2Jx") && line.chars().count() == 100);
+        assert!(!format!("{identity:?}").contains("ada"));
     }
 }

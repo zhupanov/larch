@@ -114,6 +114,25 @@ pub trait AccountVendor: Debug + Sync {
     fn excluded_environment(&self) -> &'static [&'static str];
     /// Variables an unconfigured launch may sign in by, in order.
     fn key_variables(&self) -> &'static [&'static str];
+    /// Setting files that may give a launch under `home` another credential,
+    /// with those of the project whose `directories` run from the launch's
+    /// own to the root. A vendor whose launches ignore such files has none.
+    fn settings_files(&self, _home: &Path, _directories: &[&Path]) -> Vec<PathBuf> {
+        Vec::new()
+    }
+    /// The option by which a launch takes one more setting file, or its text.
+    fn settings_argument(&self) -> Option<&'static str> {
+        None
+    }
+    /// The first setting of a file's text that selects another credential or
+    /// provider than the vendor's own login.
+    ///
+    /// # Errors
+    ///
+    /// Returns when the text can't be understood.
+    fn competing_setting(&self, _settings: &str) -> Result<Option<String>, String> {
+        Ok(None)
+    }
     /// Fragments of arguments that choose a credential. A managed launch that
     /// carries one is refused.
     fn refused_arguments(&self) -> &'static [&'static str];

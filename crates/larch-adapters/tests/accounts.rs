@@ -4,85 +4,16 @@
 use larch_adapters::accounts::{AccountContext, decide, prepare_vendor};
 use larch_core::{
     account_vendors,
-    accounts::{
-        AccountIdentity, AccountInspection, AccountReading, AccountRole, AccountRoute,
-        AccountVendor,
-    },
+    accounts::{AccountRoute, AccountVendor},
 };
+use larch_test_support::Invented;
 use std::{
     collections::BTreeMap,
     ffi::OsString,
     fs,
     os::unix::fs::{PermissionsExt as _, symlink},
-    path::{Path, PathBuf},
-    time::Duration,
+    path::PathBuf,
 };
-
-/// A vendor larch doesn't ship, registered through the ordinary interface.
-#[derive(Debug)]
-struct Invented;
-
-impl AccountVendor for Invented {
-    fn key(&self) -> &'static str {
-        "invented"
-    }
-    fn display_name(&self) -> &'static str {
-        "Invented"
-    }
-    fn role(&self) -> AccountRole {
-        AccountRole::External
-    }
-    fn executables(&self) -> &'static [&'static str] {
-        &["invented"]
-    }
-    fn home_variable(&self) -> Option<&'static str> {
-        Some("INVENTED_HOME")
-    }
-    fn default_home(&self, user_home: &Path) -> PathBuf {
-        user_home.join(".invented")
-    }
-    fn credential_file(&self, home: &Path) -> Option<PathBuf> {
-        Some(home.join("login"))
-    }
-    fn stored_route(&self, credential: &[u8]) -> AccountRoute {
-        match credential {
-            b"login" => AccountRoute::Login,
-            b"key" => AccountRoute::ApiKey,
-            _ => AccountRoute::Unknown,
-        }
-    }
-    fn excluded_environment(&self) -> &'static [&'static str] {
-        &["INVENTED_KEY"]
-    }
-    fn key_variables(&self) -> &'static [&'static str] {
-        &["INVENTED_KEY"]
-    }
-    fn refused_arguments(&self) -> &'static [&'static str] {
-        &["--key"]
-    }
-    fn managed_environment(&self, home: &Path, _: &Path) -> Vec<(&'static str, OsString)> {
-        vec![("INVENTED_HOME", home.as_os_str().to_owned())]
-    }
-    fn inspection(&self) -> AccountInspection {
-        AccountInspection {
-            arguments: vec!["whoami"],
-            stdin: "",
-            stdin_open: Duration::ZERO,
-            timeout: Duration::from_secs(1),
-        }
-    }
-    fn read_inspection(&self, stdout: &str) -> AccountReading {
-        AccountReading {
-            signed_in: Some(true),
-            route: AccountRoute::Login,
-            identity: Some(AccountIdentity {
-                user: stdout.to_owned(),
-                workspace: None,
-            }),
-            login_expires_at: None,
-        }
-    }
-}
 
 struct World {
     home: tempfile::TempDir,
@@ -175,8 +106,9 @@ impl World {
             .find(|vendor| vendor.key() == key)
             .expect("vendor");
         let arguments: Vec<OsString> = arguments.iter().map(OsString::from).collect();
+        let home = self.home.path();
         self.run(|context| {
-            prepare_vendor(context, vendor, &arguments, &|name| {
+            prepare_vendor(context, vendor, &arguments, home, &|name| {
                 given
                     .iter()
                     .find(|(set, _)| *set == name)
@@ -382,4 +314,35 @@ fn an_invented_vendor_needs_no_branch_of_its_own() {
     world.vendors = account_vendors();
     let error = world.label().expect_err("unknown");
     assert!(error.contains("unknown field invented"), "{error}");
+}
+
+#[test]
+fn settings_that_sign_claude_in_otherwise_stop_its_launch() {
+    let mut world = World::new();
+    world.under_claude("private/claude");
+    let settings = world.path("private/claude/settings.json");
+    fs::write(&settings, r#"{"model":"opus"}"#).expect("settings");
+    world.launch("claude", &["-p"], &[]).expect("a login");
+    let refused = |world: &World, arguments: &[&str], setting: &str| {
+        let error = world.launch("claude", arguments, &[]).expect_err(setting);
+        assert!(error.contains(setting), "{error}");
+        assert!(!error.contains("secret"), "{error}");
+    };
+    let inline = r#"{"env":{"ANTHROPIC_AUTH_TOKEN":"secret"}}"#;
+    refused(&world, &["--settings", inline], "ANTHROPIC_AUTH_TOKEN");
+    refused(&world, &[&format!("--settings={inline}")], "--settings");
+    // A prompt that quotes one selects nothing.
+    world
+        .launch("claude", &["--", "--settings", inline], &[])
+        .expect("a prompt");
+    fs::write(&settings, r#"{"apiKeyHelper":"secret.sh"}"#).expect("settings");
+    refused(&world, &["-p"], "apiKeyHelper");
+    fs::write(&settings, "{").expect("settings");
+    refused(&world, &["-p"], "settings.json");
+    fs::remove_file(&settings).expect("settings");
+    fs::create_dir_all(world.path(".claude")).expect("project");
+    fs::write(world.path(".claude/settings.local.json"), inline).expect("settings");
+    refused(&world, &["-p"], "settings.local.json");
+    // Only Claude reads them.
+    world.launch("codex", &["exec"], &[]).expect("codex");
 }

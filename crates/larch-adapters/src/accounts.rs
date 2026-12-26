@@ -13,7 +13,7 @@ use larch_core::{
         AccountVendor, AccountsDocument, CLAUDE_CONFIG_DIR_ENV, CLAUDE_HOST_ENV, DirectoryIdentity,
         LARCH_ACCOUNT_ENV, SelectionError, VendorHome, managed_launch, parse_accounts, select,
     },
-    codex_env_auth_from_key, env as env_names, external_auth_verdict, hex_lower,
+    codex_env_auth_from_key, env as env_names, external_auth_verdict, hex_lower, is_executable,
 };
 use sha2::{Digest as _, Sha256};
 use std::{
@@ -279,6 +279,7 @@ pub fn prepare_launch(request: &ProcessRequest) -> Result<PreparedLaunch, String
         },
         account_vendor(program),
         request.arguments(),
+        request.working_directory(),
         &|name| {
             request
                 .environment()
@@ -299,6 +300,7 @@ pub fn prepare_vendor(
     context: AccountContext<'_>,
     vendor: &'static dyn AccountVendor,
     arguments: &[OsString],
+    working_directory: &Path,
     given: &dyn Fn(&str) -> Option<OsString>,
 ) -> Result<PreparedLaunch, String> {
     let decision = decide(context).map_err(|error| error.to_string())?;
@@ -318,6 +320,7 @@ pub fn prepare_vendor(
     if vendor.role() == AccountRole::External {
         check_home(vendor, home)?;
     }
+    check_settings(vendor, home, arguments, working_directory)?;
     let environment = managed_launch(context.vendors, vendor, home, context.user_home, arguments)
         .map_err(|argument| {
         format!(
@@ -405,12 +408,6 @@ fn find_on_path(vendor: &dyn AccountVendor, path: &OsStr) -> Option<PathBuf> {
     })
 }
 
-fn is_executable(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt as _;
-    fs::metadata(path)
-        .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
-}
-
 /// Refuse a managed home that isn't there, is open to others or holds no
 /// login of the kind larch manages.
 fn check_home(vendor: &dyn AccountVendor, home: &Path) -> Result<(), String> {
@@ -436,6 +433,78 @@ fn check_home(vendor: &dyn AccountVendor, home: &Path) -> Result<(), String> {
             "this account is signed out of {name}; sign in to {name} in its directory"
         )),
     }
+}
+
+/// Refuse a launch whose settings sign in by something else than the selected
+/// login. The operator's settings are never changed or switched off.
+fn check_settings(
+    vendor: &dyn AccountVendor,
+    home: &Path,
+    arguments: &[OsString],
+    working_directory: &Path,
+) -> Result<(), String> {
+    let name = vendor.display_name();
+    let check = |place: &str, text: &str| match vendor.competing_setting(text) {
+        Ok(None) => Ok(()),
+        Ok(Some(setting)) => Err(format!(
+            "{setting} in {name}'s {place} selects another sign-in than this account's login; remove it there, or start this command without {name} accounts"
+        )),
+        Err(why) => Err(format!("{name}'s {place} can't be checked: {why}")),
+    };
+    // `None` when the file isn't there.
+    let read = |path: &Path| match File::open(path) {
+        Ok(file) => read_bounded(file, CREDENTIAL_LIMIT)
+            .ok()
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .map(Some)
+            .ok_or_else(|| format!("a {name} settings file can't be read")),
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Ok(None)
+        }
+        Err(_) => Err(format!("a {name} settings file can't be read")),
+    };
+    // Without a repository the project is the working directory alone, so a
+    // directory above it, such as the operator's home, is no project.
+    let project = working_directory
+        .ancestors()
+        .position(|directory| directory.join(".git").exists())
+        .unwrap_or_default();
+    let directories: Vec<&Path> = working_directory.ancestors().take(project + 1).collect();
+    for file in vendor.settings_files(home, &directories) {
+        if let Some(text) = read(&file)? {
+            let place = file.file_name().unwrap_or_default().to_string_lossy();
+            check(&place, &text)?;
+        }
+    }
+    let Some(option) = vendor.settings_argument() else {
+        return Ok(());
+    };
+    let mut arguments = arguments.iter().map(|argument| argument.to_string_lossy());
+    while let Some(argument) = arguments.next() {
+        if argument == "--" {
+            break;
+        }
+        let value = if argument == option {
+            arguments.next()
+        } else {
+            argument
+                .strip_prefix(option)
+                .and_then(|rest| rest.strip_prefix('='))
+                .map(|value| value.to_owned().into())
+        };
+        let Some(value) = value else { continue };
+        if value.trim_start().starts_with('{') {
+            check(option, &value)?;
+        } else if let Some(text) = read(&working_directory.join(&*value))? {
+            check(option, &text)?;
+        }
+    }
+    Ok(())
 }
 
 /// How a home's stored credential signs in. Its bytes go no further.

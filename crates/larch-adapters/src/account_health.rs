@@ -6,11 +6,15 @@
 //! a private file of the operator's state directory. A later inspection that
 //! finds someone else is a mismatch until the operator removes the entry.
 
-use crate::{TemporaryRoot, atomic_write_utf8_in};
+use crate::{
+    TemporaryRoot,
+    accounts::{AccountError, require_vendor},
+    atomic_write_utf8_in,
+};
 use larch_core::{
     ChildEnvironment, ExternalProcessRunner, ExternalProgram, ProcessCancellation, ProcessRequest,
-    VENDOR_DESCRIPTORS, VendorProgram, account_vendor,
-    accounts::{AccountDecision, AccountHealth, AccountIdentity, judge},
+    VendorProgram, account_vendor,
+    accounts::{AccountDecision, AccountHealth, AccountIdentity, AccountVendor, judge},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -19,7 +23,7 @@ use std::{
     fs, io,
     num::NonZeroUsize,
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 const EVIDENCE_FILE: &str = "larch/accounts.json";
@@ -39,7 +43,9 @@ struct EvidenceFile {
 /// One login's state. Only [`Self::line`] may go to a log.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AccountReport {
-    pub program: VendorProgram,
+    /// The vendor's registry key, and the name an operator reads.
+    pub key: &'static str,
+    pub name: &'static str,
     pub health: AccountHealth,
     /// Private: for the operator's own confirmation alone.
     pub identity: Option<AccountIdentity>,
@@ -57,8 +63,7 @@ impl AccountReport {
     /// The state in one line that names no path, label or identity.
     #[must_use]
     pub fn line(&self) -> String {
-        let vendor = account_vendor(self.program);
-        let (key, name) = (vendor.key(), vendor.display_name());
+        let Self { key, name, .. } = self;
         if self.duplicate {
             return format!(
                 "account {key} duplicate-identity: two accounts are signed in to {name} as the same user and workspace; sign one of them in as another"
@@ -123,27 +128,52 @@ pub async fn inspect_accounts<R: ExternalProcessRunner>(
     now: u64,
     cancellation: &dyn ProcessCancellation,
 ) -> Result<Vec<AccountReport>, String> {
+    let vendors: Vec<_> = programs
+        .iter()
+        .map(|program| account_vendor(*program))
+        .collect();
+    let ask = async |vendor: &dyn AccountVendor| {
+        let program = programs
+            .iter()
+            .find(|program| account_vendor(**program).key() == vendor.key())?;
+        ask(runner, *program, cancellation).await
+    };
+    inspect_vendors(&vendors, decision, evidence, now, ask).await
+}
+
+/// [`inspect_accounts`] for any vendor. `ask` runs one vendor's inspection and
+/// returns what it printed, or `None` when it could not be run to an end.
+///
+/// # Errors
+///
+/// As [`inspect_accounts`].
+pub async fn inspect_vendors(
+    vendors: &[&'static dyn AccountVendor],
+    decision: &AccountDecision,
+    evidence: &Path,
+    now: u64,
+    ask: impl AsyncFn(&dyn AccountVendor) -> Option<String>,
+) -> Result<Vec<AccountReport>, String> {
     let Some(label) = &decision.label else {
         return Ok(Vec::new());
     };
     let mut identities = read_evidence(evidence)?;
     let mut reports = Vec::new();
     let mut changed = false;
-    for program in programs {
-        let key = account_vendor(*program).key();
+    for vendor in vendors {
+        let key = vendor.key();
         if decision.managed_home(key).is_none() {
             continue;
         }
-        let (health, identity) = match ask(runner, *program, cancellation).await {
-            Some(reading) => {
-                let confirmed = identities
-                    .get(label)
-                    .and_then(|vendors| vendors.get(key))
-                    .map(String::as_str);
-                (judge(&reading, confirmed, now), reading.identity)
-            }
-            None => (AccountHealth::Unavailable, None),
-        };
+        let printed = ask(*vendor).await;
+        let (health, identity) = printed.map_or((AccountHealth::Unavailable, None), |printed| {
+            let reading = vendor.read_inspection(&printed);
+            let confirmed = identities
+                .get(label)
+                .and_then(|vendors| vendors.get(key))
+                .map(String::as_str);
+            (judge(&reading, confirmed, now), reading.identity)
+        });
         let seen = identity
             .as_ref()
             .filter(|_| health.is_usable())
@@ -161,7 +191,8 @@ pub async fn inspect_accounts<R: ExternalProcessRunner>(
             changed |= earlier.is_none();
         }
         reports.push(AccountReport {
-            program: *program,
+            key,
+            name: vendor.display_name(),
             health,
             identity,
             duplicate,
@@ -173,13 +204,81 @@ pub async fn inspect_accounts<R: ExternalProcessRunner>(
     Ok(reports)
 }
 
-/// Every registered vendor's program.
-#[must_use]
-pub fn account_programs() -> Vec<VendorProgram> {
-    VENDOR_DESCRIPTORS
-        .values()
-        .map(larch_core::VendorDescriptor::program)
-        .collect()
+/// What an operation learns of its vendors before it starts work.
+#[derive(Clone, Debug, Default)]
+pub struct AccountAdmission {
+    /// Why each vendor that can't be used can't, by registry key. A reason
+    /// names the way to repair it and nothing private.
+    pub refused: BTreeMap<&'static str, String>,
+    /// Lines on logins that still work and soon won't.
+    pub warnings: Vec<String>,
+    /// The evidence of each usable login's identity. Private.
+    pub identities: BTreeMap<&'static str, String>,
+}
+
+/// Check `programs` before an operation starts work.
+///
+/// An account must be selected and have each vendor, and each login must work
+/// and still be the one `evidence` keeps, at [`evidence_path`]. Without configured accounts all are admitted.
+pub async fn admit_accounts<R: ExternalProcessRunner>(
+    runner: &R,
+    decision: &Result<AccountDecision, AccountError>,
+    programs: &[VendorProgram],
+    evidence: Option<&Path>,
+    cancellation: &dyn ProcessCancellation,
+) -> AccountAdmission {
+    let mut admission = AccountAdmission::default();
+    let mut present = Vec::new();
+    for program in programs {
+        match require_vendor(decision, *program) {
+            Ok(()) => present.push(*program),
+            Err(why) => {
+                admission
+                    .refused
+                    .insert(account_vendor(*program).key(), why);
+            }
+        }
+    }
+    let Some(decision) = decision
+        .as_ref()
+        .ok()
+        .filter(|decision| decision.is_managed())
+    else {
+        return admission;
+    };
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    let inspected = match evidence {
+        Some(evidence) => {
+            inspect_accounts(runner, decision, &present, evidence, now, cancellation).await
+        }
+        None => Err("HOME is not set".to_owned()),
+    };
+    match inspected {
+        Ok(reports) => {
+            for report in reports {
+                if !report.is_usable() {
+                    admission.refused.insert(report.key, report.line());
+                    continue;
+                }
+                if matches!(report.health, AccountHealth::Expiring { .. }) {
+                    admission.warnings.push(report.line());
+                }
+                if let Some(identity) = report.identity {
+                    admission.identities.insert(report.key, identity.evidence());
+                }
+            }
+        }
+        Err(why) => {
+            for program in present {
+                admission
+                    .refused
+                    .insert(account_vendor(program).key(), why.clone());
+            }
+        }
+    }
+    admission
 }
 
 /// Ask one login, or `None` when its command could not be run to an end.
@@ -187,7 +286,7 @@ async fn ask<R: ExternalProcessRunner>(
     runner: &R,
     program: VendorProgram,
     cancellation: &dyn ProcessCancellation,
-) -> Option<larch_core::accounts::AccountReading> {
+) -> Option<String> {
     let vendor = account_vendor(program);
     let inspection = vendor.inspection();
     let arguments = vendor
@@ -207,7 +306,7 @@ async fn ask<R: ExternalProcessRunner>(
     .with_stdin(inspection.stdin)
     .with_stdin_open_for(inspection.stdin_open);
     let output = runner.run(request, cancellation).await.ok()?;
-    Some(vendor.read_inspection(&String::from_utf8_lossy(output.stdout())))
+    Some(String::from_utf8_lossy(output.stdout()).into_owned())
 }
 
 fn read_evidence(path: &Path) -> Result<Identities, String> {

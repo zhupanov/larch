@@ -1699,6 +1699,13 @@ fn run_absorbed_continue_tail(
     let gate_detail =
         agent_commands::current_codex_probe_detail(&probe.codex_binary_found, &probe.codex_present)
             .map(CodexGateMessage::new);
+    let (gate_detail, cursor_refusal) = agent_commands::gate_reasons(
+        [
+            (&probe.codex_binary_found, &probe.codex_present),
+            (&probe.cursor_binary_found, &probe.cursor_present),
+        ],
+        gate_detail,
+    );
     let gate = DegradedToolsResult::classify(
         &probe.codex_binary_found,
         &probe.codex_present,
@@ -1706,6 +1713,7 @@ fn run_absorbed_continue_tail(
         &probe.cursor_present,
         "implement",
         gate_detail.as_ref(),
+        cursor_refusal.as_deref(),
     );
     let mut routing = BTreeMap::from([
         ("DEGRADED".to_owned(), bool_text(gate.degraded()).to_owned()),

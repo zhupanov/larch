@@ -1,14 +1,15 @@
 //! Sign-in inspection with fake vendors: no login, service or model.
 
 use larch_adapters::{
-    account_health::{AccountReport, inspect_accounts},
+    account_health::{AccountReport, inspect_accounts, inspect_vendors},
     runtime::{Cancellation, LarchRuntime},
 };
 use larch_core::{
     VendorProgram,
-    accounts::{AccountDecision, AccountHealth, AccountRoute, VendorAccount, VendorHome},
+    accounts::{
+        AccountDecision, AccountHealth, AccountRoute, VendorAccount, VendorHome},
 };
-use larch_test_support::{FakeProcessRunner, ProcessOutputBuilder};
+use larch_test_support::{FakeProcessRunner, Invented, ProcessOutputBuilder};
 use std::{collections::BTreeMap, fs, path::Path};
 
 const NOW: u64 = 1_800_000_000;
@@ -17,7 +18,7 @@ fn decision(label: &str) -> AccountDecision {
     AccountDecision {
         label: Some(label.to_owned()),
         host_setting: None,
-        vendors: ["claude", "cursor"]
+        vendors: ["claude", "cursor", "invented"]
             .into_iter()
             .map(|key| {
                 let account = VendorAccount {
@@ -96,4 +97,33 @@ fn an_answer_that_proves_nothing_starts_no_work() {
         assert!(!report.is_usable());
     }
     assert!(!evidence.exists());
+}
+
+#[test]
+fn an_invented_vendor_is_inspected_by_the_same_operation() {
+    let state = tempfile::tempdir().expect("state");
+    let evidence = state.path().join("accounts.json");
+    let inspect = |printed: Option<&str>| {
+        LarchRuntime::current_thread()
+            .expect("runtime")
+            .block_on(inspect_vendors(
+                &[&Invented],
+                &decision("one"),
+                &evidence,
+                NOW,
+                async |vendor| {
+                    assert_eq!(vendor.inspection().arguments, ["whoami"]);
+                    printed.map(str::to_owned)
+                },
+            ))
+            .expect("inspection")
+            .remove(0)
+    };
+    assert!(inspect(Some("ada")).is_usable());
+    assert_eq!(
+        inspect(Some("bob")).health,
+        AccountHealth::IdentityMismatch
+    );
+    let line = inspect(None).line();
+    assert!(line.starts_with("account invented unavailable"), "{line}");
 }

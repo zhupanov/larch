@@ -23,7 +23,8 @@ use crate::external_agent::{
 use larch_adapters::{
     ExactDiffRequest, GitCli, GitCliError, GitCliPolicy, GitPath as GitCliPath, GitRef,
     GixRepository, NoopProcessObserver, PathIntent, PluginRoot, TemporaryRoot, TokioProcessRunner,
-    accounts::{evidence_scope, process_account_decision},
+    account_health::{AccountAdmission, admit_accounts, evidence_path},
+    accounts::{AccountContext, decide, evidence_scope, process_account_decision},
     atomic_write_bytes, check_reviewers, read_optional_utf8_lossy, read_utf8,
     run_cursor_model_list,
     runtime::{Cancellation, LarchRuntime},
@@ -34,12 +35,12 @@ use larch_adapters::{
 use larch_core::{
     CODEX_REVIEW_MODEL_DEFAULT, CheckReviewersConfig, CodexGateMessage, CodexModelRole, Commit,
     DegradedToolsResult, ModelTool, ProbeTtl, RepositoryRead, ReviewerWaitConfig, ReviewerWaitHost,
-    ReviewerWaitRow, Revision, VendorProgram, WAIT_DEFAULT_POLL_INTERVAL_SECONDS,
-    WAIT_DEFAULT_TIMEOUT_SECONDS, classify_diff, claude_model_from_transcript,
-    codex_probe_identity, emit_kv, env as env_names, extract_model_from_argv,
-    model_list_timeout_seconds, norm_bool, norm_tristate, parse_generated_paths,
-    resolve_model_args, resolve_model_pins, tool_state, transcript_path_from_claude_source,
-    validate_emitted_token, wait_for_reviewers,
+    ReviewerWaitRow, Revision, VENDOR_DESCRIPTORS, VendorProgram,
+    WAIT_DEFAULT_POLL_INTERVAL_SECONDS, WAIT_DEFAULT_TIMEOUT_SECONDS, account_vendor,
+    account_vendors, classify_diff, claude_model_from_transcript, codex_probe_identity, emit_kv,
+    env as env_names, extract_model_from_argv, model_list_timeout_seconds, norm_bool,
+    norm_tristate, parse_generated_paths, resolve_model_args, resolve_model_pins, tool_state,
+    transcript_path_from_claude_source, validate_emitted_token, wait_for_reviewers,
 };
 
 const WAIT_USAGE: &str =
@@ -476,7 +477,10 @@ pub fn check_reviewers_with_environment(
         skip_cursor_probe,
         env_map,
         |name| env::var_os(name),
-        |runtime, config, context| {
+        |runtime, config, context, admission| {
+            for line in admission.refused.values().chain(&admission.warnings) {
+                eprintln!("agent check-reviewers: {line}");
+            }
             let runner = TokioProcessRunner::new(Arc::new(NoopProcessObserver));
             runtime.block_on(check_reviewers(
                 &runner,
@@ -501,7 +505,12 @@ pub fn with_reviewer_probe<T>(
     skip_cursor_probe: bool,
     env_map: &BTreeMap<String, String>,
     variable: impl Fn(&str) -> Option<OsString>,
-    probe: impl FnOnce(&LarchRuntime, &CheckReviewersConfig, CheckReviewersContext<'_>) -> T,
+    probe: impl FnOnce(
+        &LarchRuntime,
+        &CheckReviewersConfig,
+        CheckReviewersContext<'_>,
+        &AccountAdmission,
+    ) -> T,
 ) -> Result<T, String> {
     let Ok(runtime) = LarchRuntime::current_thread() else {
         return Err(format!("{caller}: could not start the local runtime"));
@@ -520,6 +529,12 @@ pub fn with_reviewer_probe<T>(
     let user = text(env_names::USER);
     let openai_api_key = larch_adapters::accounts::exported_key(larch_core::VendorProgram::Codex);
     let cursor_api_key = larch_adapters::accounts::exported_key(larch_core::VendorProgram::Cursor);
+    let admission = admission(&runtime, &variable);
+    let refused = |program| {
+        admission
+            .refused
+            .contains_key(account_vendor(program).key())
+    };
     let config = CheckReviewersConfig::from_env_values(
         text(env_names::LARCH_PROBE_TTL_SECONDS).as_deref(),
         text(env_names::LARCH_PROBE_NEGATIVE_TTL_SECONDS).as_deref(),
@@ -527,8 +542,8 @@ pub fn with_reviewer_probe<T>(
         text(env_names::LARCH_EXTERNAL_AUTH_RETRIES).as_deref(),
         text(env_names::LARCH_PROBE_RETRIES).as_deref(),
         text(env_names::LARCH_PROBE_TIMEOUT_RETRIES).as_deref(),
-        skip_codex_probe,
-        skip_cursor_probe,
+        skip_codex_probe || refused(VendorProgram::Codex),
+        skip_cursor_probe || refused(VendorProgram::Cursor),
         None,
     );
     let context = CheckReviewersContext {
@@ -542,7 +557,59 @@ pub fn with_reviewer_probe<T>(
         platform: platform_name(),
         env_map,
     };
-    Ok(probe(&runtime, &config, context))
+    Ok(probe(&runtime, &config, context, &admission))
+}
+
+/// The gate's Codex and Cursor reasons: why the selected account can't use a
+/// vendor whose probe did not pass, else `codex_detail` for Codex.
+///
+/// A probe the account's state prevented left no detail of its own.
+pub fn gate_reasons(
+    [codex, cursor]: [(&str, &str); 2],
+    codex_detail: Option<CodexGateMessage>,
+) -> (Option<CodexGateMessage>, Option<String>) {
+    let down = |(binary, present): (&str, &str)| {
+        tool_state(norm_tristate(binary), norm_bool(present)) == "probe-failed"
+    };
+    if !down(codex) && !down(cursor) {
+        return (codex_detail, None);
+    }
+    let refused = LarchRuntime::current_thread().map_or_else(
+        |_| BTreeMap::new(),
+        |runtime| admission(&runtime, &|name| env::var_os(name)).refused,
+    );
+    let refusal = |program| refused.get(account_vendor(program).key());
+    (
+        refusal(VendorProgram::Codex)
+            .map(CodexGateMessage::new)
+            .or(codex_detail),
+        refusal(VendorProgram::Cursor).cloned(),
+    )
+}
+
+/// Ask every login of this process's account whether work may start on it.
+fn admission(
+    runtime: &LarchRuntime,
+    variable: &dyn Fn(&str) -> Option<OsString>,
+) -> AccountAdmission {
+    let home = variable(env_names::HOME).unwrap_or_default();
+    let decision = decide(AccountContext {
+        vendors: &account_vendors(),
+        user_home: Path::new(&home),
+        variable,
+    });
+    let runner = TokioProcessRunner::new(Arc::new(NoopProcessObserver));
+    let programs: Vec<_> = VENDOR_DESCRIPTORS
+        .values()
+        .map(larch_core::VendorDescriptor::program)
+        .collect();
+    runtime.block_on(admit_accounts(
+        &runner,
+        &decision,
+        &programs,
+        evidence_path(variable).as_deref(),
+        &Cancellation::new(),
+    ))
 }
 
 fn degraded_tools_gate_command(arguments: &DegradedToolsGateArguments) -> ExitCode {
@@ -570,6 +637,13 @@ fn degraded_tools_gate_command(arguments: &DegradedToolsGateArguments) -> ExitCo
     }
     let codex_gate_message =
         codex_gate_message_for_probe_failed(&codex_binary_found, &codex_present);
+    let (codex_gate_message, cursor_refusal) = gate_reasons(
+        [
+            (&codex_binary_found, &codex_present),
+            (&cursor_binary_found, &cursor_present),
+        ],
+        codex_gate_message,
+    );
     let result = DegradedToolsResult::classify(
         &codex_binary_found,
         &codex_present,
@@ -577,6 +651,7 @@ fn degraded_tools_gate_command(arguments: &DegradedToolsGateArguments) -> ExitCo
         &cursor_present,
         &arguments.skill,
         codex_gate_message.as_ref(),
+        cursor_refusal.as_deref(),
     );
     for line in result.kv_lines() {
         println!("{line}");
