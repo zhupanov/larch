@@ -2,6 +2,7 @@
 
 use larch_adapters::{
     SecureTempDir, TemporaryRoot,
+    accounts::{account_decision, evidence_scope},
     runtime::LarchRuntime,
     vendor_auth::ProbeCache,
     vendor_reviewers::{
@@ -11,10 +12,11 @@ use larch_adapters::{
 };
 use larch_core::{
     CODEX_REVIEW_MODEL_DEFAULT, CURSOR_MODEL_LIST_HEADER, CheckReviewersConfig, ChildEnvironment,
-    CodexGateDetail, ExternalProgram, HostUtilityProgram, MODEL_PINS_STATUS_LIST_FAILED,
-    PROBE_TIMEOUT_EXIT_CODE, ProbeTtl, ProcessError, ProcessErrorKind, VendorProgram,
+    CodexGateDetail, CodexModelRole, ExternalProgram, HostUtilityProgram,
+    MODEL_PINS_STATUS_LIST_FAILED, ModelTool, PROBE_TIMEOUT_EXIT_CODE, ProbeTtl, ProcessError, ProcessErrorKind, VendorProgram,
     codex_env_auth_from_key, codex_gate_detail_file_name, codex_probe_identity,
-    detect_codex_cli_gate, list_failed_detail, probe_stamp_file_name, resolve_model_pins,
+    cursor_probe_identity, detect_codex_cli_gate, extract_model_from_argv, list_failed_detail,
+    probe_stamp_file_name, resolve_model_args, resolve_model_pins,
 };
 use larch_test_support::{FakeProcessRunner, NeverCancelled, ProcessOutputBuilder};
 use std::{
@@ -76,12 +78,117 @@ fn codex_identity(openai_api_key: Option<&str>) -> String {
     )
 }
 
-fn codex_cache(temp: &Path) -> ProbeCache {
+/// The cache key of the Cursor model `env_map` selects.
+fn cursor_identity(env_map: &BTreeMap<String, String>) -> String {
+    let model = resolve_model_args(
+        ModelTool::Cursor,
+        false,
+        "",
+        CodexModelRole::Default,
+        env_map,
+    )
+    .expect("model");
+    cursor_probe_identity(&extract_model_from_argv(model.argv()))
+}
+
+#[test]
+fn a_cursor_verdict_is_its_models_own() {
+    let temp = tempfile::tempdir().expect("temp");
+    let bin = temp.path().join("bin");
+    make_executable(&bin, "cursor");
+    let home = tempfile::tempdir().expect("home");
+    let root = temporary_root(temp.path());
+    let ok = || Ok(ProcessOutputBuilder::success().stdout(b"OK\n".to_vec()).build());
+    let runner = FakeProcessRunner::new([ok(), ok()]);
+    let runtime = LarchRuntime::current_thread().expect("runtime");
+    for (model, calls) in [("one", 1), ("one", 1), ("two", 2)] {
+        let env_map = BTreeMap::from([("LARCH_CURSOR_MODEL".to_owned(), model.to_owned())]);
+        let context = CheckReviewersContext {
+            temporary_root: &root,
+            home: home.path(),
+            working_directory: temp.path(),
+            path_env: bin.to_str(),
+            user: Some("ada"),
+            openai_api_key: None,
+            cursor_api_key: Some(SECRET),
+            platform: "Linux",
+            env_map: &env_map,
+        };
+        let result = runtime.block_on(check_reviewers(
+            &runner,
+            &config(true, false),
+            context,
+            &NeverCancelled,
+        ));
+        assert!(result.cursor_present());
+        assert_eq!(runner.requests().len(), calls, "{model}");
+    }
+}
+
+/// The scope of a Cursor verdict, which an exported key of whoever runs these
+/// tests is part of.
+fn cursor_scope(temp: &Path, home: &Path) -> String {
+    evidence_scope(
+        &account_decision(home),
+        VendorProgram::Cursor,
+        temp.join("bin").to_str(),
+    )
+}
+
+/// The file of the verdict a Cursor probe of the default model leaves.
+fn cursor_stamp(temp: &Path, home: &Path) -> String {
+    let scope = cursor_scope(temp, home);
+    let user = if scope.is_empty() {
+        "ada".to_owned()
+    } else {
+        format!("ada-{scope}")
+    };
+    probe_stamp_file_name(&cursor_identity(&BTreeMap::new()), &user)
+}
+
+/// The cache a run with `home` reads, where its `bin` directory is on `PATH`.
+fn codex_cache(temp: &Path, home: &Path) -> ProbeCache {
     ProbeCache::new(
         temporary_root(temp),
         Some("ada"),
         ProbeTtl::from_seconds(60, 0),
     )
+    .for_account(&codex_scope(temp, home))
+}
+
+fn codex_scope(temp: &Path, home: &Path) -> String {
+    evidence_scope(
+        &account_decision(home),
+        VendorProgram::Codex,
+        temp.join("bin").to_str(),
+    )
+}
+
+#[test]
+fn a_codex_verdict_ends_with_its_credential_executable_or_account() {
+    let temp = tempfile::tempdir().expect("temp");
+    make_executable(&temp.path().join("bin"), "codex");
+    let home = tempfile::tempdir().expect("home");
+    let other = tempfile::tempdir().expect("home");
+    let verdict = |home: &Path| codex_cache(temp.path(), home).read_verdict("codex");
+    codex_cache(temp.path(), home.path())
+        .write_verdict("codex", true)
+        .expect("stamp");
+    assert_eq!(verdict(home.path()), Some(true));
+    assert_eq!(verdict(other.path()), None);
+
+    fs::write(temp.path().join("bin/codex"), "#!/bin/sh\n# updated\n").expect("update");
+    assert_eq!(verdict(home.path()), None);
+
+    // An operator with CODEX_HOME set has the credential elsewhere.
+    if std::env::var_os("CODEX_HOME").is_none() {
+        codex_cache(temp.path(), home.path())
+            .write_verdict("codex", true)
+            .expect("stamp");
+        fs::create_dir(home.path().join(".codex")).expect("codex home");
+        fs::write(home.path().join(".codex/auth.json"), "{}").expect("credential");
+        assert_eq!(verdict(home.path()), None);
+    }
 }
 
 fn gate_detail() -> CodexGateDetail {
@@ -198,8 +305,10 @@ fn cursor_cache_hit_skips_probe_spawn() {
         temporary_root(temp.path()),
         Some("ada"),
         ProbeTtl::from_seconds(60, 0),
-    );
-    cache.write_verdict("cursor", true).expect("stamp");
+    )
+    .for_account(&cursor_scope(temp.path(), home.path()));
+    cache
+        .write_verdict(&cursor_identity(&BTreeMap::new()), true).expect("stamp");
     let runner = FakeProcessRunner::new(std::iter::empty());
 
     let result = run_check(
@@ -256,7 +365,7 @@ fn cursor_probe_success_marks_present_and_writes_stamp() {
 
     let stamp = temporary_root(temp.path())
         .path()
-        .join(probe_stamp_file_name("cursor", "ada"));
+        .join(cursor_stamp(temp.path(), home.path()));
     assert_eq!(fs::read_to_string(stamp).expect("stamp"), "true\n");
 }
 
@@ -355,7 +464,7 @@ fn codex_positive_cache_hit_skips_probe_spawn() {
     make_executable(&bin, "codex");
     let home = tempfile::tempdir().expect("home");
     let identity = codex_identity(None);
-    codex_cache(temp.path())
+    codex_cache(temp.path(), home.path())
         .write_verdict(&identity, true)
         .expect("stamp");
     let runner = FakeProcessRunner::new(std::iter::empty());
@@ -385,7 +494,7 @@ fn codex_negative_cache_hit_returns_gate_detail_without_spawn() {
     make_executable(&bin, "codex");
     let home = tempfile::tempdir().expect("home");
     let identity = codex_identity(None);
-    let cache = codex_cache(temp.path());
+    let cache = codex_cache(temp.path(), home.path());
     let detail = gate_detail();
     cache.write_verdict(&identity, false).expect("stamp");
     cache
@@ -457,7 +566,10 @@ fn codex_live_probe_success_writes_identity_stamp() {
 
     let stamp = temporary_root(temp.path())
         .path()
-        .join(probe_stamp_file_name(&identity, "ada"));
+        .join(probe_stamp_file_name(
+            &identity,
+            &format!("ada-{}", codex_scope(temp.path(), home.path())),
+        ));
     assert_eq!(fs::read_to_string(stamp).expect("stamp"), "true\n");
 }
 
@@ -518,7 +630,10 @@ fn codex_probe_gate_failure_persists_gate_detail() {
     assert_eq!(result.codex_gate_detail(), Some(&detail));
     let gate_path = temporary_root(temp.path())
         .path()
-        .join(codex_gate_detail_file_name(&identity, "ada"));
+        .join(codex_gate_detail_file_name(
+            &identity,
+            &format!("ada-{}", codex_scope(temp.path(), home.path())),
+        ));
     assert!(gate_path.is_file());
 }
 
@@ -647,7 +762,7 @@ fn cursor_preread_failure_on_darwin_skips_agent_probe() {
 
     let stamp = temporary_root(temp.path())
         .path()
-        .join(probe_stamp_file_name("cursor", "ada"));
+        .join(cursor_stamp(temp.path(), home.path()));
     assert_eq!(fs::read_to_string(stamp).expect("stamp"), "false\n");
 }
 

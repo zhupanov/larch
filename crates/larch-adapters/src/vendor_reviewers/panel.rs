@@ -14,6 +14,7 @@ use super::{
 };
 use crate::{
     SecureTempDir,
+    accounts::{account_decision, installed_under, require_vendor},
     vendor_auth::{CursorPreflightConfig, VendorAuthContext},
     vendor_lifecycle::StartupLockGuard,
 };
@@ -21,7 +22,9 @@ use larch_core::{
     CURSOR_PREFLIGHT_AUTH_RC, CURSOR_PREREAD_FAIL_MSG, ChildEnvironment, CodexEnvAuth,
     CodexProbeAttempt, CodexProbeLoop, CursorProbeLoop, ExternalProcessRunner, ExternalProgram,
     PROBE_NO_RETRY_RC, PROBE_TIMEOUT_EXIT_CODE, ProbeRetryLimits, ProbeStep, ProcessCancellation,
-    ProcessRequest, VendorProgram, binary_on_path, codex_env_auth_from_key,
+    ProcessRequest, VendorProgram, account_vendor,
+    accounts::AccountRoute,
+    binary_on_path, codex_env_auth_from_key,
     implement_epic::{
         panel_pins::{
             Cli, NO_PIN, PanelPins, ReviewerProbe, check_listed, command_text, first_line,
@@ -32,7 +35,7 @@ use larch_core::{
     parse_cursor_model_list,
     reviewer_panel::panel_variables,
 };
-use std::{ffi::OsString, num::NonZeroUsize};
+use std::{collections::BTreeMap, ffi::OsString, num::NonZeroUsize};
 
 /// Capture ceiling for a model list: `codex debug models` prints each model's
 /// instructions, near 1 MB in codex-cli 0.177 (#9430).
@@ -50,6 +53,8 @@ pub struct PanelProbeContext<'a> {
     /// What the caller has for a child's environment. A command gets of it
     /// only what [`panel_variables`] allows.
     pub environment: &'a [(ChildEnvironment, OsString)],
+    /// Why the selected account can't use a vendor, by registry key.
+    pub refused: &'a BTreeMap<&'static str, String>,
 }
 
 /// Probe every CLI of the panel, Codex, Cursor, Opus, Fable, in that order.
@@ -62,6 +67,16 @@ pub async fn probe_panel<R: ExternalProcessRunner>(
 ) -> Vec<ReviewerProbe> {
     let key_live =
         codex_env_auth_from_key(context.reviewers.openai_api_key) == CodexEnvAuth::Include;
+    let decision = account_decision(context.reviewers.home);
+    let route = if key_live {
+        AccountRoute::ApiKey
+    } else {
+        decision
+            .as_ref()
+            .ok()
+            .and_then(|decision| decision.vendor(Cli::Codex.auth_tool()))
+            .map_or(AccountRoute::Unknown, |account| account.route)
+    };
     let mut claude: Option<Result<(), String>> = None;
     let mut probes = Vec::new();
     for cli in Cli::ALL {
@@ -69,7 +84,16 @@ pub async fn probe_panel<R: ExternalProcessRunner>(
         let mut newer = Vec::new();
         let outcome = if models.is_empty() {
             Err(NO_PIN.to_owned())
-        } else if !binary_on_path(cli.binary(), context.reviewers.path_env) {
+        } else if let Some(why) = context.refused.get(cli.auth_tool()) {
+            Err(why.clone())
+        } else if let Err(why) = require_vendor(&decision, cli.program()) {
+            Err(why)
+        } else if !installed_under(
+            &decision,
+            account_vendor(cli.program()),
+            context.reviewers.path_env,
+            || binary_on_path(cli.binary(), context.reviewers.path_env),
+        ) {
             Err(why::not_installed(cli.binary()))
         } else {
             match cli {
@@ -100,7 +124,7 @@ pub async fn probe_panel<R: ExternalProcessRunner>(
             cli,
             models,
             unavailable: outcome.err(),
-            billing: cli.billing(key_live),
+            billing: cli.billing(route),
             newer,
         });
     }

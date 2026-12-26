@@ -452,6 +452,58 @@ mod debate_commands_tests {
         assert_eq!(outcome.error_class, Some("unsupported_transport"));
     }
 
+    /// Without accounts a Codex turn signs in from the operator's `CODEX_HOME`.
+    /// It runs in a process of its own, whose environment the launch copies.
+    #[test]
+    fn a_codex_turn_keeps_the_operators_codex_home() {
+        const HOME: &str = "LARCH_TEST_DEBATE_HOME";
+        if let Some(home) = std::env::var_os(HOME).map(PathBuf::from) {
+            let outcome = default_runner(&TurnRequest {
+                prompt: "say".to_owned(),
+                workdir: home.clone(),
+                output: home.join("turn.out"),
+                session_handle: VendorSessionHandle::create(
+                    "codex",
+                    "123e4567-e89b-12d3-a456-426614174000",
+                )
+                .ok(),
+                model: "gpt-test".to_owned(),
+            });
+            assert!(outcome.ok, "{:?}", outcome.error_class);
+            let used = std::fs::read_to_string(home.join("used")).expect("a call");
+            assert_eq!(used.trim(), home.join("chosen").display().to_string());
+            return;
+        }
+        let home = std::fs::canonicalize(unique_dir("codex-home")).expect("home");
+        std::fs::create_dir_all(home.join("chosen")).expect("directory");
+        let codex = home.join("codex");
+        let script = format!(
+            "#!/bin/sh\necho \"$CODEX_HOME\" > '{0}/used'\necho answer > '{0}/turn.out'\n",
+            home.display()
+        );
+        std::fs::write(&codex, script).expect("codex");
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        std::fs::set_permissions(&codex, mode).expect("mode");
+        let (_, module) = module_path!().split_once("::").expect("a crate's module");
+        let test = format!("{module}::a_codex_turn_keeps_the_operators_codex_home");
+        let output = std::process::Command::new(std::env::current_exe().expect("test")) // lint-subprocess-via-runner: ok test-only child
+            .args([&test, "--exact"])
+            .env_clear()
+            .env("HOME", &home)
+            .env("TMPDIR", &home)
+            .env("PATH", format!("{}:/usr/bin:/bin", home.display()))
+            .env("CODEX_HOME", home.join("chosen"))
+            .env(HOME, &home)
+            .output()
+            .expect("the test");
+        let said = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && said.contains(" 1 passed"),
+            "{said}"
+        );
+        std::fs::remove_dir_all(&home).expect("removed");
+    }
+
     #[test]
     fn record_turn_input_file_drives_claude_slot() {
         let (debate, fingerprint) = seed_prepared(true);

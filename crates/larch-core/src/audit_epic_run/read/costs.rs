@@ -11,7 +11,7 @@ use super::{super::figures::helpers::sum_amount, split_table};
 use crate::implement_epic::{
     cost::{
         AGENTS_TABLE, Amount, CHECKPOINTS_TABLE, DRAINS_TABLE, LOOP_AGENT, ROWS_HEADER,
-        SESSION_TABLE, cli::is_cli_key, driver::ROLE as LOOP_ROLE, parse_dollars4,
+        SESSION_TABLE, cli::is_cli_key, driver::ROLE as LOOP_ROLE, parse_dollars4, prices::Billing,
     },
     parse_utc,
     records::{CostPart, Costs, cost_parts, named_rows, tagged_line},
@@ -24,7 +24,7 @@ pub type Row = BTreeMap<String, String>;
 
 /// `agents.tsv`'s columns after `session`, each with the recorded column it
 /// comes from.
-pub const AGENT_COLUMNS: [(&str, &str); 28] = [
+pub const AGENT_COLUMNS: [(&str, &str); 29] = [
     ("agent", "agent"),
     ("item", "item"),
     ("role", "role"),
@@ -53,6 +53,7 @@ pub const AGENT_COLUMNS: [(&str, &str); 28] = [
     ("written_at", "written_at"),
     ("first_id", "first_id"),
     ("last_id", "last_id"),
+    ("billing", "billing"),
 ];
 
 /// The first words of the tagged lines the reader knows: one of these in
@@ -243,6 +244,7 @@ fn agent_row(header: &[&str], line: &str, session: &str, old: bool) -> Result<Ro
             "first" | "last" => is_time(cell),
             "written_at" => is_written_at(cell),
             "first_id" | "last_id" => is_encoded_id(cell),
+            "billing" => unknown || Billing::parse(cell).is_some(),
             _ => !cell.trim().is_empty(),
         }
     };

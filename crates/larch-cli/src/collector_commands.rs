@@ -1205,8 +1205,7 @@ fn build_retry_request(
         request = request.with_environment(key, value);
     }
     if tool == "cursor" {
-        let credential = env::var(larch_core::env::CURSOR_API_KEY)
-            .ok()
+        let credential = larch_adapters::accounts::exported_key(larch_core::VendorProgram::Cursor)
             .and_then(|raw| CursorCredential::parse(raw.trim()));
         for (key, value) in cursor_child_environment(credential.as_ref()) {
             request = request.with_environment(key, value);

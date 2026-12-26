@@ -9,6 +9,7 @@
 use larch_core::{
     ChildEnvironment, CodexEnvAuth, ExternalProcessRunner, ExternalProgram, ProcessCancellation,
     ProcessErrorKind, ProcessRequest, VendorArgv, VendorLaunchRequest, VendorSessionHandle,
+    accounts::AccountRoute,
     build_claude_panel_argv, build_codex_resume_argv, build_codex_session_argv,
     build_cursor_ask_resume_argv, build_cursor_create_chat_argv,
     implement_epic::{cost::prices::Billing, panel_pins::Cli, settings::ProbeLimits},
@@ -44,6 +45,8 @@ pub struct PanelCall<'a> {
     pub environment: &'a [(ChildEnvironment, OsString)],
     /// Codex goes through the `OPENAI_API_KEY` override.
     pub codex_env_key: bool,
+    /// How the caller's Codex signs in, which its billing follows.
+    pub codex_route: AccountRoute,
     /// A resumed Codex thread's baseline: the highest total kept for it.
     pub codex_baseline: PanelUsage,
 }
@@ -179,6 +182,7 @@ pub async fn run_panel_call<R: ExternalProcessRunner>(
         error_text: &error_text,
         runner_error: ran.failed.as_deref(),
     });
+    note_sign_in(call.cli, &outcome);
     if spent_nothing(call.cli, &ran, read.spending, &outcome) {
         result.usage_whole = true;
         result.codex_total = None;
@@ -215,7 +219,7 @@ fn before_output(call: &PanelCall<'_>, auth: PanelAuth) -> PanelCallResult {
         usage_whole: true,
         codex_total: None,
         codex_thread: None,
-        billing: billing(call.cli, call.codex_env_key),
+        billing: billing(call.cli, call.codex_route),
         auth,
         stdout_truncated: false,
     }
@@ -237,6 +241,13 @@ fn spent_nothing(cli: Cli, ran: &Ran, spending: Spending, outcome: &Outcome) -> 
     };
     ran.error == Some(ProcessErrorKind::Spawn)
         || (turned_away && ran.status.is_some() && !ran.stdout_truncated)
+}
+
+/// A failure to sign in ends every earlier probe verdict of the vendor.
+fn note_sign_in(cli: Cli, outcome: &Outcome) {
+    if *outcome == Outcome::NotLoggedIn {
+        crate::accounts::forget_evidence(cli.auth_tool());
+    }
 }
 
 /// Check a call's request and give its CLI's environment.

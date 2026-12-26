@@ -188,10 +188,22 @@ mod panel_tests {
 
     #[test]
     fn billing_follows_the_cli() {
-        assert_eq!(billing(Cli::Codex, true), Billing::Metered);
-        assert_eq!(billing(Cli::Codex, false), Billing::Subscription);
-        assert_eq!(billing(Cli::Cursor, true), Billing::Subscription);
-        assert_eq!(billing(Cli::Fable, false), Billing::Metered);
+        assert_eq!(
+            billing(Cli::Codex, crate::accounts::AccountRoute::ApiKey),
+            Billing::Metered
+        );
+        assert_eq!(
+            billing(Cli::Codex, crate::accounts::AccountRoute::Login),
+            Billing::Subscription
+        );
+        assert_eq!(
+            billing(Cli::Cursor, crate::accounts::AccountRoute::ApiKey),
+            Billing::Subscription
+        );
+        assert_eq!(
+            billing(Cli::Fable, crate::accounts::AccountRoute::Login),
+            Billing::Metered
+        );
     }
 
     #[test]

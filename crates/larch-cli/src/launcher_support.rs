@@ -19,8 +19,10 @@ use std::{
 
 use larch_adapters::{
     ConfinedPath, CursorConfigContext, NoopProcessObserver, PathIntent, TemporaryRoot,
-    TokioProcessRunner, atomic_write_bytes_in, atomic_write_utf8_in, ensure_directory_chain,
-    open_confined_read, read_optional_utf8_lossy,
+    TokioProcessRunner,
+    accounts::binary_installed,
+    atomic_write_bytes_in, atomic_write_utf8_in, ensure_directory_chain, open_confined_read,
+    read_optional_utf8_lossy,
     runtime::{Cancellation, LarchRuntime},
     vendor_auth::{
         CursorPreflightConfig, CursorTokenPreread, VendorAuthContext, cursor_auth_preflight,
@@ -32,8 +34,7 @@ use larch_adapters::{
 use larch_core::{
     AuthVerdict, ChildEnvironment, ClaudeUsageTotals, ExternalAuthVerdict, LaunchFailureInputs,
     LauncherArtifact, LauncherArtifactKind, LauncherArtifactPaths, RepositoryRead as _, SafeText,
-    VendorProgram, classify_launch_failure, emit_kv, external_auth_verdict, parse_claude_envelope,
-    parse_claude_usage,
+    VendorProgram, classify_launch_failure, emit_kv, parse_claude_envelope, parse_claude_usage,
 };
 
 use crate::external_agent::{
@@ -307,10 +308,12 @@ pub fn is_non_empty_file(path: &Path) -> bool {
 /// Return whether a vendor executable is reachable on `PATH`.
 #[must_use]
 pub fn vendor_on_path(program: VendorProgram) -> bool {
-    let Ok(path) = env::var("PATH") else {
-        return false;
-    };
-    env::split_paths(&path).any(|directory| directory.join(program.executable()).is_file())
+    let executable = program.executable();
+    binary_installed(executable, || {
+        env::var("PATH").is_ok_and(|path| {
+            env::split_paths(&path).any(|directory| directory.join(executable).is_file())
+        })
+    })
 }
 
 /// Return whether a launcher argument is a positive decimal integer.
@@ -466,7 +469,10 @@ pub fn classify_launcher_failure(
         read_text(&artifacts.path(LauncherArtifactKind::Stderr)),
         read_text(artifacts.output()),
     ];
-    let verdict = external_auth_verdict(tool.executable(), texts.iter().map(String::as_str));
+    let verdict = larch_adapters::accounts::call_auth_verdict(
+        tool.executable(),
+        texts.iter().map(String::as_str),
+    );
     let sidecar = LauncherArtifact::present(read_text(source));
     let output = LauncherArtifact::present(read_text(artifacts.output()));
     let failure = classify_launch_failure(&LaunchFailureInputs {
@@ -845,7 +851,7 @@ pub fn cursor_launch_credential(
     })?;
     let config = CursorPreflightConfig::from_values(
         platform_name(),
-        env::var(larch_core::env::CURSOR_API_KEY).ok().as_deref(),
+        larch_adapters::accounts::exported_key(larch_core::VendorProgram::Cursor).as_deref(),
         request.caller,
     );
     let runner = TokioProcessRunner::new(Arc::new(NoopProcessObserver));

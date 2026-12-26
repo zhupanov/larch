@@ -39,7 +39,7 @@ fn v58_transcript(harness: &Harness, n: u32) {
     let dir = harness
         .world
         .scratch()
-        .join("home/.claude/projects")
+        .join("claude/projects")
         .join(project_key(&cwd))
         .join("v58-session/subagents");
     fs::create_dir_all(&dir).expect("subagents");

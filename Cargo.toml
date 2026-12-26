@@ -45,7 +45,7 @@ larch-core = { version = "=61.0.0", path = "crates/larch-core" }
 larch-harness-mark = { version = "=61.0.0", path = "crates/larch-harness-mark" }
 larch-lint = { version = "=61.0.0", path = "crates/larch-lint" }
 larch-test-support = { version = "=61.0.0", path = "crates/larch-test-support" }
-nix = { version = "0.32.0", default-features = false, features = ["process", "signal", "fs", "dir"] }
+nix = { version = "0.32.0", default-features = false, features = ["process", "signal", "fs", "dir", "user"] }
 num-bigint = { version = "0.5.1", default-features = false, features = ["std"] }
 octocrab = { version = "=0.54.9", default-features = false, features = ["default-client", "jwt-aws-lc-rs", "rustls", "rustls-aws-lc-rs", "timeout"] }
 predicates = { version = "3.1.4", default-features = false }

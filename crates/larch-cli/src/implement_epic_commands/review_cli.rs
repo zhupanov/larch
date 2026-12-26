@@ -21,7 +21,9 @@
 //! run counts only its own tokens.
 
 use super::{
-    Outcome, ReviewCliArgs, Run, Verb, all_file_names,
+    Outcome, ReviewCliArgs, Run, Verb,
+    account::{EpicAccount, held_by_another, login_stop, set_conversation_aside},
+    all_file_names,
     binding::with_forge,
     bindings,
     clone::{Git, failed, git_ref},
@@ -45,12 +47,17 @@ use super::{
 use larch_adapters::{
     CheckoutRequest, ExactDiffRequest, GitPath, GixRepository, MergeTreeRequest,
     NoopProcessObserver, TokioProcessRunner,
+    accounts::{
+        AccountContext, AccountError, decide_once, forget_evidence, key_under, require_vendor,
+    },
     runtime::Cancellation,
     vendor_reviewers::{PanelCall, PanelCallResult, run_panel_call},
 };
 use larch_core::{
-    ChildEnvironment, CodexEnvAuth, RepositoryRead as _, Revision, StatusOptions,
-    VendorSessionHandle, codex_env_auth_from_key,
+    ChildEnvironment, CodexEnvAuth, RepositoryRead as _, Revision, StatusOptions, VendorProgram,
+    VendorSessionHandle, account_vendors,
+    accounts::{AccountDecision, AccountRoute},
+    codex_env_auth_from_key,
     implement_epic::{
         calls::Calls,
         checks::checked_by,
@@ -98,7 +105,8 @@ const DIFF_LIMIT: usize = 64 * 1024 * 1024;
 /// The exit of a call stopped by a signal.
 const STOPPED_EXIT: u8 = 143;
 
-/// The exit of a call another call kept from starting: no attempt spent.
+/// The exit of a call another call kept from starting, or whose account's
+/// login stopped it: no attempt spent.
 const BUSY_EXIT: u8 = 1;
 
 /// The exit of a call that failed and earns its one retry.
@@ -126,16 +134,56 @@ pub fn review_cli_verb(args: &ReviewCliArgs) -> Verb {
     let lookup = |name: &str| bindings::env(name);
     let limits = cli_limits(lookup)?;
     let pins = read_pins(reviewers_setting(lookup))?;
-    let (environment, codex_env_key) = call_environment();
-    let setup = CallSetup {
-        pins: &pins,
-        limits: &limits,
-        environment: &environment,
-        codex_env_key,
-    };
-    with_forge(&run.epic(), async |forge, _| {
-        review_cli(forge, &run, args, &setup, stop_signal()).await
+    let given = call_environment();
+    let cli = cli_of(args)?;
+    under_account(&run, args, cli, &given.accounts, |account| {
+        let setup = CallSetup {
+            pins: &pins,
+            limits: &limits,
+            environment: &given.variables,
+            codex_env_key: given.codex_env_key,
+            codex_route: given.codex_route,
+            account: Some(account),
+        };
+        with_forge(&run.epic(), async |forge, _| {
+            review_cli(forge, &run, args, &setup, stop_signal()).await
+        })
     })
+}
+
+/// Make `call` of `cli` under the epic's account: its login is asked again
+/// first where something changed, and no other account's conversation goes on.
+///
+/// # Errors
+/// Refuses, with nothing called, another account or a login that can't be
+/// used.
+pub fn under_account(
+    run: &Run,
+    args: &ReviewCliArgs,
+    cli: Cli,
+    accounts: &Result<AccountDecision, AccountError>,
+    call: impl FnOnce(&EpicAccount) -> Verb,
+) -> Verb {
+    require_vendor(accounts, cli.program())?;
+    let account = EpicAccount::of(run)?;
+    account.bind(accounts)?;
+    account.recheck(accounts, cli)?;
+    // A skill step's conversations are in its work's directory.
+    let directory = match (&args.step, &args.work) {
+        (Some(step), _) => Some(run.step_dir(step)?),
+        (None, Some(work)) => Some(run.work_dir(work)?),
+        (None, None) => None,
+    };
+    if let Some(directory) = &directory {
+        account.retire_conversation(directory, cli)?;
+    }
+    let outcome = call(&account);
+    if let Some(directory) = &directory
+        && let Err(why) = account.keep_conversation(directory, cli)
+    {
+        eprintln!("review-cli: {why}");
+    }
+    outcome
 }
 
 /// What a call takes beyond its arguments: the pins, the time limits, and
@@ -147,13 +195,44 @@ pub struct CallSetup<'a> {
     pub environment: &'a [(ChildEnvironment, OsString)],
     /// Codex goes through the `OPENAI_API_KEY` override.
     pub codex_env_key: bool,
+    /// How Codex signs in, which its billing follows.
+    pub codex_route: AccountRoute,
+    /// The epic's account, which must hold every conversation resumed.
+    pub account: Option<&'a EpicAccount>,
+}
+
+/// What [`call_environment`] gives a call.
+pub struct CallEnvironment {
+    pub variables: Vec<(ChildEnvironment, OsString)>,
+    pub codex_env_key: bool,
+    pub codex_route: AccountRoute,
+    /// The account decision, or why there is none: no CLI may start then.
+    pub accounts: Result<AccountDecision, AccountError>,
 }
 
 /// What a reviewer CLI's environment is made from: the caller's `PATH`,
-/// homes, locale and temporary directory, and both keys. The transport
-/// gives each process only the key its own CLI logs in by (#9785).
-pub fn call_environment() -> (Vec<(ChildEnvironment, OsString)>, bool) {
-    let environment = [
+/// homes, locale and temporary directory, and both keys where no managed
+/// account is selected. The transport gives each process only the key its own
+/// CLI logs in by (#9785).
+pub fn call_environment() -> CallEnvironment {
+    let accounts = decide_once(AccountContext {
+        vendors: &account_vendors(),
+        user_home: Path::new(&bindings::env_os("HOME").unwrap_or_default()),
+        variable: &bindings::env_os,
+    });
+    let key = |program| {
+        let decision = accounts.as_ref().ok()?;
+        key_under(decision, program, &bindings::env_os)
+    };
+    let codex_key = key(VendorProgram::Codex);
+    let cursor_key = key(VendorProgram::Cursor);
+    let codex_env_key = codex_env_auth_from_key(codex_key.as_deref()) == CodexEnvAuth::Include;
+    let codex_route = accounts
+        .as_ref()
+        .ok()
+        .and_then(|decision| decision.vendor(Cli::Codex.auth_tool()))
+        .map_or(AccountRoute::Unknown, |account| account.route);
+    let mut variables: Vec<_> = [
         (ChildEnvironment::Path, "PATH"),
         (ChildEnvironment::Home, "HOME"),
         (ChildEnvironment::User, "USER"),
@@ -161,15 +240,26 @@ pub fn call_environment() -> (Vec<(ChildEnvironment, OsString)>, bool) {
         (ChildEnvironment::Lang, "LANG"),
         (ChildEnvironment::LcAll, "LC_ALL"),
         (ChildEnvironment::TempDir, "TMPDIR"),
-        (ChildEnvironment::OpenAiApiKey, "OPENAI_API_KEY"),
-        (ChildEnvironment::CursorApiKey, "CURSOR_API_KEY"),
+        (ChildEnvironment::CodexHome, "CODEX_HOME"),
     ]
     .into_iter()
     .filter_map(|(key, name)| bindings::env_os(name).map(|value| (key, value)))
+    .filter(|(_, value)| !value.is_empty())
     .collect();
-    let key = bindings::env("OPENAI_API_KEY");
-    let codex_env_key = codex_env_auth_from_key(key.as_deref()) == CodexEnvAuth::Include;
-    (environment, codex_env_key)
+    let keys = [
+        (ChildEnvironment::OpenAiApiKey, codex_key),
+        (ChildEnvironment::CursorApiKey, cursor_key),
+    ];
+    variables.extend(
+        keys.into_iter()
+            .filter_map(|(name, key)| Some((name, OsString::from(key?)))),
+    );
+    CallEnvironment {
+        variables,
+        codex_env_key,
+        codex_route,
+        accounts,
+    }
 }
 
 /// Resolves when `TERM`, `INT` or `HUP` asks the call to stop; never when
@@ -454,7 +544,7 @@ pub async fn review_cli(
     let mut lines = Vec::new();
     // Held until the call ends, so no other call's answer, usage or total
     // comes between (#9783).
-    let taken = match take(&apart, forge, &request, &target, &mut lines).await {
+    let taken = match take(&apart, forge, &request, &target, setup.account, &mut lines).await {
         Ok(taken) => taken,
         Err(why) => return why.end(lines),
     };
@@ -492,6 +582,7 @@ pub async fn review_cli(
         counted,
         total,
         started,
+        account: setup.account,
     };
     let outcome = answer(forge, &request, &staged, &target, &ended, &mut stop, lines).await;
     drop((taken, conversation));
@@ -516,10 +607,12 @@ async fn take(
     forge: &dyn RunForge,
     request: &Request,
     target: &Target,
+    account: Option<&EpicAccount>,
     lines: &mut Vec<String>,
 ) -> Result<Taken, Unheld> {
     loop {
-        let (session, handle, conversation) = begin(apart, forge, request, target, lines).await?;
+        let (session, handle, conversation) =
+            begin(apart, forge, request, target, account, lines).await?;
         keep_there(forge, request, target, &session, lines).await?;
         let clone = apart.clone(&request.clone).await?;
         let now = Session::of(&target.dir, request).map_err(Unheld::Failed)?;
@@ -599,12 +692,14 @@ async fn posted_totals(
 
 /// Hold the conversation the call resumes and confirm it against the PR:
 /// the session, its handle and the hold, which moves to the PR's session
-/// when that one is adopted.
+/// when that one is adopted. A confirmed session that isn't shown to be the
+/// epic's account's is not resumed: a new one takes its place.
 async fn begin(
     apart: &Apart,
     forge: &dyn RunForge,
     request: &Request,
     target: &Target,
+    account: Option<&EpicAccount>,
     lines: &mut Vec<String>,
 ) -> Result<(Session, Option<VendorSessionHandle>, Option<Held>), Unheld> {
     let (mut session, mut held) = hold_session(apart, &target.dir, request).await?;
@@ -613,7 +708,7 @@ async fn begin(
         Ok(()) => session.confirm(forge, request, target, lines).await,
         Err(why) => Err(why),
     };
-    let handle = confirmed.map_err(|why| {
+    let mut handle = confirmed.map_err(|why| {
         // The answer there needs no other: the same call confirms both.
         if target.is_there() {
             lines.push(format!("unposted {} {why}", target.file));
@@ -628,6 +723,13 @@ async fn begin(
         // Let go first: no call waits for one conversation holding another.
         drop(held.take());
         held = Some(apart.conversation(request.cli, id).await?);
+    }
+    if let (Some(account), Some(id)) = (account, session.resume.clone())
+        && !account.holds(&id).map_err(Unheld::Failed)?
+    {
+        set_conversation_aside(&target.dir, request.cli, &id).map_err(Unheld::Failed)?;
+        session = Session::replacing(&target.dir, request.cli, id);
+        handle = None;
     }
     Ok((session, handle, held))
 }
@@ -727,7 +829,7 @@ fn start(
     setup: &CallSetup<'_>,
     staged: &Staged,
 ) -> Result<(Started, String), String> {
-    let billing = request.cli.billing(setup.codex_env_key);
+    let billing = request.cli.billing(setup.codex_route);
     let now = utc_now();
     let counted = Counted::unknown();
     let row = usage_row(request, &counted, (0, &now, &now), LOST, billing);
@@ -869,6 +971,7 @@ struct Ended<'a> {
     counted: Counted,
     total: Option<String>,
     started: Started,
+    account: Option<&'a EpicAccount>,
 }
 
 /// The owner votes first (#9186): a vote's call is refused while the step
@@ -923,6 +1026,9 @@ impl Session {
         };
         let text = read_evidence(&dir.join(&file))?.ok_or_else(|| format!("no {file}"))?;
         let id = panel_sessions::session_id(&file, &text)?;
+        if held_by_another(dir, cli, &id) {
+            return Ok(Self::replacing(dir, request.cli, id));
+        }
         let lost = fs::read_to_string(dir.join(panel_sessions::lost_file(cli)))
             .ok()
             .map(|text| text.trim().to_owned());
@@ -1684,6 +1790,8 @@ enum Posted {
 enum End {
     Written(Written, String),
     Failed(String),
+    /// Its account's login failed: an infrastructure stop.
+    SignedOut(String),
     Stopped,
 }
 
@@ -1801,11 +1909,21 @@ fn end_of(
         }
         CallOutcome::Stopped => End::Stopped,
         CallOutcome::SessionLost => End::Failed(mark_lost(request, target, ended.session)),
-        _ => End::Failed(transport_reason(
-            result,
-            request.cli,
-            "LARCH_IMPLEMENT_EPIC_CLI_SECONDS",
-        )),
+        outcome => {
+            let stop = matches!(outcome, CallOutcome::NotLoggedIn)
+                .then(|| login_stop(ended.account, request.cli))
+                .flatten();
+            stop.map_or_else(
+                || {
+                    End::Failed(transport_reason(
+                        result,
+                        request.cli,
+                        "LARCH_IMPLEMENT_EPIC_CLI_SECONDS",
+                    ))
+                },
+                End::SignedOut,
+            )
+        }
     }
 }
 
@@ -1823,7 +1941,7 @@ impl End {
     fn status(&self, staged: &Staged) -> &'static str {
         match self {
             Self::Written(written, _) => written.status(),
-            Self::Failed(_) => {
+            Self::Failed(_) | Self::SignedOut(_) => {
                 staged.remove();
                 "failed"
             }
@@ -1835,7 +1953,9 @@ impl End {
     /// ends stopped with no answer, for it is run again, nor when its own
     /// answer was `refused`, whose correction took the place of that one.
     const fn settles_fault(&self, stopped: bool, refused: bool) -> bool {
-        !refused && (!stopped || matches!(self, Self::Written(..)))
+        !refused
+            && !matches!(self, Self::SignedOut(_))
+            && (!stopped || matches!(self, Self::Written(..)))
     }
 
     /// The call's last line and exit, once posted as `posted` says.
@@ -1857,6 +1977,10 @@ impl End {
             Self::Failed(why) if !stopped => {
                 lines.push(format!("failed {why}"));
                 Outcome::with_code(lines, FAILED_EXIT)
+            }
+            Self::SignedOut(why) if !stopped => {
+                lines.push(why);
+                Outcome::with_code(lines, BUSY_EXIT)
             }
             _ => {
                 lines.push("stopped".to_owned());
@@ -2402,6 +2526,7 @@ async fn call<F: Future<Output = ()>>(
         output_dir: &staged.output_dir,
         environment: setup.environment,
         codex_env_key: setup.codex_env_key,
+        codex_route: setup.codex_route,
         codex_baseline: with.codex_baseline,
     };
     run_call(&call, stop).await
@@ -2431,6 +2556,10 @@ pub async fn run_call<F: Future<Output = ()>>(
         result = &mut called => result,
     }
     .map_err(|refused| refused.0)?;
+    if matches!(result.outcome, CallOutcome::NotLoggedIn) {
+        // The next call asks the login again before it starts.
+        forget_evidence(call.cli.auth_tool());
+    }
     let seconds = started.elapsed().as_secs();
     let answer = call.output_dir.join("answer.md");
     let unwritten = fs::write(&answer, &result.answer).err().map(|error| {

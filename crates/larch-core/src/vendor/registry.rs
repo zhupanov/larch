@@ -1,6 +1,12 @@
 //! Vendor descriptor registry and capability validation.
 
-use super::{VendorDescriptor, VendorFamilyHooks};
+use super::{
+    VendorDescriptor, VendorFamilyHooks,
+    accounts::{
+        AccountVendor,
+        vendors::{ClaudeAccounts, CodexAccounts, CursorAccounts},
+    },
+};
 use crate::VendorProgram;
 use std::{collections::BTreeMap, error::Error, fmt};
 
@@ -174,3 +180,22 @@ pub static VENDOR_DESCRIPTORS: std::sync::LazyLock<BTreeMap<&'static str, Vendor
         ])
         .expect("built-in vendor registry must validate")
     });
+
+/// The account adapter of a registered vendor. Every vendor has one.
+#[must_use]
+pub const fn account_vendor(program: VendorProgram) -> &'static dyn AccountVendor {
+    match program {
+        VendorProgram::Claude => &ClaudeAccounts,
+        VendorProgram::Codex => &CodexAccounts,
+        VendorProgram::Cursor => &CursorAccounts,
+    }
+}
+
+/// The account adapters of every registered vendor.
+#[must_use]
+pub fn account_vendors() -> Vec<&'static dyn AccountVendor> {
+    VENDOR_DESCRIPTORS
+        .values()
+        .map(|descriptor| account_vendor(descriptor.program()))
+        .collect()
+}

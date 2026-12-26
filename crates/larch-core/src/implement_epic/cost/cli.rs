@@ -295,7 +295,7 @@ fn parse_row(columns: &[&str], line: &str) -> Result<UsageRow, String> {
     let billing = match cell.get("billing") {
         Some(text) => Billing::parse(text)
             .ok_or_else(|| format!("billing `{text}` is neither subscription nor metered"))?,
-        None => reviewer.billing(false),
+        None => reviewer.billing(crate::accounts::AccountRoute::Login),
     };
     let input = number("input")?;
     let cache_write = number("cache_write")?;
@@ -362,6 +362,7 @@ fn price_row(row: &UsageRow, table: &PriceTable) -> Result<AgentRow, String> {
     Ok(AgentRow {
         id: "-".to_owned(),
         cli_key: Some(row.key()),
+        billing: Some(row.billing),
         description: row.description(),
         item: row.step.clone(),
         role: row.cost_role(),
@@ -410,6 +411,7 @@ pub fn recorded_row(row: &CostRow) -> Option<AgentRow> {
     Some(AgentRow {
         id: agent.to_owned(),
         cli_key: call.then(|| row.key.clone()),
+        billing: Billing::parse(row.column("billing")),
         bands: ["to_150k", "to_200k", "to_250k", "past_250k"].map(|band| number(row, band)),
         opening: row.column("opening").parse().ok(),
         first_id: id("first_id"),

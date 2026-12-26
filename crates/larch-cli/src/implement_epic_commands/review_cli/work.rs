@@ -222,6 +222,7 @@ pub(super) async fn review_cli(
         counted,
         total: total.ok().flatten(),
         started,
+        account: setup.account,
     };
     let end = Answered {
         staged: &staged,

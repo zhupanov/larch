@@ -11,6 +11,7 @@ use std::{
 };
 
 use assert_cmd::Command as AssertCommand;
+use larch_test_support::ClaudeProject;
 use predicates::prelude::*;
 use tempfile::TempDir;
 
@@ -112,24 +113,29 @@ fn cursor_wrap_prompt_and_registry_cover_stdout_shapes() {
 #[test]
 fn read_claude_model_prefers_source_file_transcript() {
     let fixture = TempDir::new().expect("fixture");
-    let transcript = fixture.path().join("session.jsonl");
-    write(
-        &transcript,
-        r#"{"type":"assistant","message":{"model":"claude-test-model"}}
-"#,
-    );
-    let source = fixture.path().join("source.txt");
-    write(
-        &source,
-        &format!("TRANSCRIPT_PATH={}\n", transcript.display()),
-    );
+    let project = ClaudeProject::at(fixture.path());
+    let named = |model: &str| {
+        format!("{{\"type\":\"assistant\",\"message\":{{\"model\":\"{model}\"}}}}\n")
+    };
+    let transcript = project.transcript(".claude", "session", &named("claude-test-model"));
+    let read = |account: &str, source: &Path| {
+        larch()
+            .current_dir(&project.repository)
+            .envs(project.environment(account))
+            .env("LARCH_CLAUDE_SOURCE_FILE", source)
+            .args(["agent", "read-claude-model"])
+            .assert()
+            .success()
+    };
+    read("", &project.snapshot(&transcript)).stdout("CLAUDE_MODEL=claude-test-model\n");
 
-    larch()
-        .env("LARCH_CLAUDE_SOURCE_FILE", source.as_os_str())
-        .args(["agent", "read-claude-model"])
-        .assert()
-        .success()
-        .stdout("CLAUDE_MODEL=claude-test-model\n");
+    // #9834: a snapshot that another account's session left is not read.
+    project.two_accounts();
+    let one = project.transcript("one", "one", &named("model-of-one"));
+    let _ = project.transcript("two", "two", &named("model-of-two"));
+    let source = project.snapshot(&one);
+    read("one", &source).stdout("CLAUDE_MODEL=model-of-one\n");
+    read("two", &source).stdout("CLAUDE_MODEL=model-of-two\n");
 }
 
 #[test]

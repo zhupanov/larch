@@ -1280,8 +1280,12 @@ fn claude_request(
     )
     .map_err(|error| error.to_string())?
     .with_environment(ChildEnvironment::ClaudeSubprocessHookExempt, "1");
+    if let Some((key, value)) =
+        larch_adapters::accounts::exported_child_key(larch_core::VendorProgram::Claude)
+    {
+        request = request.with_environment(key, value);
+    }
     for key in [
-        ChildEnvironment::AnthropicApiKey,
         ChildEnvironment::ClaudePluginRoot,
         ChildEnvironment::ClaudePluginData,
     ] {

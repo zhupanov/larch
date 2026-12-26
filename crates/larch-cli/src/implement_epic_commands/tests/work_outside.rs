@@ -235,6 +235,8 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
                 limits: &limits,
                 environment: &environment,
                 codex_env_key: false,
+                codex_route: larch_core::accounts::AccountRoute::Login,
+                account: None,
             };
             block_on(review_cli(
                 self.world.dyn_forge(),

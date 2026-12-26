@@ -15,6 +15,8 @@ Later vendor routing must use `CODEX_BINARY_FOUND` / `CURSOR_BINARY_FOUND` or a 
 
 The Step 0 probe does not probe the sol implementation role or terra vote and fix roles. Those models remain launch-time checks, and their failures use the existing local fallback paths.
 
+A vendor that the operator's selected account leaves out, or whose login can't be used, is unavailable like a missing binary. The reason printed names the repair; relay it. Never sign in by another account or key instead.
+
 ## Degraded-tools gate (Step 0)
 
 Issue #3207: Step 0 health probes exist to warn or stop the operator before work starts. They do not decide later reviewer, voter, fixer, scout, or implementer routing.

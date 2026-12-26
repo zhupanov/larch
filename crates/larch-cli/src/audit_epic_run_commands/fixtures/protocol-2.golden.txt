@@ -24,13 +24,13 @@ verdict audit
 account
 runner
 == agents.tsv
-session	agent	item	role	model	requests	over200k	peak	input	output	read	write5m	write1h	rewrites	rewritten	starts	first	last	cost	description	notices	to150k	to200k	to250k	past250k	opening	written_at	first_id	last_id
-20260102T030405Z-9f3a	loop	-	loop	claude-opus-5-6	2	0	40000	1	2	3	4	5	0	0	1	2026-01-02T03:04:05Z	2026-01-02T04:01:00Z	0.1000	loop driver	0	2	0	0	0	-	-	req_l1	req_l2
-20260102T030405Z-9f3a	aaaa	1	session	claude-opus-5-6	10	1	210000	5	6	7	8	9	1	900	1	2026-01-02T03:05:00Z	2026-01-02T04:00:00Z	1.5000	the session	3	8	1	1	0	30000	2026-01-02T03:30:00Z/900	req_1	req%2F2
-20260102T030405Z-9f3a	cli:s1:review:1:codex:1:ok	s1	review codex	gpt-5	3	0	0	1	2	3	0	0	0	0	1	2026-01-02T03:10:00Z	2026-01-02T03:12:00Z	0.2500	codex review 1	0	-	-	-	-	-	-	-	-
-20260103T030405Z-00ab	loop	-	loop	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	loop driver	-	2	0	0	0	-	-	req_l1	req_l2
-20260103T030405Z-00ab	aaaa	2	session	claude-opus-5-6	10	1	210000	5	6	7	8	9	1	900	1	2026-01-02T03:05:00Z	2026-01-02T04:00:00Z	1.5000	the session	3	8	1	1	0	30000	2026-01-02T03:30:00Z/900	req_1	req%2F2
-20260103T030405Z-00ab	cli:s1:review:1:codex:1:ok	s1	review codex	gpt-5	3	0	0	1	2	3	0	0	0	0	1	2026-01-02T03:10:00Z	2026-01-02T03:12:00Z	0.2500	codex review 1	0	-	-	-	-	-	-	-	-
+session	agent	item	role	model	requests	over200k	peak	input	output	read	write5m	write1h	rewrites	rewritten	starts	first	last	cost	description	notices	to150k	to200k	to250k	past250k	opening	written_at	first_id	last_id	billing
+20260102T030405Z-9f3a	loop	-	loop	claude-opus-5-6	2	0	40000	1	2	3	4	5	0	0	1	2026-01-02T03:04:05Z	2026-01-02T04:01:00Z	0.1000	loop driver	0	2	0	0	0	-	-	req_l1	req_l2	-
+20260102T030405Z-9f3a	aaaa	1	session	claude-opus-5-6	10	1	210000	5	6	7	8	9	1	900	1	2026-01-02T03:05:00Z	2026-01-02T04:00:00Z	1.5000	the session	3	8	1	1	0	30000	2026-01-02T03:30:00Z/900	req_1	req%2F2	-
+20260102T030405Z-9f3a	cli:s1:review:1:codex:1:ok	s1	review codex	gpt-5	3	0	0	1	2	3	0	0	0	0	1	2026-01-02T03:10:00Z	2026-01-02T03:12:00Z	0.2500	codex review 1	0	-	-	-	-	-	-	-	-	-
+20260103T030405Z-00ab	loop	-	loop	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	loop driver	-	2	0	0	0	-	-	req_l1	req_l2	-
+20260103T030405Z-00ab	aaaa	2	session	claude-opus-5-6	10	1	210000	5	6	7	8	9	1	900	1	2026-01-02T03:05:00Z	2026-01-02T04:00:00Z	1.5000	the session	3	8	1	1	0	30000	2026-01-02T03:30:00Z/900	req_1	req%2F2	-
+20260103T030405Z-00ab	cli:s1:review:1:codex:1:ok	s1	review codex	gpt-5	3	0	0	1	2	3	0	0	0	0	1	2026-01-02T03:10:00Z	2026-01-02T03:12:00Z	0.2500	codex review 1	0	-	-	-	-	-	-	-	-	-
 == anomalies.md
 #### Session 20260102T030405Z-9f3a
 

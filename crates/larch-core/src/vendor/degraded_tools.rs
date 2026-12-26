@@ -94,6 +94,7 @@ impl DegradedToolsResult {
         cursor_present: &str,
         skill: &str,
         codex_gate_message: Option<&CodexGateMessage>,
+        cursor_refusal: Option<&str>,
     ) -> Self {
         let presence_input_empty = codex_present.is_empty() || cursor_present.is_empty();
         let c_b = norm_tristate(codex_binary_found);
@@ -114,11 +115,14 @@ impl DegradedToolsResult {
             } else {
                 state_phrase(codex_state).to_owned()
             };
+            let cursor_phrase = cursor_refusal
+                .filter(|_| cursor_state == "probe-failed")
+                .unwrap_or_else(|| state_phrase(cursor_state));
             explanation.extend([
                 format!("⚠ Degraded external-tool availability for this /{skill} run:"),
                 String::new(),
                 format!("  • Codex:  {codex_phrase}"),
-                format!("  • Cursor: {}", state_phrase(cursor_state)),
+                format!("  • Cursor: {cursor_phrase}"),
                 String::new(),
                 "Step 0 uses this health probe only as an operator-safety gate.".to_owned(),
                 "Later vendor calls do not route from this probe result; they use binary"
@@ -244,6 +248,7 @@ mod tests {
             "true",
             "implement",
             Some(&gate),
+            None,
         );
         assert!(result.degraded());
         assert!(!result.both_down());
@@ -255,7 +260,8 @@ mod tests {
                 .iter()
                 .any(|line| line.contains("cached gate detail"))
         );
-        let healthy = DegradedToolsResult::classify("true", "true", "true", "true", "design", None);
+        let healthy =
+            DegradedToolsResult::classify("true", "true", "true", "true", "design", None, None);
         assert!(!healthy.degraded());
         assert_eq!(
             healthy.kv_lines(),
@@ -270,7 +276,8 @@ mod tests {
 
     #[test]
     fn empty_presence_is_a_distinct_bug_signal() {
-        let result = DegradedToolsResult::classify("true", "", "true", "true", "implement", None);
+        let result =
+            DegradedToolsResult::classify("true", "", "true", "true", "implement", None, None);
         assert!(result.presence_input_empty());
         assert!(result.degraded());
         assert_eq!(result.codex_state(), "probe-failed");
@@ -285,7 +292,7 @@ mod tests {
     #[test]
     fn both_down_emits_hard_fail() {
         let result =
-            DegradedToolsResult::classify("false", "false", "false", "false", "design", None);
+            DegradedToolsResult::classify("false", "false", "false", "false", "design", None, None);
         assert!(result.both_down());
         assert!(result.degraded());
         let kv = result.kv_lines();
@@ -301,7 +308,7 @@ mod tests {
     #[test]
     fn one_down_requires_operator_confirmation() {
         let result =
-            DegradedToolsResult::classify("true", "true", "false", "false", "review", None);
+            DegradedToolsResult::classify("true", "true", "false", "false", "review", None, None);
         assert!(result.degraded());
         assert!(!result.both_down());
         assert!(
@@ -309,6 +316,24 @@ mod tests {
                 .explanation()
                 .iter()
                 .any(|line| { line.contains("Exactly one external vendor is unavailable") })
+        );
+    }
+
+    #[test]
+    fn a_refused_cursor_account_is_explained() {
+        let result = DegradedToolsResult::classify(
+            "true",
+            "true",
+            "true",
+            "false",
+            "research",
+            None,
+            Some("this account has no Cursor login"),
+        );
+        assert!(
+            result
+                .explanation()
+                .contains(&"  • Cursor: this account has no Cursor login".to_owned())
         );
     }
 }

@@ -33,11 +33,11 @@ use larch_core::{
     DrafterDialectic, DrafterDirtyTree, DrafterParse, DrafterScout, DrafterStatus,
     DrafterTimeoutError, LauncherArtifact, LauncherArtifactKind, LauncherArtifactPaths,
     MAX_DRAFTER_TIMEOUT_SECONDS, ModelTool, RepositoryRead, SyncLauncherHooks, VendorLaunchRequest,
-    VendorLaunchStatus, VendorProcessResult, VendorProgram, codex_env_auth_from_key,
-    drafter_model_allowed, drafter_path_text_allowed, drafter_token_raw_label, emit_kv,
-    env as env_names, is_quota_failure, outcome_exit_code, parse_claude_envelope,
-    parse_drafter_output, render_drafter_dirty_tree, render_drafter_status,
-    render_preflight_bundle, resolve_model_args, run_ready_launch, validate_drafter_timeout,
+    VendorLaunchStatus, VendorProcessResult, VendorProgram, drafter_model_allowed,
+    drafter_path_text_allowed, drafter_token_raw_label, emit_kv, is_quota_failure,
+    outcome_exit_code, parse_claude_envelope, parse_drafter_output, render_drafter_dirty_tree,
+    render_drafter_status, render_preflight_bundle, resolve_model_args, run_ready_launch,
+    validate_drafter_timeout,
 };
 
 use crate::external_agent::{
@@ -323,7 +323,7 @@ fn environment_map() -> std::collections::BTreeMap<String, String> {
 
 /// Resolve the Codex env-auth decision from the caller's environment.
 fn codex_auth() -> CodexEnvAuth {
-    codex_env_auth_from_key(env::var(env_names::OPENAI_API_KEY).ok().as_deref())
+    larch_adapters::accounts::codex_auth()
 }
 
 // ---------------------------------------------------------------------------

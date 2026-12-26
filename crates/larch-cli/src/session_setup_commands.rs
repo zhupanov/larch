@@ -20,8 +20,8 @@ use larch_adapters::{
     write_confined_file, write_session_id, write_uncommitted_session_setup_marker,
 };
 use larch_core::{
-    allowed_session_roots, binary_on_path, cleanup_cache_sessions_root,
-    implement_epic::version::Stale, read_process_identity, validate_repo_root_value,
+    allowed_session_roots, cleanup_cache_sessions_root, implement_epic::version::Stale,
+    read_process_identity, validate_repo_root_value,
 };
 use std::{
     collections::BTreeMap,
@@ -1345,7 +1345,7 @@ fn stale_plugin_notice_at(root: &Path, cwd: &Path) -> Vec<String> {
 }
 
 fn path_binary_found(name: &str) -> String {
-    bool_text(binary_on_path(name, env::var("PATH").ok().as_deref()))
+    bool_text(crate::implement_commands::on_path(name))
 }
 
 fn bool_value(value: Option<&String>) -> String {

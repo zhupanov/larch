@@ -780,6 +780,8 @@ pub struct AgentRow {
     /// A panel CLI call's `cli:` key; such a row has no transcript, so its
     /// agent, context bands, opening and request ids are `-`.
     pub cli_key: Option<String>,
+    /// How a panel CLI's call was billed, `None` where it isn't recorded.
+    pub billing: Option<prices::Billing>,
 }
 
 /// Price every agent and charge each to its item and role, with no state
@@ -2441,7 +2443,7 @@ const fn dash(text: &str) -> &str {
 }
 
 /// Protocol 2's agents table header (#9151).
-pub const AGENTS_HEADER: &str = "key\tagent\titem\trole\tmodel\trequests\tover_200k\tpeak\tinput\toutput\tcache_read\twrite_5m\twrite_1h\trewrites\trewritten\tstarts\tnotices\tfirst\tlast\tcost\tdescription\tto_150k\tto_200k\tto_250k\tpast_250k\topening\twritten_at\tfirst_id\tlast_id\theld_ids";
+pub const AGENTS_HEADER: &str = "key\tagent\titem\trole\tmodel\trequests\tover_200k\tpeak\tinput\toutput\tcache_read\twrite_5m\twrite_1h\trewrites\trewritten\tstarts\tnotices\tfirst\tlast\tcost\tdescription\tto_150k\tto_200k\tto_250k\tpast_250k\topening\twritten_at\tfirst_id\tlast_id\theld_ids\tbilling";
 
 /// The costs comment's line naming a table part.
 pub const AGENTS_TABLE: &str = "table agents";
@@ -2525,6 +2527,7 @@ pub fn render_agents(
                 || "-".to_owned(),
                 |held| held.each_ref().map(|id| encode_id(id)).join(","),
             ),
+            "-".to_owned(),
         ];
         text.push_str(&cells.join("\t"));
         text.push('\n');
@@ -2535,7 +2538,7 @@ pub fn render_agents(
 /// A panel CLI call's agents-table cells: no Claude Code transcript, no
 /// Claude request, and no context to band, so its agent, bands, opening,
 /// `written_at` and request ids are `-`.
-fn cli_cells(key: &str, row: &AgentRow) -> [String; 30] {
+fn cli_cells(key: &str, row: &AgentRow) -> [String; 31] {
     let dash = || "-".to_owned();
     let models = row.models.iter().cloned().collect::<Vec<_>>().join(",");
     [
@@ -2569,6 +2572,8 @@ fn cli_cells(key: &str, row: &AgentRow) -> [String; 30] {
         dash(),
         dash(),
         dash(),
+        row.billing
+            .map_or_else(dash, |billing| billing.as_str().to_owned()),
     ]
 }
 

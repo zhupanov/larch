@@ -13,9 +13,10 @@ use super::locks::{
 use super::migrating::{Request as MigrationRequest, needs_migration, run_migration};
 use super::{
     LoopAnswerArgs, LoopEndArgs, LoopStartArgs, Outcome, Verb,
+    account::EpicAccount,
     binding::{normalize_epic, with_forge},
     read_file,
-    reviewers::{probe, read_pins},
+    reviewers::{probe_bound, read_pins},
     version::{Identity, Release, stale_check},
     watching::{driver_transcript, price_table},
     write_atomic,
@@ -124,6 +125,7 @@ pub fn start(args: &LoopStartArgs) -> Verb {
     let lookup = |name: &str| super::bindings::env(name);
     // A current directory larch can't read is no larch checkout.
     let workdir = env::current_dir().unwrap_or_default();
+    let account = EpicAccount::of_epic(&epic)?;
     let lines = start_loop(
         &LoopPlace {
             scratch: &args.scratch,
@@ -138,7 +140,10 @@ pub fn start(args: &LoopStartArgs) -> Verb {
         &Pace::real(),
         &Signals,
         &|| {
-            probe(
+            // Before the session's brief: the session is paid for by this
+            // account.
+            probe_bound(
+                Some(&account),
                 &read_pins(reviewers_setting(lookup))?,
                 &probe_limits(lookup)?,
             )

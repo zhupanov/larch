@@ -890,6 +890,7 @@ pub struct ProcessRequest {
     working_directory: PathBuf,
     environment: Vec<(ChildEnvironment, OsString)>,
     stdin: Vec<u8>,
+    stdin_open: Duration,
     timeout: Duration,
     shutdown_grace: Duration,
     output_limit: NonZeroUsize,
@@ -958,6 +959,7 @@ impl ProcessRequest {
             working_directory,
             environment: Vec::new(),
             stdin: Vec::new(),
+            stdin_open: Duration::ZERO,
             timeout,
             shutdown_grace,
             output_limit,
@@ -979,6 +981,20 @@ impl ProcessRequest {
     pub fn with_stdin(mut self, stdin: impl Into<Vec<u8>>) -> Self {
         self.stdin = stdin.into();
         self
+    }
+
+    /// Keep the child's standard input open for `open` after its bytes, for a
+    /// server that stops at end of input and answers before it.
+    #[must_use]
+    pub const fn with_stdin_open_for(mut self, open: Duration) -> Self {
+        self.stdin_open = open;
+        self
+    }
+
+    /// How long standard input stays open after its bytes.
+    #[must_use]
+    pub const fn stdin_open(&self) -> Duration {
+        self.stdin_open
     }
 
     /// Also end what the child leaves in its process group when it exits

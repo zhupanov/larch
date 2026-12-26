@@ -2,6 +2,7 @@
 //!
 //! Adapter parity for issue #8103. No command cutover and no launch lifecycle.
 
+pub mod accounts;
 mod argv;
 mod auth;
 mod check_reviewers;
@@ -33,7 +34,7 @@ pub use auth::{
 };
 pub use check_reviewers::{
     CheckReviewersConfig, CheckReviewersResult, PROBE_TIMEOUT_EXIT_CODE, binary_on_path,
-    probe_attempt_rc, resolve_probe_workdir,
+    is_executable, probe_attempt_rc, resolve_probe_workdir,
 };
 pub use degraded_tools::{
     CodexGateMessage, DegradedToolsResult, EXTERNAL_TOOL_NAMES, norm_bool, norm_tristate,
@@ -76,13 +77,14 @@ pub use probe_cache::{
     CODEX_PROBE_GATE_IMMEDIATE_TTL, CodexProbeAttempt, CodexProbeLoop, CursorProbeLoop,
     PROBE_AUTH_RETRY_RC, PROBE_NO_RETRY_RC, PROBE_TRANSIENT_RC, ProbeConclusion, ProbeRetryLimits,
     ProbeStep, ProbeTtl, codex_gate_detail_file_name, codex_probe_identity,
-    codex_probe_update_lock_file_name, fresh_probe_verdict, parse_codex_gate_detail,
-    probe_cache_user, probe_stamp_contents, probe_stamp_file_name, render_codex_gate_detail,
-    transient_probe_retries,
+    codex_probe_update_lock_file_name, cursor_probe_identity, fresh_probe_verdict,
+    parse_codex_gate_detail, probe_cache_user, probe_stamp_contents, probe_stamp_file_name,
+    render_codex_gate_detail, transient_probe_retries,
 };
 pub use registry::{
     CLAUDE_DESCRIPTOR, CODEX_DESCRIPTOR, CURSOR_DESCRIPTOR, REQUIRED_CAPABILITIES,
-    VENDOR_DESCRIPTORS, VendorDescriptorError, VendorDescriptorErrorKind, build_vendor_registry,
+    VENDOR_DESCRIPTORS, VendorDescriptorError, VendorDescriptorErrorKind, account_vendor,
+    account_vendors, build_vendor_registry,
 };
 pub use review::{
     COLLECTOR_NS_STRONG_HEADER, CURSOR_DEGRADED_OUTPUT_TOKEN_FLOOR, CURSOR_DEGRADED_RESPONSE,

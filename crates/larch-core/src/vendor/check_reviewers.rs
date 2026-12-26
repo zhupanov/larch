@@ -235,7 +235,9 @@ pub fn binary_on_path(name: &str, path_env: Option<&str>) -> bool {
     false
 }
 
-fn is_executable(path: &Path) -> bool {
+/// Whether `path` is a regular file someone may execute.
+#[must_use]
+pub fn is_executable(path: &Path) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

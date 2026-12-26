@@ -9,6 +9,7 @@ use super::{
 };
 use crate::{
     ChildEnvironment,
+    accounts::AccountRoute,
     implement_epic::{cost::prices::Billing, panel_pins::Cli},
     redaction::REDACTED_TOKEN,
 };
@@ -85,8 +86,8 @@ pub fn check_request(
 
 /// The billing mode of one call.
 #[must_use]
-pub const fn billing(cli: Cli, codex_env_key: bool) -> Billing {
-    cli.billing(codex_env_key)
+pub fn billing(cli: Cli, route: AccountRoute) -> Billing {
+    cli.billing(route)
 }
 
 /// How one reviewer's process logs in.
@@ -180,7 +181,8 @@ fn key_text(secret: &str) -> Regex {
 
 impl PanelEnvironment {
     /// Of what the caller has `given`, what `cli` may have: [`PANEL_VARIABLES`]
-    /// and the key it logs in by. Codex takes `OPENAI_API_KEY` only with
+    /// and the key it logs in by. Codex also gets a given `CODEX_HOME`, where
+    /// its login and its sessions are. Codex takes `OPENAI_API_KEY` only with
     /// `codex_env_key`, and Cursor a usable `CURSOR_API_KEY`; each other
     /// call uses the CLI's own login.
     ///
@@ -212,6 +214,16 @@ impl PanelEnvironment {
             Cli::Codex | Cli::Opus | Cli::Fable => (PanelAuth::Login, None),
         };
         let mut entries = panel_variables(given);
+        // An unconfigured session's own Codex home. A managed launch gets the
+        // selected one from the process runner.
+        if cli == Cli::Codex {
+            entries.extend(
+                given
+                    .iter()
+                    .filter(|(key, _)| *key == ChildEnvironment::CodexHome)
+                    .cloned(),
+            );
+        }
         entries.push((
             ChildEnvironment::NoOpenBrowser,
             OsString::from(NO_OPEN_BROWSER_ON),

@@ -34,12 +34,14 @@ pub fn try_call(world: &World, bin: &Path, openai: &str, args: &ReviewCliArgs) -
     set_test_var("PATH", &format!("{}:/usr/bin:/bin", bin.display()));
     set_test_var("OPENAI_API_KEY", openai);
     set_test_var("CURSOR_API_KEY", CURSOR);
-    let (environment, codex_env_key) = call_environment();
+    let given = call_environment();
     let setup = CallSetup {
         pins: &PanelPins::shipped().expect("pins"),
         limits: &cli_limits(|_| None).expect("limits"),
-        environment: &environment,
-        codex_env_key,
+        environment: &given.variables,
+        codex_env_key: given.codex_env_key,
+        codex_route: given.codex_route,
+        account: None,
     };
     let stop = std::future::pending();
     block_on(review_cli(

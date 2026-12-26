@@ -113,6 +113,20 @@ pub async fn read_cursor_keychain_token<R: ExternalProcessRunner>(
     keychain_credential(exit_code, &String::from_utf8_lossy(output.stdout()))
 }
 
+/// Whether a selected account has a Cursor home of its own, so that no
+/// exported key and no Keychain item may be read; or why none can be used.
+fn account_decision_covers_cursor() -> Result<bool, String> {
+    let decision =
+        crate::accounts::process_account_decision().map_err(|error| error.to_string())?;
+    if !decision.is_managed() {
+        return Ok(false);
+    }
+    decision
+        .managed_home("cursor")
+        .map(|_| true)
+        .ok_or_else(|| "this account has no Cursor login".to_owned())
+}
+
 /// Prove that Cursor can authenticate before a launch or probe starts.
 ///
 /// A usable `CURSOR_API_KEY` short-circuits, and a non-Darwin host has no
@@ -126,6 +140,16 @@ pub async fn cursor_auth_preflight<R: ExternalProcessRunner>(
     context: VendorAuthContext<'_>,
     cancellation: &dyn ProcessCancellation,
 ) -> ReviewAuthVerdict {
+    match account_decision_covers_cursor() {
+        Ok(true) => return ReviewAuthVerdict::ok(),
+        Ok(false) => {}
+        Err(why) => {
+            return ReviewAuthVerdict::refuse(
+                larch_core::CURSOR_PREFLIGHT_AUTH_RC,
+                format!("{}: {why}", config.caller),
+            );
+        }
+    }
     if config.environment_credential.is_some() || config.platform != HostPlatform::Darwin {
         return ReviewAuthVerdict::ok();
     }
@@ -151,6 +175,12 @@ pub async fn cursor_preread_service_token<R: ExternalProcessRunner>(
     context: VendorAuthContext<'_>,
     cancellation: &dyn ProcessCancellation,
 ) -> CursorTokenPreread {
+    match account_decision_covers_cursor() {
+        // The child signs in from its own home's file: no key and no Keychain.
+        Ok(true) => return CursorTokenPreread::Proceed(None),
+        Ok(false) => {}
+        Err(_) => return CursorTokenPreread::Unreadable,
+    }
     if let Some(credential) = config.environment_credential.clone() {
         return CursorTokenPreread::Proceed(Some(credential));
     }
@@ -235,6 +265,22 @@ impl ProbeCache {
             root,
             user: probe_cache_user(user),
             ttl,
+        }
+    }
+
+    /// The part of this cache that holds what was probed under one account,
+    /// credential state and executable (`accounts::evidence_scope`). An empty
+    /// scope is the cache itself.
+    #[must_use]
+    pub fn for_account(&self, scope: &str) -> Self {
+        Self {
+            root: self.root.clone(),
+            user: if scope.is_empty() {
+                self.user.clone()
+            } else {
+                format!("{}-{scope}", self.user)
+            },
+            ttl: self.ttl,
         }
     }
 
@@ -402,7 +448,7 @@ pub struct ProbeUpdateLock {
 
 impl ProbeUpdateLock {
     #[cfg(unix)]
-    fn acquire(path: &ConfinedPath) -> Result<Self, FileIoError> {
+    pub(crate) fn acquire(path: &ConfinedPath) -> Result<Self, FileIoError> {
         use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
         let file = fs::OpenOptions::new()
@@ -433,7 +479,7 @@ impl ProbeUpdateLock {
     }
 
     #[cfg(not(unix))]
-    fn acquire(path: &ConfinedPath) -> Result<Self, FileIoError> {
+    pub(crate) fn acquire(path: &ConfinedPath) -> Result<Self, FileIoError> {
         let file = fs::OpenOptions::new()
             .read(true)
             .write(true)

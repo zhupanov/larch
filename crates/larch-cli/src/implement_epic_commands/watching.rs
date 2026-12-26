@@ -81,11 +81,8 @@ fn description_of(meta: &Path) -> (String, Option<String>) {
 /// Protocol 1: the session directory whose `subagents/` holds an agent
 /// described `description`, the newest under the current project.
 fn find_newest(description: &str) -> Result<PathBuf, String> {
-    let home = env_var("HOME").ok_or_else(|| "HOME is unset".to_owned())?;
     let cwd = env::current_dir().map_err(|error| error.to_string())?;
-    let project = Path::new(&home)
-        .join(".claude/projects")
-        .join(project_key(&cwd));
+    let project = config_dir()?.join("projects").join(project_key(&cwd));
     let mut best: Option<(i64, PathBuf)> = None;
     for entry in fs::read_dir(&project)
         .map_err(|error| format!("{}: {error}", project.display()))?
@@ -109,16 +106,11 @@ fn find_newest(description: &str) -> Result<PathBuf, String> {
         .ok_or_else(|| format!("no transcripts hold an agent described `{description}`"))
 }
 
-/// The Claude Code configuration directory: `CLAUDE_CONFIG_DIR` when set and
-/// non-empty, else `$HOME/.claude`.
+/// The Claude Code configuration directory of the selected account:
+/// `CLAUDE_CONFIG_DIR` when set and non-empty, else `$HOME/.claude`.
 fn config_dir() -> Result<PathBuf, String> {
-    if let Some(dir) = env_var("CLAUDE_CONFIG_DIR").filter(|dir| !dir.is_empty()) {
-        return Ok(PathBuf::from(dir));
-    }
-    let home = env_var("HOME")
-        .filter(|home| !home.is_empty())
-        .ok_or_else(|| "HOME is unset".to_owned())?;
-    Ok(Path::new(&home).join(".claude"))
+    larch_adapters::accounts::host_directory(&super::bindings::env_os)
+        .map_err(|error| error.to_string())
 }
 
 /// Why [`checked_transcript`] accepts no transcript at a path.
@@ -148,7 +140,7 @@ impl std::fmt::Display for BadTranscript {
 /// The transcript root, `<config>/projects`.
 ///
 /// # Errors
-/// Fails with neither `CLAUDE_CONFIG_DIR` nor `HOME` set.
+/// Fails with `HOME` unset, or where no account can be selected.
 pub fn transcript_root() -> Result<PathBuf, String> {
     Ok(config_dir()?.join("projects"))
 }

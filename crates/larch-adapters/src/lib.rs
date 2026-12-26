@@ -1,5 +1,7 @@
 //! Concrete adapters for filesystem, process, Git, time, and service boundaries.
 
+pub mod account_health;
+pub mod accounts;
 mod approval_lift;
 pub mod clock;
 pub mod codex_home;

@@ -29,10 +29,9 @@ use larch_core::{
     ArchitecturalKind, ArchitecturalStatus, CODEX_DESCRIPTOR, CURSOR_DEFAULT_MODEL,
     CURSOR_DESCRIPTOR, CURSOR_GROK_4_6_HIGH_MODEL, ChildEnvironment, CodexModelRole,
     ExternalAuthVerdict, LauncherArtifact, LauncherArtifactKind, LauncherArtifactPaths, ModelTool,
-    VendorLaunchRequest, VendorProgram, codex_env_auth_from_key, emit_kv, external_auth_verdict,
-    failure_diagnostic_source_candidates, is_quota_failure, knowledge_block,
-    read_architectural_knowledge, render_failed_agent_stderr_tail, resolve_model_args,
-    untrusted_content_block,
+    VendorLaunchRequest, VendorProgram, emit_kv, failure_diagnostic_source_candidates,
+    is_quota_failure, knowledge_block, read_architectural_knowledge,
+    render_failed_agent_stderr_tail, resolve_model_args, untrusted_content_block,
 };
 
 use crate::{
@@ -597,7 +596,7 @@ fn implement_auth_verdict(
     }
     candidates.push(paths.output().to_path_buf());
     let texts: Vec<String> = candidates.iter().map(|path| read_text(path)).collect();
-    external_auth_verdict(coder.as_str(), texts.iter().map(String::as_str))
+    larch_adapters::accounts::call_auth_verdict(coder.as_str(), texts.iter().map(String::as_str))
 }
 
 /// Record one nonzero implement launch and refresh its stderr excerpt.
@@ -867,7 +866,7 @@ fn launch_codex(args: &ImplementArguments) -> i32 {
             127,
         );
     }
-    let auth = codex_env_auth_from_key(env::var("OPENAI_API_KEY").ok().as_deref());
+    let auth = larch_adapters::accounts::codex_auth();
     let Ok(temporary_root) = TemporaryRoot::resolve(Some(&env::temp_dir())) else {
         return implement_preflight_refusal(
             &artifacts,
@@ -1128,13 +1127,14 @@ fn launch_cursor(args: &ImplementArguments) -> i32 {
 
     let mut child_environment = larch_core::cursor_child_environment(credential.as_ref());
     child_environment.push(cursor_config.child_environment());
-    let credential_source = if env::var_os(larch_core::env::CURSOR_API_KEY).is_some() {
-        "environment"
-    } else if credential.is_some() {
-        "keychain"
-    } else {
-        "none"
-    };
+    let credential_source =
+        if larch_adapters::accounts::exported_key(larch_core::VendorProgram::Cursor).is_some() {
+            "environment"
+        } else if credential.is_some() {
+            "keychain"
+        } else {
+            "none"
+        };
     let mark = || mark_step2_token(&sidecar);
     let usage = |model: &str| record_cursor_implement_usage(&artifacts, &sidecar, model);
     let exit_code = run_vendor_launch_execution(&VendorLaunchExecution {

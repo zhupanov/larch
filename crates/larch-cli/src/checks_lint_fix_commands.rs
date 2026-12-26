@@ -749,10 +749,12 @@ fn binary_present(name: &str, tmpdir: &Path, binary: &str) -> bool {
 
 /// True when `binary` resolves on `PATH`.
 fn which_on_path(binary: &str) -> bool {
-    std::env::var_os("PATH").is_some_and(|path| {
-        std::env::split_paths(&path)
-            .map(|directory| directory.join(binary))
-            .any(|candidate| candidate.is_file() || candidate.is_symlink())
+    larch_adapters::accounts::binary_installed(binary, || {
+        std::env::var_os("PATH").is_some_and(|path| {
+            std::env::split_paths(&path)
+                .map(|directory| directory.join(binary))
+                .any(|candidate| candidate.is_file() || candidate.is_symlink())
+        })
     })
 }
 
