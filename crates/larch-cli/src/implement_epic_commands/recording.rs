@@ -336,14 +336,12 @@ fn replay_remainder(
     };
     let path = dir.join(LEFT_TSV);
     let tsv = fs::read_to_string(&path).unwrap_or_default();
-    let Some(kept) = remainder::recorded(&tsv, left) else {
+    let Some((line, new)) = remainder::replay(&run.table()?, step, left, &tsv)? else {
         return Ok(Vec::new());
     };
-    let Some((line, new)) = remainder::replay(&run.table()?, step, left, &kept)? else {
-        return Ok(Vec::new());
-    };
-    if kept != [new.clone()] {
-        write_atomic(&path, &remainder::keep(&tsv, left, &[new]))?;
+    let new = [new];
+    if remainder::recorded(&tsv, left).as_deref() != Some(&new[..]) {
+        write_atomic(&path, &remainder::keep(&tsv, left, &new))?;
     }
     Ok(vec![line])
 }
@@ -560,8 +558,7 @@ impl Walk<'_> {
             let kept = unfinished::own(self.run, name).map_err(Stop::Failed)?;
             let chosen = kept.as_ref().map_or(&[][..], |kept| &kept.rest);
             let (line, chosen) = if chosen.is_empty() {
-                let recorded = remainder::recorded(&tsv, text);
-                remainder::link(&mut table, name, text, recorded.as_deref()).map_err(refused)?
+                remainder::link(&mut table, name, text, &tsv).map_err(refused)?
             } else {
                 // The state may be saved with this link: a refusal ends nothing.
                 let line =
