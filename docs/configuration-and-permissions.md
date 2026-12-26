@@ -213,6 +213,34 @@ The default Step 2 order depends on the implementation difficulty: **TRIVIAL** u
 
 The legacy `--codex-available true|false` knob is still accepted by the dispatcher for one release with a stderr deprecation warning (`true → coder=codex`, `false → coder=claude`); orchestrator-side, prefer `--coder` directly. Passing both flags together is a parse-time error.
 
+## Accounts
+
+One larch installation can serve several accounts. The optional `[accounts]` table of `~/.config/larch/larch.toml` pairs each Claude configuration directory with the Codex and Cursor logins to use under it:
+
+```toml
+[accounts.private]
+claude = "~/.claude-private"
+codex = { home = "~/.codex-private" }
+cursor = { home = "~/.local/share/larch/accounts/private/cursor" }
+
+[accounts.corporate]
+claude = "~/.claude"
+codex = { home = "~/.codex" }
+cursor = { home = "~/.local/share/larch/accounts/corporate/cursor" }
+```
+
+The names are yours. Leave out `codex` or `cursor` where an account has no such login. Paths are absolute or start with `~/`. The file holds no credentials, and it must be a regular file that only you can write. No repository, issue or other setting can supply accounts.
+
+**Which account a run uses.** Under Claude, `CLAUDE_CONFIG_DIR` selects it, or `~/.claude` when that is unset. A command that does not run under Claude names the account in `LARCH_ACCOUNT`. When nothing matches, or two settings disagree, larch stops and says why. It never picks another account.
+
+**What a launch gets.** Each vendor's process signs in by the selected login alone. Exported API keys, tokens and provider settings of every vendor are removed from it. Codex gets the account's `CODEX_HOME`. Cursor gets a private `HOME` and keeps its login in `.cursor/auth.json` there, not in the macOS Keychain. larch first proves, without a service or model call, that the installed Cursor version keeps to that file, and proves it again after each update.
+
+**Who is signed in.** `implement-epic reviewers` asks each login of the account who it is. No model is called. larch keeps a digest of the first answer in `~/.local/state/larch/accounts.json`, or under `XDG_STATE_HOME`. A login that later belongs to another user or workspace is refused, and so is one login under two accounts. To accept a replacement, remove that account's entry from the file. larch warns seven days before a login ends, when the vendor says when that is.
+
+**An epic keeps its account.** The run records a digest of the account's name, and every later reviewer call must have the same one.
+
+**Without the table**, larch signs in as before. Codex uses `CODEX_HOME` when it is set, or `~/.codex`. An exported or stored Codex API key is billed as metered.
+
 ## Environment Variables
 
 ### Run-log object storage

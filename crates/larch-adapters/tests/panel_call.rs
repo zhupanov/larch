@@ -787,6 +787,14 @@ fn a_cli_that_cannot_start_fails_and_keeps_its_session() {
 /// variables and its own key alone, while an unrelated Git call keeps the
 /// SSH agent of this process. A key a CLI repeats is masked in its answer
 /// and raw output.
+const fn route_by(key: bool) -> larch_core::accounts::AccountRoute {
+    if key {
+        larch_core::accounts::AccountRoute::ApiKey
+    } else {
+        larch_core::accounts::AccountRoute::Login
+    }
+}
+
 #[test]
 fn a_reviewers_process_has_only_its_own_key() {
     let temp = tempfile::tempdir().expect("temp");
@@ -839,11 +847,7 @@ echo "$OPENAI_API_KEY" >&2"#;
         output_dir: &out,
         environment,
         codex_env_key,
-        codex_route: if codex_env_key {
-            larch_core::accounts::AccountRoute::ApiKey
-        } else {
-            larch_core::accounts::AccountRoute::Login
-        },
+        codex_route: route_by(codex_env_key),
         codex_baseline: PanelUsage::default(),
     };
     let base = ["HOME", "NO_OPEN_BROWSER", "PATH"];

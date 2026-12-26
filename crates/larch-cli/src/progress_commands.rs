@@ -213,7 +213,12 @@ pub fn install_statusline(arguments: &[OsString]) -> ExitCode {
         .or_else(|| env::var("CLAUDE_PLUGIN_ROOT").ok())
         .unwrap_or_default();
     let home = home_directory();
-    let Some(outcome) = install_statusline_at(&repo_root, Path::new(&plugin_root), &home) else {
+    let Some(outcome) = install_statusline_at(
+        &repo_root,
+        Path::new(&plugin_root),
+        &home,
+        user_settings().as_deref(),
+    ) else {
         return ExitCode::SUCCESS;
     };
     if notice
@@ -238,6 +243,7 @@ pub fn sessionstart_statusline(payload: &str, plugin_root: &Path) {
         payload,
         plugin_root,
         &home_directory(),
+        user_settings().as_deref(),
         &statusline_environment(),
     );
 }
@@ -246,18 +252,27 @@ fn sessionstart_statusline_at(
     payload: &str,
     plugin_root: &Path,
     home: &Path,
+    settings: Option<&Path>,
     environment: &StatuslineEnvironment,
 ) -> (bool, Option<InstallOutcome>) {
     let cleared = statusline::session_reset(payload, environment);
     let repo_root = larch_core::install_payload_directory(payload).unwrap_or_default();
-    let installed = install_statusline_at(&repo_root, plugin_root, home);
+    let installed = install_statusline_at(&repo_root, plugin_root, home, settings);
     (cleared, installed)
+}
+
+/// The user settings of the Claude configuration this session runs under.
+fn user_settings() -> Option<PathBuf> {
+    larch_adapters::accounts::process_host_directory()
+        .ok()
+        .map(|config| config.join("settings.json"))
 }
 
 fn install_statusline_at(
     repo_root: &str,
     plugin_root: &Path,
     home: &Path,
+    settings: Option<&Path>,
 ) -> Option<InstallOutcome> {
     if repo_root.is_empty() || plugin_root.as_os_str().is_empty() {
         return None;
@@ -267,7 +282,7 @@ fn install_statusline_at(
         plugin_root,
         &home.join(LAUNCHER_RELATIVE),
         &plugin_root.join(LARCH_ENTRYPOINT_RELATIVE),
-        Some(&home.join(".claude/settings.json")),
+        settings,
     ))
 }
 
@@ -584,7 +599,13 @@ mod tests {
             now_override: Some("1000".to_owned()),
         };
 
-        let (cleared, outcome) = sessionstart_statusline_at(&payload, &plugin, &home, &environment);
+        let (cleared, outcome) = sessionstart_statusline_at(
+            &payload,
+            &plugin,
+            &home,
+            Some(&home.join(".claude/settings.json")),
+            &environment,
+        );
 
         assert!(cleared);
         assert!(matches!(outcome, Some(InstallOutcome::Installed { .. })));

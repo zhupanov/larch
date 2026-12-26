@@ -4,8 +4,12 @@
 use super::{Outcome, Run, Verb, read_file};
 use crate::agent_commands::with_reviewer_probe;
 use larch_adapters::{
-    NoopProcessObserver, PanelProbeContext, TokioProcessRunner, probe_panel, runtime::Cancellation,
+    NoopProcessObserver, PanelProbeContext, TokioProcessRunner,
+    account_health::{AccountReport, account_programs, evidence_path, inspect_accounts},
+    probe_panel,
+    runtime::Cancellation,
 };
+use larch_core::accounts::AccountHealth;
 use larch_core::implement_epic::{
     panel_pins::{PanelPins, ReviewerProbe, report_lines},
     settings::{ProbeLimits, probe_limits, reviewers_setting},
@@ -33,6 +37,9 @@ pub fn reviewers(run: Option<&Path>) -> Verb {
     let lookup = |name: &str| super::bindings::env(name);
     let limits = probe_limits(lookup)?;
     let pins = read_pins(reviewers_setting(lookup))?;
+    if let Some(run) = &run {
+        super::review_cli::bind_account(&run.dir, &super::review_cli::call_environment().accounts)?;
+    }
     let probes = probe(&pins, &limits)?;
     let lines = report_lines(&probes);
     if let Some(run) = run {
@@ -61,7 +68,8 @@ pub fn read_pins(path: Option<String>) -> Result<PanelPins, String> {
 ///
 /// # Errors
 /// Names a probe that could not start: no runtime, working directory,
-/// temporary root, or `HOME`.
+/// temporary root, or `HOME`; or a record of account identities that can't be
+/// read. Under configured accounts each login is also asked who it is.
 pub fn probe(pins: &PanelPins, limits: &ProbeLimits) -> Result<Vec<ReviewerProbe>, String> {
     with_reviewer_probe(
         "implement-epic reviewers",
@@ -78,9 +86,47 @@ pub fn probe(pins: &PanelPins, limits: &ProbeLimits) -> Result<Vec<ReviewerProbe
                 environment: &given.variables,
             };
             let runner = TokioProcessRunner::new(Arc::new(NoopProcessObserver));
-            runtime.block_on(probe_panel(&runner, pins, context, &Cancellation::new()))
+            let cancellation = Cancellation::new();
+            let mut probes = runtime.block_on(probe_panel(&runner, pins, context, &cancellation));
+            let Ok(decision) = &given.accounts else {
+                return Ok(probes);
+            };
+            if !decision.is_managed() {
+                return Ok(probes);
+            }
+            let evidence = evidence_path(&super::bindings::env_os)
+                .ok_or_else(|| "HOME is unset".to_owned())?;
+            let reports = runtime.block_on(inspect_accounts(
+                &runner,
+                decision,
+                &account_programs(),
+                &evidence,
+                u64::try_from(jiff::Timestamp::now().as_second()).unwrap_or_default(),
+                &cancellation,
+            ))?;
+            apply_health(&mut probes, &reports);
+            Ok(probes)
         },
-    )
+    )?
+}
+
+/// Leave out every CLI whose login can't be used, and warn of a login that
+/// ends soon.
+fn apply_health(probes: &mut [ReviewerProbe], reports: &[AccountReport]) {
+    for report in reports {
+        if report.is_usable() {
+            if matches!(report.health, AccountHealth::Expiring { .. }) {
+                eprintln!("{}", report.line());
+            }
+            continue;
+        }
+        for probe in probes
+            .iter_mut()
+            .filter(|probe| probe.cli.program() == report.program)
+        {
+            probe.unavailable = Some(report.line());
+        }
+    }
 }
 
 /// Append `- <time> <line>` for each line.

@@ -67,6 +67,7 @@ impl AccountVendor for Invented {
         AccountInspection {
             arguments: vec!["whoami"],
             stdin: "",
+            stdin_open: Duration::ZERO,
             timeout: Duration::from_secs(1),
         }
     }
@@ -114,7 +115,7 @@ impl World {
         fs::set_permissions(&agent, fs::Permissions::from_mode(0o755)).expect("mode");
         let mut vendors = account_vendors();
         vendors.push(&Invented);
-        let mut world = Self {
+        let world = Self {
             variables: BTreeMap::from([("PATH", root.join("bin").into_os_string())]),
             home,
             vendors,
@@ -130,7 +131,7 @@ impl World {
         self.home.path().join(name)
     }
 
-    fn configure(&mut self, text: &str) {
+    fn configure(&self, text: &str) {
         fs::create_dir_all(self.path(".config/larch")).expect("config directory");
         fs::write(self.path(".config/larch/larch.toml"), text).expect("config");
     }

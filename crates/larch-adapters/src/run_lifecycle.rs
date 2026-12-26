@@ -1015,10 +1015,11 @@ fn transcript_main_model(
     repo_root: &Path,
     environment: &HashMap<String, String>,
 ) -> Option<String> {
-    let home = environment.get("HOME").filter(|value| !value.is_empty())?;
+    let config =
+        crate::accounts::host_directory(&|name| environment.get(name).map(Into::into)).ok()?;
     let repo_root = fs::canonicalize(repo_root).ok()?;
     let project_key = repo_root.to_str()?.replace('/', "-");
-    let project_dir = Path::new(home).join(".claude/projects").join(project_key);
+    let project_dir = config.join("projects").join(project_key);
     if !project_dir.is_dir() {
         return None;
     }

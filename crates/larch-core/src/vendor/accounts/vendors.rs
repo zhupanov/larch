@@ -114,6 +114,7 @@ impl AccountVendor for ClaudeAccounts {
         AccountInspection {
             arguments: vec!["auth", "status", "--json"],
             stdin: "",
+            stdin_open: Duration::ZERO,
             timeout: INSPECTION_TIMEOUT,
         }
     }
@@ -186,11 +187,10 @@ impl AccountVendor for CodexAccounts {
             .get("tokens")
             .is_some_and(|tokens| text(tokens, "refresh_token").is_some());
         match text(&stored, "auth_mode").as_deref() {
-            Some("chatgpt") if tokens => AccountRoute::Login,
             Some("apikey") => AccountRoute::ApiKey,
             // Older files carry no mode; Codex prefers their key.
             None if text(&stored, env::OPENAI_API_KEY).is_some() => AccountRoute::ApiKey,
-            None if tokens => AccountRoute::Login,
+            Some("chatgpt") | None if tokens => AccountRoute::Login,
             _ => AccountRoute::Unknown,
         }
     }
@@ -231,6 +231,9 @@ impl AccountVendor for CodexAccounts {
                 r#"{"id":1,"method":"account/read","params":{"refreshToken":false}}"#,
                 "\n",
             ),
+            // The server answers in well under a second, and drops what it
+            // has not answered when its input ends.
+            stdin_open: Duration::from_secs(3),
             timeout: INSPECTION_TIMEOUT,
         }
     }
@@ -261,7 +264,10 @@ impl AccountVendor for CodexAccounts {
                 .or_else(|| text(account, "email"))
                 .map(|user| AccountIdentity {
                     user,
-                    workspace: text(account, "workspaceName"),
+                    workspace: result
+                        .get("workspaceRouting")
+                        .and_then(|routing| text(routing, "chatgptAccountId"))
+                        .or_else(|| text(account, "workspaceName")),
                 }),
             login_expires_at: None,
         }
@@ -360,6 +366,7 @@ impl AccountVendor for CursorAccounts {
         AccountInspection {
             arguments: vec!["status", "--format", "json"],
             stdin: "",
+            stdin_open: Duration::ZERO,
             timeout: INSPECTION_TIMEOUT,
         }
     }
@@ -402,5 +409,80 @@ impl AccountVendor for CursorAccounts {
             arguments: vec!["-e", "http://127.0.0.1:9", "status", "--format", "json"],
             timeout: INSPECTION_TIMEOUT,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        super::{AccountRoute, AccountVendor},
+        ClaudeAccounts, CodexAccounts, CursorAccounts,
+    };
+
+    #[test]
+    fn claude_says_who_is_signed_in_and_how() {
+        let read = |text: &str| ClaudeAccounts.read_inspection(text);
+        let login = read(
+            r#"{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","email":"a@b.c","orgId":"o"}"#,
+        );
+        assert_eq!(login.route, AccountRoute::Login);
+        let identity = login.identity.expect("identity");
+        assert_eq!(
+            (identity.user.as_str(), identity.workspace.as_deref()),
+            ("a@b.c", Some("o"))
+        );
+        let helper =
+            r#"{"loggedIn":true,"authMethod":"api_key_helper","apiProvider":"firstParty"}"#;
+        assert_eq!(read(helper).route, AccountRoute::ApiKey);
+        let provider = r#"{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"bedrock"}"#;
+        assert_eq!(read(provider).route, AccountRoute::Unknown);
+        assert_eq!(read(r#"{"loggedIn":false}"#).signed_in, Some(false));
+        assert_eq!(read("Error").signed_in, None);
+    }
+
+    #[test]
+    fn codex_workspaces_of_one_user_differ() {
+        let read = |workspace: &str| {
+            CodexAccounts.read_inspection(&format!(
+                "{}\n{}\nnot json\n{{\"id\":1,\"result\":{{\"account\":{{\"type\":\"chatgpt\",\"email\":\"a@b.c\"}},\"userId\":\"u\",\"workspaceRouting\":{{\"chatgptAccountId\":\"{workspace}\"}}}}}}\n",
+                r#"{"id":0,"result":{}}"#, r#"{"method":"account/updated","params":{}}"#,
+            ))
+        };
+        assert_eq!(read("one").route, AccountRoute::Login);
+        assert!(read("one").identity.is_some());
+        assert_ne!(read("one").identity, read("two").identity);
+        let out = CodexAccounts.read_inspection(r#"{"id":1,"result":{"account":null}}"#);
+        assert_eq!(out.signed_in, Some(false));
+        assert_eq!(CodexAccounts.read_inspection("").signed_in, None);
+    }
+
+    #[test]
+    fn stored_credentials_show_how_they_sign_in() {
+        let codex = |text: &str| CodexAccounts.stored_route(text.as_bytes());
+        assert_eq!(
+            codex(
+                r#"{"auth_mode":"chatgpt","OPENAI_API_KEY":null,"tokens":{"refresh_token":"r"}}"#
+            ),
+            AccountRoute::Login
+        );
+        assert_eq!(codex(r#"{"auth_mode":"apikey"}"#), AccountRoute::ApiKey);
+        assert_eq!(codex(r#"{"OPENAI_API_KEY":"k"}"#), AccountRoute::ApiKey);
+        assert_eq!(codex("{}"), AccountRoute::Unknown);
+        let cursor = |text: &str| CursorAccounts.stored_route(text.as_bytes());
+        assert_eq!(cursor(r#"{"refreshToken":"r"}"#), AccountRoute::Login);
+        assert_eq!(cursor(r#"{"apiKey":"k"}"#), AccountRoute::ApiKey);
+    }
+
+    #[test]
+    fn cursor_reports_its_user_and_team() {
+        let read = |text: &str| CursorAccounts.read_inspection(text);
+        let signed_in = read(r#"{"isAuthenticated":true,"userInfo":{"userId":7,"teamId":9}}"#);
+        let identity = signed_in.identity.expect("identity");
+        assert_eq!(
+            (identity.user.as_str(), identity.workspace.as_deref()),
+            ("7", Some("9"))
+        );
+        assert_eq!(read(r#"{"isAuthenticated":true}"#).identity, None);
+        assert_eq!(read(r#"{"isAuthenticated":false}"#).signed_in, Some(false));
     }
 }

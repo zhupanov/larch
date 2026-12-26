@@ -593,7 +593,7 @@ pub(super) fn strip_plugin_cache_read_suffix(path: &str) -> Option<String> {
         {
             continue;
         }
-        if index == 0 || parts[index - 1] == ".claude" {
+        if index == 0 || parts[index - 1].starts_with(".claude") {
             let suffix = &parts[index + 5..];
             if !suffix.is_empty() {
                 return Some(suffix.join("/"));

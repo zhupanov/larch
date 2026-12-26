@@ -327,17 +327,14 @@ pub fn resolve_claude_model_from_environment() -> String {
     {
         return model;
     }
-    let Ok(home) = env::var("HOME") else {
+    let Ok(config) = larch_adapters::accounts::process_host_directory() else {
         return "unknown".to_owned();
     };
     let Ok(repo_root) = discover_repo_root() else {
         return "unknown".to_owned();
     };
     let encoded = repo_root.replace('/', "-");
-    let project_dir = PathBuf::from(home)
-        .join(".claude")
-        .join("projects")
-        .join(encoded);
+    let project_dir = config.join("projects").join(encoded);
     let Ok(entries) = fs::read_dir(&project_dir) else {
         return "unknown".to_owned();
     };

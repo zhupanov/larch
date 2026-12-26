@@ -182,9 +182,7 @@ pub async fn run_panel_call<R: ExternalProcessRunner>(
         error_text: &error_text,
         runner_error: ran.failed.as_deref(),
     });
-    if outcome == Outcome::NotLoggedIn {
-        crate::accounts::forget_evidence(call.cli.auth_tool());
-    }
+    note_sign_in(call.cli, &outcome);
     if spent_nothing(call.cli, &ran, read.spending, &outcome) {
         result.usage_whole = true;
         result.codex_total = None;
@@ -243,6 +241,13 @@ fn spent_nothing(cli: Cli, ran: &Ran, spending: Spending, outcome: &Outcome) -> 
     };
     ran.error == Some(ProcessErrorKind::Spawn)
         || (turned_away && ran.status.is_some() && !ran.stdout_truncated)
+}
+
+/// A failure to sign in ends every earlier probe verdict of the vendor.
+fn note_sign_in(cli: Cli, outcome: &Outcome) {
+    if *outcome == Outcome::NotLoggedIn {
+        crate::accounts::forget_evidence(cli.auth_tool());
+    }
 }
 
 /// Check a call's request and give its CLI's environment.

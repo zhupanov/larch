@@ -1064,9 +1064,10 @@ impl Captures {
         let stdout = child.stdout().ok_or_else(|| missing_pipe("stdout"))?;
         let stderr = child.stderr().ok_or_else(|| missing_pipe("stderr"))?;
         let input = request.stdin().to_vec();
+        let open = request.stdin_open();
         let limit = request.output_limit().get();
         Ok(Self {
-            stdin: tokio::spawn(write_input(stdin, input)),
+            stdin: tokio::spawn(write_input(stdin, input, open)),
             stdout: tokio::spawn(capture_stream(stdout, limit)),
             stderr: tokio::spawn(capture_stream(stderr, limit)),
         })
@@ -1165,8 +1166,11 @@ async fn reap_left_behind(child: &mut OwnedChild, grace: Duration) {
     let _unused = (child, grace);
 }
 
-async fn write_input(mut stdin: ChildStdin, input: Vec<u8>) -> io::Result<()> {
+async fn write_input(mut stdin: ChildStdin, input: Vec<u8>, open: Duration) -> io::Result<()> {
     stdin.write_all(&input).await?;
+    if !open.is_zero() {
+        tokio::time::sleep(open).await;
+    }
     stdin.shutdown().await
 }
 

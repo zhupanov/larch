@@ -78,6 +78,7 @@ use larch_core::{
     },
     reviewer_panel::{Outcome as CallOutcome, PanelUsage, check_request},
 };
+use sha2::{Digest as _, Sha256};
 use std::{
     collections::BTreeSet,
     ffi::OsString,
@@ -131,6 +132,7 @@ pub fn review_cli_verb(args: &ReviewCliArgs) -> Verb {
     let pins = read_pins(reviewers_setting(lookup))?;
     let given = call_environment();
     require_vendor(&given.accounts, cli_of(args)?.program())?;
+    bind_account(&run.dir, &given.accounts)?;
     let setup = CallSetup {
         pins: &pins,
         limits: &limits,
@@ -214,6 +216,36 @@ pub fn call_environment() -> CallEnvironment {
         codex_env_key,
         codex_route,
         accounts,
+    }
+}
+
+/// The run's file that says which account it works under.
+const ACCOUNT_FILE: &str = "account";
+
+/// Hold a run to the account it began under: the first call records it, and
+/// each later one must have the same. So no conversation goes on under
+/// another account. The file keeps a digest, never the label.
+///
+/// # Errors
+/// Refuses another account than the run's, or a record that can't be kept.
+pub fn bind_account(
+    dir: &Path,
+    accounts: &Result<AccountDecision, AccountError>,
+) -> Result<(), String> {
+    let decision = accounts.as_ref().map_err(ToString::to_string)?;
+    let mine = decision.label.as_ref().map_or_else(
+        || "unconfigured\n".to_owned(),
+        |label| format!("{}\n", larch_core::hex_lower(&Sha256::digest(label))),
+    );
+    let path = dir.join(ACCOUNT_FILE);
+    let failed = |error: std::io::Error| format!("{}: {error}", path.display());
+    if !path.try_exists().map_err(failed)? {
+        write_atomic(&path, &mine)?;
+    }
+    if fs::read_to_string(&path).map_err(failed)? == mine {
+        Ok(())
+    } else {
+        Err("this run began under another account; go on from a session of that account".to_owned())
     }
 }
 

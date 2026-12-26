@@ -1,10 +1,11 @@
 //! What a sign-in inspection says of a login.
 
 use super::AccountRoute;
+use sha2::{Digest as _, Sha256};
 use std::{fmt, time::Duration};
 
 /// How long before a known login expiry larch warns.
-pub const LOGIN_EXPIRY_WARNING: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+pub const LOGIN_EXPIRY_WARNING: Duration = Duration::from_hours(7 * 24);
 
 /// Who a login belongs to. Private: only a bounded display may show it.
 #[derive(Clone, Eq, PartialEq)]
@@ -13,6 +14,16 @@ pub struct AccountIdentity {
     pub user: String,
     /// The workspace, team or organization, when the vendor names one.
     pub workspace: Option<String>,
+}
+
+impl AccountIdentity {
+    /// What a private record keeps of the identity: enough to know it again,
+    /// and no name or address.
+    #[must_use]
+    pub fn evidence(&self) -> String {
+        let workspace = self.workspace.as_deref().unwrap_or_default();
+        crate::hex_lower(&Sha256::digest(format!("{}\n{workspace}", self.user)))
+    }
 }
 
 impl fmt::Debug for AccountIdentity {
@@ -108,13 +119,10 @@ impl AccountHealth {
     }
 }
 
-/// Judge a managed login against the identity confirmed for it, if any.
+/// Judge a managed login against the [`AccountIdentity::evidence`] confirmed
+/// for it, if any.
 #[must_use]
-pub fn judge(
-    reading: &AccountReading,
-    confirmed: Option<&AccountIdentity>,
-    now: u64,
-) -> AccountHealth {
+pub fn judge(reading: &AccountReading, confirmed: Option<&str>, now: u64) -> AccountHealth {
     match reading.signed_in {
         None => return AccountHealth::Indeterminate,
         Some(false) => return AccountHealth::SignedOut,
@@ -128,7 +136,7 @@ pub fn judge(
     let Some(identity) = &reading.identity else {
         return AccountHealth::Indeterminate;
     };
-    if confirmed.is_some_and(|confirmed| confirmed != identity) {
+    if confirmed.is_some_and(|confirmed| confirmed != identity.evidence()) {
         return AccountHealth::IdentityMismatch;
     }
     match reading.login_expires_at {
@@ -180,12 +188,12 @@ mod tests {
 
     #[test]
     fn another_workspace_of_the_same_user_is_another_identity() {
-        let confirmed = reading("one", None).identity;
+        let confirmed = reading("one", None).identity.map(|one| one.evidence());
         assert_eq!(
-            judge(&reading("two", None), confirmed.as_ref(), NOW),
+            judge(&reading("two", None), confirmed.as_deref(), NOW),
             AccountHealth::IdentityMismatch
         );
-        assert!(judge(&reading("one", None), confirmed.as_ref(), NOW).is_usable());
+        assert!(judge(&reading("one", None), confirmed.as_deref(), NOW).is_usable());
     }
 
     #[test]

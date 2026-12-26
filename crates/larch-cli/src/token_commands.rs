@@ -885,9 +885,8 @@ fn claude_project_dir() -> Result<PathBuf, String> {
         String::from_utf8_lossy(work_dir.as_bytes()).into_owned(),
     ))
     .map_err(|_| "not inside a git repository".to_owned())?;
-    let home = env::var_os("HOME").ok_or_else(|| "HOME is not set".to_owned())?;
-    let project_dir = PathBuf::from(home)
-        .join(".claude")
+    let project_dir = larch_adapters::accounts::process_host_directory()
+        .map_err(|error| error.to_string())?
         .join("projects")
         .join(repo_root.to_string_lossy().replace('/', "-"));
     if !project_dir.is_dir() {

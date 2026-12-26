@@ -3100,6 +3100,10 @@ fi
     /// answer, is recorded once as an ended call, and clears the round, on
     /// the PR too; a file no recorded call answered is never recorded.
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one story of a kept answer and the call after it"
+    )]
     fn a_kept_answer_clears_the_round_a_newer_failed_call_blocked() {
         for kind in KINDS {
             let setup = setup(kind);
@@ -7026,4 +7030,24 @@ fi
             "each_call_has_only_its_own_clis_key",
         );
     }
+}
+
+#[test]
+fn a_run_goes_on_only_under_the_account_it_began_with() {
+    use crate::implement_epic_commands::review_cli::bind_account;
+    use larch_core::accounts::AccountDecision;
+    let dir = tempfile::tempdir().expect("run");
+    let under = |label: Option<&str>| {
+        Ok(AccountDecision {
+            label: label.map(str::to_owned),
+            host_setting: None,
+            vendors: std::collections::BTreeMap::new(),
+        })
+    };
+    bind_account(dir.path(), &under(Some("work"))).expect("the first call");
+    bind_account(dir.path(), &under(Some("work"))).expect("the same account");
+    bind_account(dir.path(), &under(Some("home"))).expect_err("another account");
+    bind_account(dir.path(), &under(None)).expect_err("no account");
+    let kept = std::fs::read_to_string(dir.path().join("account")).expect("record");
+    assert!(!kept.contains("work"));
 }

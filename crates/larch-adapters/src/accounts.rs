@@ -123,7 +123,46 @@ fn process_home() -> Result<PathBuf, AccountError> {
     env::var_os(env_names::HOME)
         .filter(|home| !home.is_empty())
         .map(PathBuf::from)
-        .ok_or_else(|| AccountError::File("HOME is not set".to_owned()))
+        .ok_or_else(no_home)
+}
+
+/// The host's configuration directory by the decision: its transcripts,
+/// settings and usage are read there and nowhere else.
+///
+/// # Errors
+///
+/// As [`decide`], or when `HOME` is not set.
+pub fn host_directory(
+    variable: &dyn Fn(&str) -> Option<OsString>,
+) -> Result<PathBuf, AccountError> {
+    let user_home = variable(env_names::HOME)
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from)
+        .ok_or_else(no_home)?;
+    let vendors = account_vendors();
+    let decision = decide(AccountContext {
+        vendors: &vendors,
+        user_home: &user_home,
+        variable,
+    });
+    let host = vendors
+        .into_iter()
+        .find(|vendor| vendor.role() == AccountRole::Host);
+    host.and_then(|host| decided_home(&decision, host))
+        .ok_or_else(|| decision.err().unwrap_or_else(no_home))
+}
+
+/// [`host_directory`] by this process's environment.
+///
+/// # Errors
+///
+/// As [`host_directory`].
+pub fn process_host_directory() -> Result<PathBuf, AccountError> {
+    host_directory(&|name| env::var_os(name))
+}
+
+fn no_home() -> AccountError {
+    AccountError::File("HOME is not set".to_owned())
 }
 
 /// The exported key a launch of `program` may sign in by, `None` when a
@@ -484,8 +523,8 @@ pub fn executable_identity(executable: &Path) -> io::Result<String> {
     let resolved = fs::canonicalize(executable)?;
     let metadata = fs::metadata(&resolved)?;
     Ok(format!(
-        "{:?} {} {} {} {}.{}",
-        resolved,
+        "{} {} {} {} {}.{}",
+        resolved.display(),
         metadata.dev(),
         metadata.ino(),
         metadata.size(),
@@ -494,8 +533,10 @@ pub fn executable_identity(executable: &Path) -> io::Result<String> {
     ))
 }
 
-/// Names what a probe's verdict of `program` holds for: the account, its
-/// credential's state, the executable, and the last failure to sign in. Any
+/// Names what a probe's verdict of `program` holds for.
+///
+/// That is the account, its credential's state, the executable, and the last
+/// failure to sign in. Any
 /// change gives another name, so no earlier verdict is found. Empty when
 /// nothing is there to tell apart.
 #[must_use]
@@ -547,7 +588,7 @@ fn failure_mark(
     vendor: &dyn AccountVendor,
     home: Option<&Path>,
 ) -> Option<(TemporaryRoot, PathBuf)> {
-    let home = short_hash(&format!("{:?}", home?));
+    let home = short_hash(&home?.to_string_lossy());
     let root = TemporaryRoot::resolve(Some(&env::temp_dir())).ok()?;
     let path = root.path().join(format!(
         "larch-account-failure-{}-{}-{home}",
@@ -622,7 +663,7 @@ impl StoreRecord {
         file.metadata().is_ok_and(|metadata| {
             metadata.is_file()
                 && metadata.uid() == nix::unistd::Uid::effective().as_raw()
-                && metadata.mode() & 0o077 == 0
+                && metadata.mode().trailing_zeros() >= 6
         }) && read_bounded(file, 64 * 1024).is_ok_and(|bytes| bytes == identity.as_bytes())
     }
 

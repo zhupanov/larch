@@ -78,6 +78,9 @@ pub struct AccountInspection {
     pub arguments: Vec<&'static str>,
     /// Lines written to the command's standard input.
     pub stdin: &'static str,
+    /// How long the input stays open after them, for a command that stops at
+    /// its end and answers before it.
+    pub stdin_open: Duration,
     pub timeout: Duration,
 }
 

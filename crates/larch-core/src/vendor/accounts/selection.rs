@@ -249,14 +249,14 @@ fn refuse_shared_homes(
     for vendor in vendors {
         let mut seen: BTreeMap<DirectoryIdentity, &str> = BTreeMap::new();
         for entry in &document.entries {
-            let Some(identity) = entry
+            let Some(directory) = entry
                 .homes
                 .get(vendor.key())
                 .and_then(|home| identify(home))
             else {
                 continue;
             };
-            if let Some(earlier) = seen.insert(identity, &entry.label) {
+            if let Some(earlier) = seen.insert(directory, &entry.label) {
                 return Err(SelectionError::SharedHome {
                     vendor: vendor.display_name(),
                     labels: [earlier.to_owned(), entry.label.clone()],
@@ -309,9 +309,9 @@ fn select_entry<'a>(
         .host_setting
         .as_ref()
         .map_or_else(|| host.default_home(&request.user_home), PathBuf::from);
-    let identity = identify(&invoking).ok_or(SelectionError::UnmatchedHost)?;
+    let selected = identify(&invoking).ok_or(SelectionError::UnmatchedHost)?;
     if let Some(entry) = named {
-        return if home_of(entry)? == identity {
+        return if home_of(entry)? == selected {
             Ok(entry)
         } else {
             Err(SelectionError::SelectorConflict)
@@ -320,7 +320,7 @@ fn select_entry<'a>(
     document
         .entries
         .iter()
-        .find(|entry| home_of(entry).ok() == Some(identity))
+        .find(|entry| home_of(entry).ok() == Some(selected))
         .ok_or(SelectionError::UnmatchedHost)
 }
 
