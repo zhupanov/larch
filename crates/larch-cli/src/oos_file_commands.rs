@@ -2817,7 +2817,7 @@ mod tests {
         let (code, payload) = drive(&capped_run(&tmpdir, 2), &gateway);
         assert_eq!((code, payload.filed_count), (1, 0));
         assert_eq!(payload.failure_mode.as_deref(), Some("hard_create"));
-        assert!(payload.urls.is_empty());
+        assert_eq!(payload.urls, [] as [String; 0]);
         assert!(payload.render().contains("\"withdrawn_urls\":[\"https"));
     }
 
