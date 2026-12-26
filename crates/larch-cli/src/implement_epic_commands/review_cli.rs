@@ -2095,6 +2095,8 @@ fn usage_row(
 /// What the forge gives for a step: its issue, the issue's comments, and
 /// its PRs in order.
 struct StepRead {
+    /// The step's note, as the state has it.
+    note: String,
     issue: Issue,
     comments: Vec<Comment>,
     changes: Vec<ChangeRequest>,
@@ -2125,6 +2127,7 @@ async fn read_step(forge: &dyn RunForge, run: &Run, request: &Request) -> Result
         );
     }
     Ok(StepRead {
+        note: row.note.clone(),
         issue,
         comments,
         changes,
@@ -2264,6 +2267,7 @@ async fn stage(
     if let Some(paths) = &request.paths {
         let limited = Limited {
             step: &request.step,
+            note: &read.note,
             issue_body: &read.issue.body,
             paths,
             changes,
@@ -2472,6 +2476,15 @@ fn staged_heads(changes: &[ChangeRequest]) -> Result<Vec<Option<String>>, String
         return Err("every PR is merged already: nothing to read".to_owned());
     }
     Ok(heads)
+}
+
+/// `paths` as git takes a name as it is, never as an option, a pattern or a
+/// pathspec's magic.
+fn literal(paths: &[String]) -> Vec<String> {
+    paths
+        .iter()
+        .map(|path| format!(":(top,literal){path}"))
+        .collect()
 }
 
 /// Each open PR's diff base: its lower PR's staged head in a stack, which
@@ -2756,11 +2769,7 @@ impl ReviewClone {
             }
             // Git's tree can hold the very side the resolution kept.
             let listed = path_list(&conflicts);
-            // A name git would read as an option, a pattern or a pathspec's magic.
-            let conflicts: Vec<String> = conflicts
-                .iter()
-                .map(|p| format!(":(top,literal){p}"))
-                .collect();
+            let conflicts = literal(&conflicts);
             for parent in [&first, &second] {
                 let _ = writeln!(text, "conflict in {listed}: from {parent} to {merge}");
                 let side = self.diff(parent, &merge, &conflicts, false).await?;
@@ -2782,7 +2791,7 @@ impl ReviewClone {
         if let Some(last) = heads.iter().rev().flatten().next() {
             self.check_ignored(last).await?;
         }
-        let paths = request.paths.clone().unwrap_or_default();
+        let paths = literal(request.paths.as_deref().unwrap_or_default());
         let mut files = Vec::new();
         for (index, head) in heads.iter().enumerate() {
             let (Some(head), Some(base)) = (head, &bases[index]) else {

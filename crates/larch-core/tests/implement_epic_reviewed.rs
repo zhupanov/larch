@@ -1361,9 +1361,13 @@ fn a_merged_list_owes_every_checker_s_answer() {
 /// A recheck of the step's first PR at `head`, which found `paths` beyond the
 /// output of `make fmt`.
 fn recheck(world: &World, head: &str, base: &str, paths: &str) -> String {
+    recheck_of(world, "s1", (head, base, paths))
+}
+
+fn recheck_of(world: &World, step: &str, (head, base, paths): (&str, &str, &str)) -> String {
     let commands = [parse_command("make fmt").expect("command")];
     let recheck = Recheck {
-        step: "s1".to_owned(),
+        step: step.to_owned(),
         pr: world.prs[0].clone(),
         head: head.to_owned(),
         target: "main".to_owned(),
@@ -1392,7 +1396,7 @@ fn a_reformat_step_lands_only_the_head_its_recheck_matched() {
         for none in [
             format!("match {} {}\n", world.prs[0], sha('a')),
             recheck(&world, &sha('a'), BASE, "src/a.rs"),
-            recheck(&world, &sha('a'), BASE, "-").replace(" s1 ", " s2 "),
+            recheck_of(&world, "s2", (&sha('a'), BASE, "-")),
         ] {
             world.recheck = Some(none);
             assert!(why(&world, 'a').starts_with("no recheck shows"));
@@ -1425,9 +1429,27 @@ fn a_reformat_step_lands_only_the_head_its_recheck_matched() {
         set(&|change| change.base = "main".to_owned());
         set(&|change| change.merge_base = Some("0ld".to_owned()));
         assert!(why(&world, 'a').contains("merge base is not the one"));
-        // Once it merged, its merge base says nothing.
-        set(&|change| change.state = ChangeState::Merged);
+
+        // A push that makes the same change, with the target taken back past
+        // the recheck's merge base, and then moved on from it.
+        set(&|change| change.head = sha('b'));
+        assert!(why(&world, 'a').contains("merge base is not the one"));
+        assert!(why(&world, 'b').contains("merge base is not the one"));
+        world.merge_base(BASE, "newer", BASE);
+        set(&|change| change.merge_base = Some("newer".to_owned()));
         assert_eq!(reviewed(&world.judge(&[&sha('a')])), own);
+        assert!(reviewed(&world.judge(&[&sha('b')])).contains("makes the change its recheck found"));
+
+        // Once it merged at the agreed head, GitHub gives no merge base, and
+        // no recheck can be made any more: the landing only records it.
+        set(&|change| {
+            change.state = ChangeState::Merged;
+            change.merge_base = None;
+        });
+        world.recheck = None;
+        let merged = "a reformat step: its PR is merged at the agreed head";
+        assert_eq!(reviewed(&world.judge(&[&sha('b')])), merged);
+        assert!(why(&world, 'a').starts_with("no recheck shows"));
     }
 }
 
@@ -1449,7 +1471,7 @@ fn a_path_limit_needs_the_recheck_of_a_scripted_reformat() {
             recheck(&world, &sha('a'), "main", "src/a.rs,src/b.rs"),
             recheck(&world, &sha('a'), "main", "-"),
             recheck(&world, &sha('a'), "older", "src/a.rs"),
-            recheck(&world, &sha('a'), "main", "src/a.rs").replace(" s1 ", " s2 "),
+            recheck_of(&world, "s2", (&sha('a'), "main", "src/a.rs")),
         ] {
             world.recheck = Some(none);
             assert!(blocked(&world.judge(&[&sha('a')])).starts_with("round 1 read only"));

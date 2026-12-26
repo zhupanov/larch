@@ -12,7 +12,7 @@ use super::{BriefArgs, Run, binding::with_forge, restricting};
 use larch_core::implement_epic::{
     brief::{self, Role},
     clone::parse_prs,
-    forge::{ChangeRequest, ChangeState},
+    forge::{ChangeRequest, ChangeState, Issue},
     panel_pins::Cli,
     rounds,
     table::Step,
@@ -97,8 +97,14 @@ pub(super) fn panel(
         (None, None)
     };
     values.insert("note_line", brief::panel_note_line(&step.note, context));
-    let paths = if ours {
-        restricting::recorded(run, step)?
+    let mut paths = Vec::new();
+    let changes = if template.contains("{{pr_lines}}") || template.contains("{{issue_url}}") {
+        let (issue, lines, read) = forge_lines(run, step, set.get("prs").map(String::as_str))?;
+        values.insert("issue_url", issue.url);
+        values.insert("pr_lines", lines);
+        let fixes = (role == Role::Fixer).then_some(args.number.unwrap_or(1));
+        paths = restricting::limit(dir, &step.name, (&issue.body, &read), fixes)?;
+        read
     } else {
         Vec::new()
     };
@@ -106,14 +112,6 @@ pub(super) fn panel(
         "reformat_line",
         brief::reformat_line(role, &step.note, &paths),
     );
-    let changes = if template.contains("{{pr_lines}}") || template.contains("{{issue_url}}") {
-        let (url, lines, read) = forge_lines(run, step, set.get("prs").map(String::as_str))?;
-        values.insert("issue_url", url);
-        values.insert("pr_lines", lines);
-        read
-    } else {
-        Vec::new()
-    };
     Ok(Panel {
         description,
         file,
@@ -175,7 +173,7 @@ pub(super) fn issue_url(run: &Run, step: &Step) -> Result<String, String> {
     })
 }
 
-/// The issue's URL, `{{pr_lines}}` and the PRs, read from the forge: they are
+/// The issue, `{{pr_lines}}` and the PRs, read from the forge: they are
 /// `--set prs`'s, else the step's.
 ///
 /// # Errors
@@ -185,7 +183,7 @@ fn forge_lines(
     run: &Run,
     step: &Step,
     set: Option<&str>,
-) -> Result<(String, String, Vec<ChangeRequest>), String> {
+) -> Result<(Issue, String, Vec<ChangeRequest>), String> {
     let issue = step
         .issue
         .clone()
@@ -201,11 +199,10 @@ fn forge_lines(
                 step.name
             ));
         }
-        let url = forge
+        let issue = forge
             .read_issue(&issue)
             .await
-            .map_err(|error| format!("cannot read {issue}: {error}"))?
-            .url;
+            .map_err(|error| format!("cannot read {issue}: {error}"))?;
         let mut lines = Vec::with_capacity(prs.len());
         let mut changes = Vec::with_capacity(prs.len());
         for pr in &prs {
@@ -217,6 +214,6 @@ fn forge_lines(
             lines.push(brief::pr_line(pr, &change.branch, &change.base, head));
             changes.push(change);
         }
-        Ok((url, lines.join("\n"), changes))
+        Ok((issue, lines.join("\n"), changes))
     })
 }

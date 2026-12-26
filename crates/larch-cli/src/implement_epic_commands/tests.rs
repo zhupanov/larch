@@ -121,6 +121,8 @@ pub struct FakeWorkspace {
     pub merge_clean: bool,
     pub formatted: Formatted,
     pub differs: Vec<String>,
+    /// Why the formatters fail on the merge base.
+    pub recheck_fails: Option<String>,
     pub merged_target: Option<MergedTarget>,
     /// How often a branch was formatted and pushed.
     pub pushed: std::sync::atomic::AtomicU32,
@@ -165,10 +167,13 @@ impl Workspace for FakeWorkspace {
         _: &'a str,
         _: &'a [Command],
     ) -> LocalFuture<'a, Compared> {
-        Box::pin(std::future::ready(Ok(Compared {
+        let made = Compared {
             paths: self.differs.clone(),
             rest: "rest".to_owned(),
-        })))
+        };
+        Box::pin(std::future::ready(
+            self.recheck_fails.clone().map_or(Ok(made), Err),
+        ))
     }
 }
 

@@ -1165,6 +1165,10 @@ pub async fn reformat_settle_checked(
             step.kind = StepKind::Issue;
             step.note = note;
             let has_pr = !step.mr.is_empty();
+            if !has_pr {
+                // `step start` left it `doing`, which no agent would pick up.
+                step.state = StepState::Todo;
+            }
             run.save_table(&table)?;
             let mut lines = Vec::new();
             let mut effects = Vec::new();

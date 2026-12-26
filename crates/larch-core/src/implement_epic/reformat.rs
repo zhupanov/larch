@@ -374,9 +374,11 @@ pub struct Recheck {
 }
 
 impl Recheck {
+    /// Its line, which ends with the digest of the rest of it, so one cut
+    /// short shows nothing.
     #[must_use]
     pub fn line(&self) -> String {
-        format!(
+        let line = format!(
             "recheck {} {} {} {} {} {} {} {}",
             self.step,
             self.pr,
@@ -390,12 +392,17 @@ impl Recheck {
             } else {
                 self.paths.join(",")
             }
-        )
+        );
+        format!("{line} {}", digest(&line))
     }
 
     /// Parse a whole line; any other shows nothing.
     #[must_use]
     pub fn parse(line: &str) -> Option<Self> {
+        let (line, end) = line.rsplit_once(' ')?;
+        if digest(line) != end {
+            return None;
+        }
         let words: Vec<&str> = line.split(' ').collect();
         let ["recheck", fields @ .., paths] = words.as_slice() else {
             return None;
@@ -596,6 +603,11 @@ mod tests {
         assert_eq!(found[0], recheck, "the newest first");
         assert_eq!(rechecks(&record, "s2", "o/r#1").count(), 0);
         assert_eq!(Recheck::parse(&format!("{older} c")), None);
+        // A write cut off before the first path, after one, or in the digest.
+        let first = older.find(" b,c ").expect("paths");
+        for cut in [first + 1, first + 2, first + 4, first + 5, older.len() - 1] {
+            assert_eq!(Recheck::parse(&older[..cut]), None, "{}", &older[..cut]);
+        }
     }
 
     #[test]

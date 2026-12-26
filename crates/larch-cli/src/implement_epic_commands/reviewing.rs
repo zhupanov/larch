@@ -33,6 +33,23 @@ const BLOCKED: u8 = 4;
 const NO_RECORD: &str =
     "its rounds have no inputs-<n>.md: a target changed since the review is not seen";
 
+/// Why a reformat `step` can't land `prs` at `heads`, for `land`, its check
+/// and the gate alike: its recheck and the record of it are its only gate
+/// (#9789). `None` for any other step. `step` is its row, before a caller
+/// puts what it was given in it.
+pub(super) fn replaced(step: &Step, prs: &[String], heads: &[String]) -> Option<String> {
+    let recorded = step.state == StepState::Agreed && step.mr == prs && step.head == heads;
+    (step.kind == StepKind::Reformat && !recorded).then(|| {
+        format!(
+            "{} is a reformat step, {} at [{}], and lands only agreed and at the head its recheck recorded, not at {}: land it with no --prs and --heads, or run `reformat-check` and `reformat-record` again",
+            step.name,
+            step.state,
+            step.head.join(","),
+            heads.join(",")
+        )
+    })
+}
+
 /// Judge `step` landing `heads` on `prs`. With `fetch`, a step whose files
 /// show no review, or that holds carried copies of round or session files,
 /// has its round files fetched from all its PRs first; a marked comment by
@@ -50,16 +67,10 @@ pub(super) async fn gate(
     heads: &[String],
     fetch: bool,
 ) -> Result<Verdict, String> {
-    if step.kind == StepKind::Reformat
-        && (step.state != StepState::Agreed || step.mr != prs || step.head != heads)
-    {
+    if let Some(why) = replaced(step, prs, heads) {
         return Ok(Verdict::Blocked {
             head: heads.join(","),
-            why: format!(
-                "a reformat step lands only agreed and at the head its recheck recorded, and the step is {} at [{}]",
-                step.state,
-                step.head.join(",")
-            ),
+            why,
         });
     }
     let dir = run.step_dir(&step.name)?;

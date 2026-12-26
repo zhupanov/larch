@@ -746,6 +746,26 @@ fi
         }
     }
 
+    /// The recheck of `pr`'s `head` from `base`, in `clone`, that found `paths`.
+    fn recheck_of(
+        clone: &Path,
+        (pr, base, head): (&str, &str, &str),
+        body: &str,
+        paths: &[String],
+    ) -> Recheck {
+        let made = restricting::changed(clone, base, head).expect("trees");
+        Recheck {
+            step: "s1".to_owned(),
+            pr: pr.to_owned(),
+            head: head.to_owned(),
+            target: "main".to_owned(),
+            base: base.to_owned(),
+            commands: reformat::instructions(&reformat::parse_block(body).expect("block")),
+            rest: reformat::rest(&made, paths),
+            paths: paths.to_vec(),
+        }
+    }
+
     /// #9789: `--paths` limits a review only to what a recheck found, with the
     /// rest at the staged head as the formatters left it, and never a fix.
     #[test]
@@ -757,10 +777,14 @@ fi
             let state = &setup.world.forge;
             body.clone_into(&mut state.state().issues.get_mut(&issue).expect("issue").body);
             let write = |files: &[(&str, &str)]| setup.push_low(files);
-            let proved = write(&[("hand.txt", "by hand\n"), ("more.txt", "by hand\n")]);
+            let proved = write(&[
+                ("hand.txt", "by hand\n"),
+                ("[m]ore.txt", "by hand\n"),
+                ("more.txt", "formatted\n"),
+            ]);
             let clone = setup.clone();
             let mut two = setup.args(&clone, "review", "1");
-            two.paths = Some("hand.txt,more.txt".to_owned());
+            two.paths = Some("hand.txt,[m]ore.txt".to_owned());
             setup.limit_refused(&two, "the step has not one open PR");
 
             // The step's one PR, whose recheck found two paths.
@@ -770,33 +794,33 @@ fi
             let pr = setup.prs[0].clone();
             let mut args = two;
             args.prs = Some(pr.clone());
+            // An ordinary issue has no limit, whatever its directory holds.
+            setup.limit_refused(&args, "the step's note is no `reformat paths:`");
+            let note = "reformat paths: hand.txt, [m]ore.txt";
+            note.clone_into(&mut table.get_mut("s1").expect("s1").note);
+            setup.run.save_table(&table).expect("table");
             setup.limit_refused(&args, "no recheck of");
             let base = git(&setup.source, &["rev-parse", "main"]);
-            let paths = ["hand.txt".to_owned(), "more.txt".to_owned()];
-            let made = restricting::changed(&clone, &base, &proved).expect("trees");
-            let recheck = Recheck {
-                step: "s1".to_owned(),
-                pr,
-                head: proved.clone(),
-                target: "main".to_owned(),
-                base,
-                commands: reformat::instructions(&reformat::parse_block(body).expect("block")),
-                rest: reformat::rest(&made, &paths),
-                paths: paths.to_vec(),
-            };
+            let paths = ["[m]ore.txt".to_owned(), "hand.txt".to_owned()];
+            let recheck = recheck_of(&clone, (&pr, &base, &proved), body, &paths);
             let first = format!("{}\n", recheck.line());
             setup.step_file(RECHECK_FILE, &first);
             args.paths = Some("hand.txt".to_owned());
-            setup.limit_refused(&args, "it leaves out more.txt");
+            setup.limit_refused(&args, "it leaves out [m]ore.txt");
+            args.paths = Some("hand.txt,[m]ore.txt,.".to_owned());
+            setup.limit_refused(&args, "it adds .");
             args.paths = Some(paths.join(","));
             setup.call(&args).expect("review");
             let dir = stage(&clone, "review-review-1-codex-1");
             let diff = read(&dir, "diff-1.patch");
             assert!(
-                diff.contains("hand.txt") && !diff.contains("low.txt"),
+                diff.contains("hand.txt") && diff.contains("b/[m]ore.txt"),
                 "{diff}"
             );
-            assert!(read(&dir, "diff-1.stat").starts_with(" 3 files changed"));
+            for other in ["low.txt", "b/more.txt"] {
+                assert!(!diff.contains(other), "{diff}");
+            }
+            assert!(read(&dir, "diff-1.stat").starts_with(" 4 files changed"));
             assert_eq!(read(&setup.dir(), RECHECK_FILE), first);
 
             // An edit elsewhere ends the limit; the whole change shows it.
@@ -813,7 +837,7 @@ fi
             check.only = Some("1".to_owned());
             check.before = Some(proved);
             check.paths = args.paths.clone();
-            let elsewhere = "a path outside hand.txt,more.txt is not as the formatters leave it";
+            let elsewhere = "a path outside [m]ore.txt,hand.txt is not as the formatters leave it";
             setup.limit_refused(&check, elsewhere);
             check.paths = None;
             setup.call(&check).expect("whole check");

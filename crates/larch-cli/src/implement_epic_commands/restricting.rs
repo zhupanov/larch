@@ -2,16 +2,16 @@
 //! it (#9789): a review limited to some paths needs a recheck that found the
 //! rest to be the formatters', and the same rest at the head it reads.
 
-use super::Run;
 use larch_adapters::GixRepository;
 use larch_core::{
     RepositoryRead as _, Revision,
     implement_epic::{
         agreement::RECHECK_FILE,
-        forge::ChangeRequest,
+        forge::{ChangeRequest, ChangeState},
+        inputs::Inputs,
         read_evidence,
         reformat::{self, Changed, Recheck},
-        table::Step,
+        rounds::finding_heading,
     },
 };
 use std::{fs, io::Write as _, path::Path};
@@ -92,18 +92,61 @@ pub(super) fn keep(dir: &Path, recheck: &Recheck) -> Result<(), String> {
         .map_err(|error| format!("{}: {error}", path.display()))
 }
 
-/// The paths the newest recheck of `step`'s one PR found beyond the
-/// formatters, none without one.
+/// The paths a brief of `step` limits its reader to, none where nothing shows
+/// the limit: a recheck of its one open PR found them, by the issue's block,
+/// for the target and from the merge base that are the PR's now.
+///
+/// A fixer's brief, of round `fixes`, also needs that recheck at the PR's
+/// head, and the round one whose reviews had the limit, or a conflict's. A
+/// reviewer's does not: its text holds only where `review-cli --paths`, which
+/// proves the head it stages, left a `diff-<i>.stat`.
 ///
 /// # Errors
 /// A record that can't be read.
-pub(super) fn recorded(run: &Run, step: &Step) -> Result<Vec<String>, String> {
-    let [pr] = &step.mr[..] else {
+pub(super) fn limit(
+    dir: &Path,
+    step: &str,
+    (issue_body, changes): (&str, &[ChangeRequest]),
+    fixes: Option<u32>,
+) -> Result<Vec<String>, String> {
+    let ([change], Ok(commands)) = (changes, reformat::parse_block(issue_body)) else {
         return Ok(Vec::new());
     };
-    let record = read_evidence(&run.step_dir(&step.name)?.join(RECHECK_FILE))?;
-    Ok(limiting(&record.unwrap_or_default(), &step.name, pr)
+    if let Some(round) = fixes
+        && !limited_round(dir, round)?
+    {
+        return Ok(Vec::new());
+    }
+    let own = change.merge_base_head.as_ref() == Some(&change.head);
+    let commands = reformat::instructions(&commands);
+    let holds = |recheck: &Recheck| {
+        !recheck.paths.is_empty()
+            && recheck.commands == commands
+            && recheck.target == change.base
+            && own
+            && change.merge_base.as_ref() == Some(&recheck.base)
+            && (fixes.is_none() || recheck.head == change.head)
+    };
+    let record = read_evidence(&dir.join(RECHECK_FILE))?.unwrap_or_default();
+    let open = change.state != ChangeState::Merged;
+    Ok(reformat::rechecks(&record, step, &change.reference)
+        .find(|recheck| open && holds(recheck))
         .map_or_default(|recheck| recheck.paths))
+}
+
+/// Whether the reviews of round `round`, whose findings a fixer fixes, read
+/// only a limit's paths, or its list is a conflict's, which no review made.
+fn limited_round(dir: &Path, round: u32) -> Result<bool, String> {
+    if let Some(text) = read_evidence(&dir.join(Inputs::file(round)))? {
+        return Ok(Inputs::parse(&text).is_some_and(|inputs| !inputs.paths.is_empty()));
+    }
+    let list = read_evidence(&dir.join(format!("findings-{round}.md")))?.unwrap_or_default();
+    let mut headings = list
+        .lines()
+        .filter(|line| finding_heading(line).is_some())
+        .peekable();
+    Ok(headings.peek().is_some()
+        && headings.all(|line| line.contains(". blocking: a conflict with ")))
 }
 
 /// The newest recheck of `pr` that found paths beyond the formatters.
@@ -114,6 +157,8 @@ fn limiting(record: &str, step: &str, pr: &str) -> Option<Recheck> {
 /// One call's path limit, and what it reads.
 pub(super) struct Limited<'a> {
     pub step: &'a str,
+    /// The step's note.
+    pub note: &'a str,
     pub issue_body: &'a str,
     pub paths: &'a [String],
     pub changes: &'a [ChangeRequest],
@@ -133,6 +178,12 @@ pub(super) fn prove(dir: &Path, call: &Limited<'_>) -> Result<(), String> {
     let ([change], [Some(head)], [Some(base)]) = (call.changes, call.heads, call.bases) else {
         return Err(refused("the step has not one open PR".to_owned()));
     };
+    if !reformat::may_limit(call.note) {
+        return Err(refused(
+            "the step's note is no `reformat paths:`, so it is no reformat that fell back on some paths"
+                .to_owned(),
+        ));
+    }
     let record = read_evidence(&dir.join(RECHECK_FILE))?.unwrap_or_default();
     let Some(recheck) = limiting(&record, call.step, &change.reference) else {
         return Err(refused(format!(
@@ -143,6 +194,12 @@ pub(super) fn prove(dir: &Path, call: &Limited<'_>) -> Result<(), String> {
     if let Some(path) = recheck.paths.iter().find(|path| !call.paths.contains(path)) {
         return Err(refused(format!(
             "it leaves out {path}, which the recheck found beyond the formatters (all: {})",
+            recheck.paths.join(",")
+        )));
+    }
+    if let Some(path) = call.paths.iter().find(|path| !recheck.paths.contains(path)) {
+        return Err(refused(format!(
+            "it adds {path}, which the recheck did not find beyond the formatters (all: {})",
             recheck.paths.join(",")
         )));
     }

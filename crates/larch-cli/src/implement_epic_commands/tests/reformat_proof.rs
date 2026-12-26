@@ -6,17 +6,18 @@ mod reformat_proof_tests {
     use super::super::{FakeWorkspace, World, block_on, check, names};
     use crate::implement_epic_commands::{
         attempts::{record_reformat, reformat_check, reformat_do},
+        land_check::land_check,
         landing::land_given,
         scripted::{Compared, Formatted, GitWorkspace, Workspace as _},
     };
     use larch_core::implement_epic::{
         agreement::RECHECK_FILE,
         ci::Conclusion,
-        forge::ForgeKind,
+        forge::{ChangeState, ForgeKind},
         reformat::parse_command,
         table::{StateTable, Step, StepKind, StepState},
     };
-    use larch_test_support::{FakePipeline, GitFixture, GitRepository};
+    use larch_test_support::{FakeChange, FakePipeline, GitFixture, GitRepository};
     use std::fs;
 
     const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
@@ -112,14 +113,19 @@ mod reformat_proof_tests {
         (world, pr)
     }
 
-    /// Run `reformat-check`, and record it.
+    /// Run `reformat-check` where `differs` do, and record it.
     fn checked(world: &World, differs: &[&str]) -> Vec<String> {
         let workspace = FakeWorkspace {
             differs: differs.iter().map(|path| (*path).to_owned()).collect(),
             ..FakeWorkspace::default()
         };
+        record(world, &workspace)
+    }
+
+    /// Run `reformat-check` in `workspace`, and record it.
+    fn record(world: &World, workspace: &FakeWorkspace) -> Vec<String> {
         let (forge, pace, run) = (world.dyn_forge(), &world.pace, &world.run);
-        let lines = block_on(reformat_check(forge, pace, run, &workspace, "s1")).expect("check");
+        let lines = block_on(reformat_check(forge, pace, run, workspace, "s1")).expect("check");
         let output = lines.join("\n");
         block_on(record_reformat(forge, pace, run, "s1", &output)).expect("record")
     }
@@ -162,6 +168,46 @@ mod reformat_proof_tests {
             push(HEAD);
             let lines = land(&world, None).expect("land");
             assert_eq!(lines.last().map(String::as_str), Some("merged s1"));
+        }
+    }
+
+    /// The landing's preview refuses another head as the landing does, though
+    /// it makes the same change.
+    #[test]
+    fn the_landing_check_takes_no_other_head() {
+        for kind in KINDS {
+            let (world, pr) = world(kind, BLOCK);
+            checked(&world, &[]);
+            let (forge, pace, run) = (world.dyn_forge(), &world.pace, &world.run);
+            let preview = |head: &str| {
+                let (prs, heads) = ([pr.clone()], [head.to_owned()]);
+                block_on(land_check(forge, pace, run, "s1", &prs, &heads))
+            };
+            assert!(preview(HEAD).is_ok());
+            let refused = preview(TIP).expect_err("another head");
+            assert_eq!(land(&world, Some((&pr, TIP))), Err(refused));
+        }
+    }
+
+    /// A landing that merged and was never recorded is recorded with no
+    /// recheck, which no one can make of a merged PR on GitHub.
+    #[test]
+    fn a_merged_pr_with_no_proof_is_recorded() {
+        for kind in KINDS {
+            let (world, pr) = world(kind, BLOCK);
+            checked(&world, &[]);
+            let record = world.run.step_dir("s1").expect("dir").join(RECHECK_FILE);
+            fs::remove_file(&record).expect("record");
+            let merge = |change: &mut FakeChange| {
+                change.state = ChangeState::Merged;
+                if kind == ForgeKind::GitHub {
+                    change.merge_base = None;
+                }
+            };
+            merge(world.forge.state().changes.get_mut(&pr).expect("pr"));
+            let lines = land(&world, None).expect("land");
+            let last = lines.last().expect("line");
+            assert!(last.starts_with("already-merged"), "{lines:?}");
         }
     }
 
@@ -227,10 +273,27 @@ mod reformat_proof_tests {
                     (StepKind::Issue, StepState::Review)
                 );
             }
-            // With no PR the step goes back to be started as an issue.
+            // A formatter that starts and fails, whatever else CI says.
+            let (failed, _) = world(kind, BLOCK);
+            let workspace = FakeWorkspace {
+                recheck_fails: Some("make fmt: exit 2".to_owned()),
+                ..FakeWorkspace::default()
+            };
+            record(&failed, &workspace);
+            let step = row(&failed);
+            let note = "reformat failed: a command failed: make fmt: exit 2";
+            assert_eq!(step.note, note);
+            assert_eq!(
+                (step.kind, step.state),
+                (StepKind::Issue, StepState::Review)
+            );
+            let proof = failed.run.step_dir("s1").expect("dir").join(RECHECK_FILE);
+            assert!(!proof.exists(), "it proves nothing");
+
+            // With no PR the started step goes back to be started as an issue.
             let (world, _) = world(kind, "No block.");
             let mut table = world.run.table().expect("table");
-            table.steps[0].state = StepState::Todo;
+            assert_eq!(table.steps[0].state, StepState::Doing);
             table.steps[0].mr.clear();
             table.steps[0].head.clear();
             world.run.save_table(&table).expect("table");

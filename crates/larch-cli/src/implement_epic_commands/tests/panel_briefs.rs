@@ -13,9 +13,11 @@ mod panel_brief_tests {
         agreement::RECHECK_FILE,
         brief::{self, REFORMAT_FIX, REFORMAT_PANEL},
         forge::{ChangeState, ForgeKind},
-        reformat::{Recheck, Verdict},
-        table::{StateTable, Step, StepKind, StepState},
+        inputs::{Inputs, PrInput},
+        reformat::{Recheck, Verdict, instructions, parse_block},
+        table::{StateTable, Step, StepKind, StepState, list},
     };
+    use larch_test_support::FakeChange;
     use std::{
         fs,
         path::{Path, PathBuf},
@@ -24,6 +26,7 @@ mod panel_brief_tests {
     const ROOT: &str = "/plugins/larch/59.0.0";
     const LOWER: &str = "1111111111111111111111111111111111111111";
     const UPPER: &str = "2222222222222222222222222222222222222222";
+    const BLOCK: &str = "```reformat\nmake fmt\n```\n";
     const FINDINGS: &str =
         "heads: x\n## 1. blocking: a\nsrc/a.rs:3\nwrong\nFix 1a: do b\nsettled: accepted\n";
 
@@ -108,13 +111,56 @@ mod panel_brief_tests {
             head: UPPER.to_owned(),
             target: "s1-lower".to_owned(),
             base: LOWER.to_owned(),
-            commands: "commands".to_owned(),
+            commands: instructions(&parse_block(BLOCK).expect("block")),
             rest: "rest".to_owned(),
             paths: vec!["src/a.rs".to_owned()],
         };
         world.run.save_table(&table).expect("table");
+        let base = |change: &mut FakeChange| change.merge_base = Some(LOWER.to_owned());
+        base(
+            world
+                .forge
+                .state()
+                .changes
+                .get_mut(&recheck.pr)
+                .expect("pr"),
+        );
+        block(&world, BLOCK);
+        limited_to(&world, "src/a.rs");
         put(&world, RECHECK_FILE, &format!("{}\n", recheck.line()));
         world
+    }
+
+    /// The step's issue with `block` in its text.
+    fn block(world: &World, block: &str) {
+        let issue = world.run.table().expect("table").steps[0].issue.clone();
+        let issue = issue.expect("issue");
+        let text = format!("Make X.\n\n{block}");
+        world.forge.add_issue(&issue, "Do it", &text);
+    }
+
+    /// Round 1's record: a review whose diffs held `paths` alone.
+    fn limited_to(world: &World, paths: &str) {
+        let pr = PrInput {
+            reference: world.run.table().expect("table").steps[0].mr[0].clone(),
+            merged: false,
+            head: UPPER.to_owned(),
+            base: LOWER.to_owned(),
+            source_project: "p".to_owned(),
+            source_branch: "s1-upper".to_owned(),
+            target: "s1-lower".to_owned(),
+            target_revision: "-".to_owned(),
+            merge_commit: "-".to_owned(),
+        };
+        let inputs = Inputs {
+            step: "s1".to_owned(),
+            round: 1,
+            role: "review".to_owned(),
+            paths: list(paths),
+            prs: vec![pr],
+            ..Inputs::default()
+        };
+        put(world, &Inputs::file(1), &inputs.text());
     }
 
     struct Call<'a> {
@@ -338,6 +384,78 @@ mod panel_brief_tests {
                         }
                         None => assert!(!text.contains("**Reformat**"), "{note} {role}: {text}"),
                     }
+                }
+            }
+        }
+    }
+
+    /// #9789: once the limit no longer holds, a fixer has an ordinary
+    /// issue's brief: an edit past the recheck, another block, target or merge
+    /// base, or a round whose review read everything. A reviewer's text needs
+    /// no head, since `review-cli --paths` proves the one it stages.
+    #[test]
+    fn a_limit_that_ended_gives_a_fixer_no_paths_rule() {
+        type Edit = fn(&World);
+        fn change(world: &World, edit: fn(&mut FakeChange)) {
+            let pr = world.run.table().expect("table").steps[0].mr[0].clone();
+            edit(world.forge.state().changes.get_mut(&pr).expect("pr"));
+        }
+        let conflict = "heads: x\n## 1. blocking: a conflict with main\nwhy\nFix: merge\n";
+        let cases: [(&str, Edit, bool, bool); 8] = [
+            ("as it was", |_| {}, true, true),
+            (
+                "a moved head",
+                |world| change(world, |change| change.head = LOWER.to_owned()),
+                false,
+                true,
+            ),
+            (
+                "another target",
+                |world| change(world, |change| change.base = "main".to_owned()),
+                false,
+                false,
+            ),
+            (
+                "another merge base",
+                |world| change(world, |change| change.merge_base = Some(UPPER.to_owned())),
+                false,
+                false,
+            ),
+            (
+                "another block",
+                |world| block(world, &BLOCK.replace("fmt", "format")),
+                false,
+                false,
+            ),
+            (
+                "a refused block",
+                |world| block(world, "```reformat\nrm -rf x\n```\n"),
+                false,
+                false,
+            ),
+            ("a full review", |world| limited_to(world, "-"), false, true),
+            (
+                "a red round",
+                |world| fs::remove_file(dir(world).join("inputs-1.md")).expect("inputs"),
+                false,
+                true,
+            ),
+        ];
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            for (what, edit, fixer, reviewer) in cases {
+                let world = fell_back(kind, "reformat paths: src/a.rs");
+                edit(&world);
+                let rule = |call: &Call<'_>| {
+                    let (_, text) = brief(&world, call).expect(what);
+                    text.contains("**Reformat**")
+                };
+                let fix = Call::new("fixer", "v2/fix.md", None);
+                let review = Call::new("review", "v2/review.md", Some("codex"));
+                assert_eq!((rule(&fix), rule(&review)), (fixer, reviewer), "{what}");
+                if what == "a red round" {
+                    // A conflict's list, which no review made, keeps it.
+                    put(&world, "findings-1.md", conflict);
+                    assert!(rule(&fix), "a conflict");
                 }
             }
         }

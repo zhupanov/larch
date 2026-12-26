@@ -10,6 +10,7 @@ use super::{
     locks::{self, Taken, lock_dir, started, take, try_lock, unlock},
     read_file,
     recording::{CheckedResult, StateLock},
+    reviewing,
     scripted::{GitWorkspace, MergeInFailure, Workspace, await_head, merge_target_in},
     steps::{question_reads, step_local, step_status},
 };
@@ -2543,16 +2544,8 @@ pub async fn land_given(
     let given_any = given.is_some();
     if let Some((prs, heads)) = given {
         check_given(table.protocol, row.state, &row.mr, &prs, &heads)?;
-        // Its recheck and the record of it are a reformat's only gate (#9789).
-        if step.kind == StepKind::Reformat
-            && (step.state != StepState::Agreed || step.mr != prs || step.head != heads)
-        {
-            return Err(format!(
-                "{name} is a reformat step, {} at [{}], and lands only agreed and at the head its recheck recorded, not at {}: land it with no --prs and --heads, or run `reformat-check` and `reformat-record` again",
-                step.state,
-                step.head.join(","),
-                heads.join(",")
-            ));
+        if let Some(why) = reviewing::replaced(&row, &prs, &heads) {
+            return Err(why);
         }
         step.mr = prs;
         step.head = heads;
