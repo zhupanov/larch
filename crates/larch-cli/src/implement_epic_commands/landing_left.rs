@@ -341,10 +341,15 @@ fn locks_told(run: &Run, dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// The output [`reconciled`] makes of a landing, and why a PR of the step
+/// could not be judged, when it tells of a merge read past that one.
+pub(super) type Made = (String, Option<String>);
+
 /// What the forge shows of the step's landing in `job`, which ended with no
 /// landing line: the output of an `already-merged` landing once every PR is
 /// merged as the step agreed, that of one that ended on the first PR merged at
-/// another head (#9788), or why neither is known, for `land` to take up.
+/// another head (#9788), or why neither is known, for `land` to take up. A PR
+/// that can't be judged hides no later one's merge at another head.
 ///
 /// # Errors
 /// The run's own files that can't be read.
@@ -353,7 +358,7 @@ pub(super) async fn reconciled(
     run: &Run,
     step: &Step,
     job: &str,
-) -> Result<Result<String, String>, String> {
+) -> Result<Result<Made, String>, String> {
     let name = &step.name;
     let dir = run.step_dir(name)?;
     if under_way(run, name)? {
@@ -401,16 +406,20 @@ pub(super) async fn reconciled(
             "the merge it sent for {pr} is still to be checked: land again, which checks it and sends no second one"
         )
     });
-    let still = |why: String| Ok(Err(sent.clone().unwrap_or(why)));
     if step.mr.is_empty() || step.mr.len() != step.head.len() {
         return Ok(Err("the step has no agreed PR: land again".to_owned()));
     }
     let mut output = String::new();
+    // Why the first PR that can't be judged can't be.
+    let mut unjudged: Option<String> = None;
     let agreed = step_prs(&step.mr, &step.head);
     for (pr, at) in step.mr.iter().zip(&step.head) {
         let change = match forge.read_change(pr).await {
             Ok(change) => change,
-            Err(error) => return still(format!("{pr} can't be read: {error}: land again")),
+            Err(error) => {
+                unjudged.get_or_insert_with(|| format!("{pr} can't be read: {error}: land again"));
+                continue;
+            }
         };
         if change.state != ChangeState::Merged {
             let state = if change.state == ChangeState::Open {
@@ -418,32 +427,35 @@ pub(super) async fn reconciled(
             } else {
                 "closed"
             };
-            return still(format!("{pr} is {state}, not merged: land again"));
+            unjudged.get_or_insert_with(|| format!("{pr} is {state}, not merged: land again"));
+            continue;
         }
         let head = &change.head;
         let commit = change.merge_commit.filter(|commit| is_full_sha(commit));
-        let _ = writeln!(
-            output,
-            "head {pr} {head} {}",
-            commit.as_deref().unwrap_or("-")
-        );
+        let shown = commit.as_deref().unwrap_or("-");
+        if unjudged.is_none() {
+            let _ = writeln!(output, "head {pr} {head} {shown}");
+        }
         let merge = (pr.as_str(), at.as_str(), head.as_str());
         if let Some(why) = elsewhere::unresolved(forge, &agreed, &step.note, merge).await {
+            if unjudged.is_some() {
+                let _ = writeln!(output, "{}{pr} {head} {shown}", elsewhere::APART);
+            }
             output.push_str(&Landing::Blocked(why).line(name));
-            return Ok(Ok(output));
+            return Ok(Ok((output, unjudged)));
         }
         if commit.is_none() {
-            return still(format!(
-                "the forge names no merge commit of {pr} yet: land again"
-            ));
+            unjudged.get_or_insert_with(|| {
+                format!("the forge names no merge commit of {pr} yet: land again")
+            });
         }
     }
-    if let Some(why) = sent {
+    if let Some(why) = sent.or(unjudged) {
         return Ok(Err(why));
     }
     output.push_str(&Landing::AlreadyMerged.line(name));
     if let Some(Landing::Blocked(why)) = reviewed_gate(forge, run, step).await {
         return Ok(Err(why));
     }
-    Ok(Ok(output))
+    Ok(Ok((output, None)))
 }

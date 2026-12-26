@@ -14,6 +14,7 @@ use larch_core::implement_epic::{
     checks::Files,
     forge::{ChangeRequest, ChangeState, FailureKind, RunForge},
     inputs::{self, Inputs},
+    read_evidence,
     reviewed::list_round,
     risk, rounds,
     staging::is_full_id,
@@ -131,7 +132,12 @@ async fn made_here(
         .clone_url;
     let clones = clones_dir(dir)?;
     Ok(file_names(&clones).into_iter().any(|name| {
-        let git = clones.join(name).join(".git");
+        // What a link leads to is no clone of the step's.
+        let clone = clones.join(name);
+        if !fs::symlink_metadata(&clone).is_ok_and(|meta| meta.file_type().is_dir()) {
+            return false;
+        }
+        let git = clone.join(".git");
         let origin = fs::read_to_string(git.join("config")).unwrap_or_default();
         let log = git.join("logs/refs/heads").join(&change.branch);
         let log = fs::read_to_string(log).unwrap_or_default();
@@ -194,6 +200,10 @@ enum Owner {
 
 /// Whether a step other than `step` has a claim on `pr`: a row outweighs the
 /// records of a round, which hold what their call was given.
+///
+/// # Errors
+/// A file that can't be read, and a record of another step that names `pr` and
+/// that no fetch verified since the continuation: whose the PR is stays open.
 fn owner(run: &Run, step: &str, pr: &String) -> Result<Owner, String> {
     let table = run.table()?;
     let own = table.get(step).is_some_and(|row| row.mr.contains(pr));
@@ -208,8 +218,12 @@ fn owner(run: &Run, step: &str, pr: &String) -> Result<Owner, String> {
                 Owner::Other(name)
             });
         }
-        if !own && recorded.is_none() && records_name(run, &row.name, pr)? {
-            recorded = Some(row.name.clone());
+        if !own && recorded.is_none() {
+            if records_name(run, &row.name, pr)? {
+                recorded = Some(row.name.clone());
+            } else {
+                refuse_carried(run, &row.name, pr)?;
+            }
         }
     }
     Ok(match recorded {
@@ -223,6 +237,21 @@ fn owner(run: &Run, step: &str, pr: &String) -> Result<Owner, String> {
 fn records_name(run: &Run, step: &str, pr: &String) -> Result<bool, String> {
     let files = trusted(&run.dir.join("steps").join(step))?;
     Ok(inputs::records(step, &files).any(|record| record.references().contains(pr)))
+}
+
+/// Refuse `pr` while a record carried into `step`'s directory names it: until
+/// a fetch verifies it, it neither shows the PR to be the step's nor rules
+/// that out.
+fn refuse_carried(run: &Run, step: &str, pr: &str) -> Result<(), String> {
+    let dir = run.dir.join("steps").join(step);
+    for name in carried_records(&dir)? {
+        if read_evidence(&dir.join(&name))?.is_some_and(|text| inputs::mentions(&text, pr)) {
+            return Err(format!(
+                "whose {pr} is can't be told: {name} of step {step}, carried from an earlier session, names it and is not verified: run `round-fetch --step {step}` with its PRs"
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn owned_by(step: &str, pr: &str, other: &str) -> String {
@@ -258,12 +287,21 @@ pub(super) async fn foreign(
     Ok((!own).then(|| unshown(step, pr)))
 }
 
-/// Whether a round's record the continuation carried into `dir` is one no
-/// fetch verified, or may be, the list being unreadable.
+/// The rounds' records the continuation carried into `dir` and no fetch
+/// verified. An addition to one, such as an ended call, names no PR.
+///
+/// # Errors
+/// As [`round_files::read_carried`].
+fn carried_records(dir: &Path) -> Result<Vec<String>, String> {
+    let mut names = round_files::read_carried(dir)?.names;
+    names.retain(|name| inputs::is_record(name));
+    Ok(names)
+}
+
+/// Whether `dir` has one of [`carried_records`], or may, the list being
+/// unreadable.
 fn unverified(dir: &Path) -> bool {
-    round_files::read_carried(dir).map_or(true, |carried| {
-        carried.names.iter().any(|name| name.starts_with("inputs-"))
-    })
+    carried_records(dir).map_or(true, |names| !names.is_empty())
 }
 
 /// [`trusted`], once each record carried from an earlier session is verified:
@@ -296,9 +334,10 @@ pub(super) async fn verified(
 /// holds only what its call was given.
 ///
 /// # Errors
-/// A PR two steps claim, and a file or a forge read that fails. A PR not found
-/// is one that is not there only when another of its project can be read: a
-/// forge gives a project it denies the same answer.
+/// A PR two steps claim, and a file or a forge read that fails, one for a PR
+/// that is there among them. A PR not found is one that is not there only when
+/// another of its project can be read: a forge gives a project it denies the
+/// same answer.
 pub(super) async fn complete(
     forge: &dyn RunForge,
     run: &Run,

@@ -14,6 +14,10 @@ use super::{
 
 const ENTRY: &str = "merged elsewhere ";
 const UNCOMPARED: &str = ", and can't be compared: ";
+/// Leads a line `<PR> <head> <merge commit or ->` of a landing's output for a
+/// merge read past a PR of the step that could not be judged: the `head` lines
+/// are the step's PRs in order, up to that one.
+pub const APART: &str = "elsewhere ";
 
 /// How a merge at another head stands.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -88,7 +92,11 @@ impl Elsewhere {
         }
         let commit = output
             .lines()
-            .find_map(|line| line.strip_prefix(&format!("head {pr} {head} ")))
+            .find_map(|line| {
+                let rest = line.strip_prefix("head ");
+                rest.or_else(|| line.strip_prefix(APART))?
+                    .strip_prefix(&format!("{pr} {head} "))
+            })
             .unwrap_or("-");
         Some(Self {
             pr: pr.to_owned(),
@@ -139,17 +147,31 @@ impl Elsewhere {
     }
 
     /// `note` with this in place of what it said of the PR. A merge already
-    /// settled stays settled.
+    /// settled stays settled, and one shown to be another change stays that,
+    /// its question asked, when a later comparison of the same heads fails.
     #[must_use]
     pub fn noted(&self, note: &str) -> String {
         if settled(note, &self.pr, &self.head) {
             return note.to_owned();
         }
+        let mut entry = self.clone();
+        if self.standing == Standing::Uncompared
+            && let Some(known) = all(note).find(|known| {
+                known.standing == Standing::Differs
+                    && (&known.pr, &known.head, &known.agreed)
+                        == (&self.pr, &self.head, &self.agreed)
+            })
+        {
+            entry.standing = Standing::Differs;
+            if known.commit != "-" {
+                entry.commit = known.commit;
+            }
+        }
         let kept: Vec<&str> = note
             .split("; ")
             .filter(|part| Self::parse(part).is_none_or(|entry| entry.pr != self.pr))
             .collect();
-        with_note(&kept.join("; "), &self.entry())
+        with_note(&kept.join("; "), &entry.entry())
     }
 
     /// The question that asks the operator, once, what becomes of the merge.
@@ -248,6 +270,21 @@ mod tests {
         let note = done.noted(&note);
         assert!(open(&note).is_none() && settled(&note, PR, "jjj"));
         assert!(!settled(&note, PR, "kkk"));
+        // A comparison that fails later takes back nothing, and tells only a
+        // commit not known yet.
+        let late = Elsewhere {
+            commit: "-".to_owned(),
+            ..differs.clone()
+        };
+        let apart = Elsewhere::blocked(&why, "elsewhere acme/app#3 jjj ccc").expect("uncompared");
+        for known in [&late, &differs] {
+            assert_eq!(open(&apart.noted(&known.noted(""))), Some(differs.clone()));
+        }
+        let moved = Elsewhere {
+            head: "kkk".to_owned(),
+            ..apart
+        };
+        assert_eq!(open(&moved.noted(&differs.noted(""))), Some(moved));
         assert_eq!((differs.noted(&note), landed(&note)), (note.clone(), note));
     }
 

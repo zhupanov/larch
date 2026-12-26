@@ -543,17 +543,17 @@ pub async fn record_landing(
         return Ok(lines);
     }
     let made;
+    let no_result = |cause: &str| {
+        let cause = one_line(cause);
+        format!("blocked {name} its landing has no result: {cause}")
+    };
+    let mut unjudged = None;
     let output = if ended {
         output
     } else {
         match reconciled(forge, run, &step, &job).await? {
-            Ok(output) => made = output,
-            Err(cause) => {
-                return Ok(vec![format!(
-                    "blocked {name} its landing has no result: {}",
-                    one_line(&cause)
-                )]);
-            }
+            Ok((output, why)) => (made, unjudged) = (output, why),
+            Err(cause) => return Ok(vec![no_result(&cause)]),
         }
         &made
     };
@@ -605,7 +605,9 @@ pub async fn record_landing(
             accept(run, attempt.as_ref())
         },
     };
-    record_landing_checked(forge, run, checked, effects).await
+    let mut lines = record_landing_checked(forge, run, checked, effects).await?;
+    lines.extend(unjudged.as_deref().map(no_result));
+    Ok(lines)
 }
 
 /// `reformat-record`: record a reformat's output once it is the result of the

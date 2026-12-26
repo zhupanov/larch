@@ -357,7 +357,11 @@ pub(super) async fn patient<'f, T>(
         let pause = u64::try_from(limit_at - pace.now())
             .unwrap_or(0)
             .min(limits::CI_POLL_SECONDS);
-        if error.kind == FailureKind::NotFound || tries >= limits::CI_READ_TRIES || pause == 0 {
+        let missing = matches!(
+            error.kind,
+            FailureKind::NotFound | FailureKind::RelatedNotFound
+        );
+        if missing || tries >= limits::CI_READ_TRIES || pause == 0 {
             return Err(error.to_string());
         }
         let line = format!(
