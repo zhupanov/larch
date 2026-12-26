@@ -764,6 +764,12 @@ A waiting question's text is published redacted. The loop directory's
 `questions.tsv` keeps the text as asked, and only that private file ties the
 redacted question to its answer: nothing is published to make the match.
 
+A step's note is published with the state table. A merge at another head than
+the agreed one is kept there as the PR, the two heads, the merge commit and how
+it stands (#9788), never the reason a comparison failed. A clone `clean` keeps
+for unsaved work stays in the private run directory: nothing of it is pushed or
+published.
+
 The run directory stays private: `log.md`, the state tables and the round
 files keep their text as written. The timeline comment writes paths of the run
 directory, and of a sibling run's whose name begins with its name, relative to

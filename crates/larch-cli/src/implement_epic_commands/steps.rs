@@ -228,6 +228,9 @@ pub async fn step_op(forge: &dyn RunForge, run: &Run, name: &str, op: &Op) -> Ve
         return done_op(forge, run, name, why).await;
     }
     let table = run.table()?;
+    if *op == Op::Merged && run.protocol()? == 2 {
+        merged_now(forge, table.get(name)).await?;
+    }
     let issue = table.get(name).and_then(|step| step.issue.clone());
     let comment = if let Op::AlreadyDone(pr) = op {
         let change = forge
@@ -256,6 +259,28 @@ pub async fn step_op(forge: &dyn RunForge, run: &Run, name: &str, op: &Op) -> Ve
     }
     lines.extend(step_status(forge, effect).await);
     Ok(Outcome::ok(lines))
+}
+
+/// Refuse `step merged` unless the forge shows each PR of the step merged at
+/// its agreed head, or at one the operator settled (#9788).
+async fn merged_now(forge: &dyn RunForge, step: Option<&Step>) -> Result<(), String> {
+    let Some(step) = step else { return Ok(()) };
+    for (pr, agreed) in step.mr.iter().zip(&step.head) {
+        let change = forge
+            .read_change(pr)
+            .await
+            .map_err(|error| error.to_string())?;
+        if change.state != ChangeState::Merged {
+            return Err(format!("{pr} is not merged"));
+        }
+        if change.head != *agreed && !elsewhere::settled(&step.note, pr, &change.head) {
+            return Err(format!(
+                "{}: run `land` on the step, which compares the two",
+                elsewhere::merged_at(pr, &change.head, agreed)
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The forge's part of a transition: the child's wanted status, and the

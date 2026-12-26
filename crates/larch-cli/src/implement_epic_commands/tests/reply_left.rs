@@ -59,6 +59,7 @@ mod reply_left_tests {
             .save_table(&StateTable::new(steps))
             .expect("table");
         world.run.write("running", "s3\ns4\n").expect("running");
+        world.add_merged(&pr(kind, 51), "4-leaf", HEAD, COMMIT);
         for name in ["s3", "s4"] {
             let brief = dir(&world, name).join("brief-own.md");
             fs::write(&brief, "# Step owner\n").expect("brief");

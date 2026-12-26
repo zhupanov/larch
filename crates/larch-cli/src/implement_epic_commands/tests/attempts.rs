@@ -826,7 +826,10 @@ mod attempts_tests {
                 "{output}"
             );
             let lines = record(&world, "s1", &output).expect("blocked");
-            assert!(matches!(&lines[..], [line] if line.starts_with("blocked s1 ")));
+            assert!(
+                matches!(&lines[..], [line, asked] if line.starts_with("blocked s1 ") && asked.contains("q1")),
+                "{lines:?}"
+            );
             assert_eq!(saved(&world).head, [sha(98), sha(12)]);
             let again = record(&world, "s1", &output).expect("replay");
             assert!(matches!(&again[..], [line] if line.starts_with("replay s1: ")));

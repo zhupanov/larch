@@ -3090,6 +3090,54 @@ pub(super) fn note_lifts(step: &mut Step, output: &str) {
     }
 }
 
+/// Keep in the step's note what the landing says of its lifts and of a merge
+/// at another head, which it gives while that is not settled (#9788).
+fn note_landing(step: &mut Step, landing: &Landing, output: &str) -> Option<Elsewhere> {
+    note_lifts(step, output);
+    match landing {
+        Landing::Blocked(why) => {
+            let merge = Elsewhere::blocked(why, output)?;
+            step.note = merge.noted(&step.note);
+            Some(merge)
+        }
+        Landing::Merged | Landing::AlreadyMerged => {
+            step.note = elsewhere::landed(&step.note);
+            None
+        }
+        _ => None,
+    }
+}
+
+/// Where the landing moves the step, its reds and note changed to match.
+fn landing_op(
+    step: &mut Step,
+    landing: &Landing,
+    effects: &LandingEffects,
+    unstarted: Option<&str>,
+) -> Option<Op> {
+    match &landing {
+        Landing::Merged | Landing::AlreadyMerged => Some(Op::Merged),
+        Landing::ReviewRequired { .. } => None,
+        Landing::Conflict { .. } | Landing::Red { .. } => {
+            if matches!(landing, Landing::Red { .. }) && !effects.counted {
+                step.red_after += 1;
+            }
+            if step.kind == StepKind::Reformat {
+                step.kind = StepKind::Issue;
+                step.note =
+                    larch_core::implement_epic::reformat::failed_note("conflict or red at landing");
+            }
+            Some(Op::Review)
+        }
+        // A review owner once for each head, target and evidence, whose
+        // digest the note keeps, then the operator (#9771).
+        Landing::Blocked(_) => unstarted.filter(|_| !effects.asked).map(|digest| {
+            step.note = lift::with_note(&step.note, &asked_note(digest));
+            Op::Review
+        }),
+    }
+}
+
 /// Record a landing's output (section 6, The landing's course): the heads it
 /// tested, then what its last line asks for.
 ///
@@ -3121,40 +3169,13 @@ pub async fn record_landing_checked(
     let step = table.get_mut(name)?;
     let start = step.clone();
     write_heads(step, &effects.heads)?;
-    if v2 {
-        note_lifts(step, output);
-    }
-    let elsewhere = match &landing {
-        Landing::Blocked(why) if v2 => Elsewhere::blocked(why, output),
-        _ => None,
+    let elsewhere = if v2 {
+        note_landing(step, &landing, output)
+    } else {
+        None
     };
-    if let Some(merge) = &elsewhere {
-        step.note = merge.noted(&step.note);
-    } else if v2 && matches!(landing, Landing::Merged | Landing::AlreadyMerged) {
-        step.note = elsewhere::landed(&step.note);
-    }
     let unstarted = unstarted(output).filter(|_| v2);
-    let op = match &landing {
-        Landing::Merged | Landing::AlreadyMerged => Some(Op::Merged),
-        Landing::ReviewRequired { .. } => None,
-        Landing::Conflict { .. } | Landing::Red { .. } => {
-            if matches!(landing, Landing::Red { .. }) && !effects.counted {
-                step.red_after += 1;
-            }
-            if step.kind == StepKind::Reformat {
-                step.kind = StepKind::Issue;
-                step.note =
-                    larch_core::implement_epic::reformat::failed_note("conflict or red at landing");
-            }
-            Some(Op::Review)
-        }
-        // A review owner once for each head, target and evidence, whose
-        // digest the note keeps, then the operator (#9771).
-        Landing::Blocked(_) => unstarted.as_ref().filter(|_| !effects.asked).map(|digest| {
-            step.note = lift::with_note(&step.note, &asked_note(digest));
-            Op::Review
-        }),
-    };
+    let op = landing_op(step, &landing, &effects, unstarted.as_deref());
     let effect = match &op {
         Some(op) => apply(&mut table, &mut lists, name, op)?,
         None => Effect::default(),
@@ -3187,19 +3208,17 @@ pub async fn record_landing_checked(
         write_round_findings(run, name, round, &text)?;
         effects.round = Some(round);
     }
-    let question =
-        match &landing {
-            Landing::Blocked(why) if unstarted.is_some() && effects.asked => Some(
-                unfinished::ask_in_landing(run, &lock, name, &unchanged_since_asked(why))?,
-            ),
-            _ => match &elsewhere {
-                // Asked in the same words again, a listed question stays one.
-                Some(merge) if merge.standing == Standing::Differs => Some(
-                    unfinished::ask_in_landing(run, &lock, name, &merge.question())?,
-                ),
-                _ => None,
-            },
-        };
+    let question = match &landing {
+        Landing::Blocked(why) if unstarted.is_some() && effects.asked => {
+            Some(unchanged_since_asked(why))
+        }
+        // Asked in the same words again, a listed question stays one.
+        _ => elsewhere
+            .filter(|merge| merge.standing == Standing::Differs)
+            .map(|merge| merge.question()),
+    }
+    .map(|text| unfinished::ask_in_landing(run, &lock, name, &text))
+    .transpose()?;
     if v2 {
         unfinished::end_landing(&run.step_dir(name)?, &effects.attempt, output, verdict)?;
     }

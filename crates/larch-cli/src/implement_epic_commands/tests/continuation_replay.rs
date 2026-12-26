@@ -319,17 +319,17 @@ mod continuation_replay_tests {
     /// step does, is held and checked in the next session too.
     #[test]
     fn a_carried_recording_begun_on_a_merged_row_is_checked_and_held() {
-        let (_looped, _r1, run) = carried_after(ForgeKind::GitHub, |_, r1| {
+        let (_looped, _r1, run) = carried_after(ForgeKind::GitHub, |looped, r1| {
+            let commit = "c0ffee1".repeat(6)[..40].to_owned();
+            let pr = pr(ForgeKind::GitHub, 51);
+            looped.world.add_merged(&pr, "3-leaf", HEAD, &commit);
             let dir = r1.step_dir("s3").expect("dir");
             let handback = dir.join("handback.md");
             let text = fs::read_to_string(&handback)
                 .expect("text")
                 .replace("verdict: agreed", "verdict: merged");
             let text = text
-                .replace(
-                    "merged: -",
-                    &format!("merged: {}", "c0ffee1".repeat(6)[..40].to_owned()),
-                )
+                .replace("merged: -", &format!("merged: {commit}"))
                 .replace("landing: -", "landing: merged");
             fs::remove_file(dir.join("recording.json")).expect("given up");
             fs::write(&handback, &text).expect("merged");

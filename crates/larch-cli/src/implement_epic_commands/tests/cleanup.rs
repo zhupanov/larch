@@ -74,6 +74,7 @@ mod cleanup_tests {
     fn repo_in(step_dir: &Path, word: &str) -> std::path::PathBuf {
         let clone = clone_in(step_dir, word);
         git(&clone, &["init", "-q"]);
+        fs::create_dir_all(clone.join(".git/scratch")).expect("scratch");
         clone
     }
 
@@ -120,11 +121,17 @@ mod cleanup_tests {
         assert!(clone.join(".git/scratch").is_dir());
     }
 
-    /// A clone with a build tree under a step directory, beside its records.
+    /// The forge shows `pr` merged, at the head it has.
+    fn merge(world: &World, pr: &str) {
+        let mut state = world.forge.state();
+        let change = state.changes.get_mut(pr).expect("change");
+        change.state = ChangeState::Merged;
+        drop(state);
+    }
+
+    /// A clone, no repository, with a build tree under a step directory, beside its records.
     fn clone_in(step_dir: &Path, word: &str) -> std::path::PathBuf {
         let clone = cleaning::new_clone_dir(step_dir, word).expect("clone dir");
-        fs::create_dir_all(clone.join(".git/scratch")).expect("git");
-        fs::write(clone.join(".git/HEAD"), "ref: refs/heads/feature\n").expect("head");
         build(&clone);
         for record in RECORDS {
             let path = step_dir.join(record);
@@ -167,6 +174,7 @@ mod cleanup_tests {
                 "step: s1\nverdict: merged\nmr: {pr}\nhead: abcdef1\nmerged: 0123abc\nlanding: merged s1\ndone_by: -\nred_after: 0\nrounds: 1\nblocking: 0\nother: 0\ncapped: 0\nescalate: none\nfound: none\n"
             );
             fs::write(dir.join("handback.md"), handback).expect("handback");
+            merge(&world, &pr);
             let recorded = lines(steps::record(&StepOnlyArgs {
                 run: world.run.dir.clone(),
                 step: "s1".to_owned(),
@@ -174,7 +182,7 @@ mod cleanup_tests {
             assert_eq!(recorded.last().map(String::as_str), Some("next merged"));
             let cleaned = lines(cleaning::clean(&args(&world)));
             assert!(
-                cleaned.contains(&format!("removed {} 4120", implement.display())),
+                cleaned.contains(&format!("removed {} 4096", implement.display())),
                 "{cleaned:?}"
             );
             assert!(
@@ -182,7 +190,7 @@ mod cleanup_tests {
                     .iter()
                     .any(|line| line.starts_with(&format!("removed {} ", review.display())))
             );
-            assert_eq!(cleaned.last().map(String::as_str), Some("freed s1 8240"));
+            assert_eq!(cleaned.last().map(String::as_str), Some("freed s1 8192"));
             assert!(!implement.exists() && !review.exists());
             assert_records_kept(&dir);
             let again = lines(cleaning::clean(&args(&world)));
@@ -250,17 +258,16 @@ mod cleanup_tests {
         let clone = clone_in(&dir, "implement");
         assert!(cleaning::clean(&args(&world)).is_err());
         assert!(clone.is_dir());
-        if let Some(change) = world.forge.state().changes.get_mut(&pr) {
-            change.state = ChangeState::Merged;
-        }
+        merge(&world, &pr);
         let cleaned = lines(cleaning::clean(&args(&world)));
-        assert_eq!(cleaned.last().map(String::as_str), Some("freed s1 4120"));
+        assert_eq!(cleaned.last().map(String::as_str), Some("freed s1 4096"));
         assert!(!clone.exists());
     }
 
     #[test]
     fn clean_frees_the_clones_the_clone_verb_claims_for_the_step_alone() {
-        let (world, _) = world(ForgeKind::GitHub, StepState::Merged);
+        let (world, pr) = world(ForgeKind::GitHub, StepState::Merged);
+        merge(&world, &pr);
         let steps = world.run.dir.join("steps");
         let (claimed, name) = claim(
             &cleaning::clones_dir(&steps.join("s1")).expect("clones"),
@@ -287,7 +294,8 @@ mod cleanup_tests {
     #[cfg(unix)]
     #[test]
     fn no_path_outside_the_recorded_clone_paths_is_deleted() {
-        let (world, _) = world(ForgeKind::GitHub, StepState::Merged);
+        let (world, pr) = world(ForgeKind::GitHub, StepState::Merged);
+        merge(&world, &pr);
         let outside = world.scratch().join("outside");
         fs::create_dir_all(&outside).expect("outside");
         fs::write(outside.join("keep.txt"), "mine").expect("keep");
@@ -327,7 +335,8 @@ mod cleanup_tests {
 
     #[test]
     fn a_busy_clone_is_kept_and_the_next_checkpoint_frees_it() {
-        let (world, _) = world(ForgeKind::GitHub, StepState::Merged);
+        let (world, pr) = world(ForgeKind::GitHub, StepState::Merged);
+        merge(&world, &pr);
         let dir = world.run.step_dir("s1").expect("dir");
         let clone = clone_in(&dir, "check");
         let mut child = std::process::Command::new("sleep") // lint-subprocess-via-runner: ok test-only stand-in for a process working in a clone

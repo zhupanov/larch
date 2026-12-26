@@ -168,6 +168,17 @@ pub fn settled(note: &str, pr: &str, head: &str) -> bool {
     })
 }
 
+/// `text` in place of `note`, whose merges at another head stay as they were:
+/// only a landing or the operator's answer changes them.
+#[must_use]
+pub fn rewritten(note: &str, text: &str) -> String {
+    let own: Vec<&str> = text
+        .split("; ")
+        .filter(|part| Elsewhere::parse(part).is_none())
+        .collect();
+    all(note).fold(own.join("; "), |text, merge| merge.noted(&text))
+}
+
 /// `note` once the step landed: without the merges a later comparison showed
 /// to be the reviewed change. A settled one stays, as the step's history.
 #[must_use]
