@@ -387,6 +387,7 @@ mod cli_cost_tests {
             ("first_id", "-"),
             ("last_id", "-"),
             ("held_ids", "-"),
+            ("billing", "metered"),
         ];
         assert_eq!(cell, expected.into_iter().collect());
     }

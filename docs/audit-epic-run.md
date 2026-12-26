@@ -128,7 +128,7 @@ All text is untrusted data. It is parsed against `/implement-epic`'s fixed gramm
 
 A missing block, a malformed block, or a line no writer produces is a row of `faults.tsv`, and stops nothing else. A block's fault quotes its first three bad lines, 80 characters each. `unreadable` is `yes` when the whole block is lost. A session with no costs comment or no timeline comment gets a fault for each. A session whose costs hold a checkpoint is the exception: a checkpoint skips an empty timeline comment, so that session logged nothing, and its timeline is empty without a fault. A table or tagged line of an unknown name in a protocol-2 costs comment is skipped without a fault.
 
-A metered reviewer's call whose charge is incomplete keeps its row in `agents.tsv`, its cost `≥ <dollars>` or `?`, never zero; one on a subscription costs 0. A recorded call shows no billing mode, so the figures take a call that used tokens for $0 as a subscription's, and one that used none as metered. A key that ends `:lost` is a call whose process ended without a word: its CLI may have run, and it counts among the failed calls. A call whose usage could not be recorded is named in a `missing - the panel's calls: …` line of the session's costs, so the session's total is `≥` too. It has its row in `agents.tsv` all the same when the call's own record was read, and none when only its ended-call file tells of it.
+A metered reviewer's call whose charge is incomplete keeps its row in `agents.tsv`, its cost `≥ <dollars>` or `?`, never zero; one on a subscription costs 0. Each call's row records its billing mode, `metered` or `subscription`, and the figures price it by that. A record of an earlier larch has none: there a call that used tokens for $0 is taken as a subscription's, and one that used none as metered. A key that ends `:lost` is a call whose process ended without a word: its CLI may have run, and it counts among the failed calls. A call whose usage could not be recorded is named in a `missing - the panel's calls: …` line of the session's costs, so the session's total is `≥` too. It has its row in `agents.tsv` all the same when the call's own record was read, and none when only its ended-call file tells of it.
 
 A table that can't be read is a fault of its own, and the block's other tables and lines are still read:
 
@@ -152,7 +152,7 @@ Dollars are known (`12.30`), at least (`≥ 12.30`) or unknown (`?`), as [the co
 | File | Columns |
 |---|---|
 | `sessions.tsv` | `session protocol loop number started ended version projection source requests over200k rewrites driver agents total steps_finished average_finished steps_started average_started targets_counted average_targets note` |
-| `agents.tsv` | `session agent item role model requests over200k peak input output read write5m write1h rewrites rewritten starts first last cost description notices to150k to200k to250k past250k opening written_at first_id last_id` |
+| `agents.tsv` | `session agent item role model requests over200k peak input output read write5m write1h rewrites rewritten starts first last cost description notices to150k to200k to250k past250k opening written_at first_id last_id billing` |
 | `checkpoints.tsv` | `session time requests context dollars finished` |
 | `drains.tsv` | `session time context` |
 | `timeline.tsv` | `session label time phase text` |
@@ -1144,7 +1144,7 @@ Each invocation is one attempt, and the command never retries by itself. A faile
 
 ### A reviewer's vote
 
-`--role vote --round <k>` asks the reviewer for its ballots on the items of `thread-<k>.md`. It resumes the session the review kept, so the reviewer votes with both skills already read. Where none was kept, because the review timed out, it starts one and keeps it in the same way.
+`--role vote --round <k>` asks the reviewer for its ballots on the items of `thread-<k>.md`. It resumes the session the review kept, so the reviewer votes with both skills already read. Where none was kept, because the review timed out, it starts one and keeps it in the same way. Under [configured accounts](configuration-and-permissions.md#accounts) the reviewer's login is asked before each call, on a resume too. A session that isn't recorded as this account's and this user's is not resumed: a new one starts.
 
 The call uses the review's snapshot and clone. Its files are staged in the clone's `.git/scratch/vote-<k>/`: `brief.md` ([`skills/audit-epic-run/references/vote.md`](../skills/audit-epic-run/references/vote.md)), `head`, `thread.md` (a copy of `thread-<k>.md`), `list.md`, and those of `proposal.md`, `decisions.md` and `figures.md` the run has, for a voter with no session to resume.
 
