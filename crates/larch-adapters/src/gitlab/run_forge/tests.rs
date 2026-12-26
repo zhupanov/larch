@@ -485,6 +485,7 @@ pub(super) mod gitlab_run_forge_tests {
                     })
                     .collect(),
             ),
+            evidence_gap: None,
         }
     }
 

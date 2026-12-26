@@ -72,13 +72,6 @@ fn larch_marker_pattern() -> &'static Regex {
     &PATTERN
 }
 
-fn protected_marker_pattern() -> &'static Regex {
-    static PATTERN: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"<!--[\s\x1c-\x1f]*(?i-u:larch:)").expect("protected marker regex is valid")
-    });
-    &PATTERN
-}
-
 fn url_pattern() -> &'static Regex {
     static PATTERN: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?i-u:https?)://[^\s\x1c-\x1f<>()]+").expect("url regex is valid")
@@ -420,7 +413,7 @@ pub fn strip_triage_lifecycle_prefixes(title: &str) -> String {
 ///
 /// Returns [`TriageBlockDefect`] for a body whose markers do not pair.
 pub fn body_has_foreign_larch_marker(body: &str) -> Result<bool, TriageBlockDefect> {
-    Ok(protected_marker_pattern().is_match(&body_without_triage_markers(body)?))
+    Ok(opens_larch_marker(&body_without_triage_markers(body)?, ""))
 }
 
 /// Return the verified title, with `[TRIAGED]` after any `[BUG]` prefix.

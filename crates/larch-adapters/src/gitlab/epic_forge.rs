@@ -61,9 +61,12 @@ impl<'a> GitLabEpicForge<'a> {
     /// Refuse a blocker write whose target is protected, by the policy GitHub's
     /// dependency writes apply. The lifecycle is the configured status where
     /// the item has the status widget, and the configured labels otherwise.
+    /// The evidence must be complete and must be of `leaf_id`, the item the
+    /// write names.
     async fn check_target(
         &self,
         leaf: &EpicChildRef,
+        leaf_id: GitLabWorkItemId,
         cancellation: &dyn ProcessCancellation,
     ) -> Result<(), EpicForgeError> {
         if self.target_check == DependencyTargetCheck::OwnTarget {
@@ -83,6 +86,15 @@ impl<'a> GitLabEpicForge<'a> {
             .client
             .work_item(project.as_namespace(), iid, cancellation)
             .await?;
+        if item.id != leaf_id || item.iid != iid {
+            return refuse("was answered with another work item");
+        }
+        if let Some(gap) = item.evidence_gap {
+            return refuse(&format!("cannot be checked: {gap}"));
+        }
+        if item.title.is_empty() {
+            return refuse("has no readable title");
+        }
         let status = item.status.as_ref().map_or("", |status| status.name.trim());
         if item.has_status_widget && status.is_empty() {
             return refuse("has no readable status");
@@ -346,7 +358,7 @@ impl<'a> GitLabEpicForge<'a> {
                     ),
                 ));
             }
-            self.check_target(leaf, cancellation).await?;
+            self.check_target(leaf, leaf_id, cancellation).await?;
             self.client
                 .add_linked_items(
                     leaf_id,
@@ -356,7 +368,7 @@ impl<'a> GitLabEpicForge<'a> {
                 )
                 .await?;
         } else {
-            self.check_target(leaf, cancellation).await?;
+            self.check_target(leaf, leaf_id, cancellation).await?;
             self.client
                 .remove_linked_items(leaf_id, &[blocker_id], cancellation)
                 .await?;

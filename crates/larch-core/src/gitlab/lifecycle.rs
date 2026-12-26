@@ -269,6 +269,7 @@ mod tests {
                     })
                     .collect(),
             ),
+            evidence_gap: None,
         }
     }
 

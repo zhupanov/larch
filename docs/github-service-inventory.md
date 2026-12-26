@@ -293,7 +293,7 @@ epic #9677 touch. A shared operation outlives any one caller in its row.
 
 | Write | Live callers | Shared owner |
 |---|---|---|
-| Dependency edges | `block-issue add-blocked-by`, `decompose migrate-deps`, `issue add-blocked-by`, `issue create-batch` and `oos file`. `epic wire` and `audit-epic apply` reach it through the epic interface in `github/epic_forge.rs` | `OctocrabGitHubService::add_blocked_by` in `github/operations.rs`. `issue_dependency_commands.rs` wraps it for the other issue commands; `decompose migrate-deps` calls it directly |
+| Dependency edges | `block-issue add-blocked-by`, `decompose migrate-deps`, `issue add-blocked-by`, `issue create-batch`, `implement scope-disposition record` and `oos file`. `epic wire` and `audit-epic apply` reach it through the epic interface in `github/epic_forge.rs` | `OctocrabGitHubService::add_blocked_by` in `github/operations.rs`. `issue_dependency_commands.rs` wraps it for the other issue commands; `decompose migrate-deps` calls it directly |
 
 `issue add-blocked-by` passes the live-mutation gate with `--operator-invoked`
 or a run context. `block-issue add-blocked-by` requires

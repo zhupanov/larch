@@ -1129,9 +1129,14 @@ or opens a larch marker outside the `/triage` block, however the marker is
 spaced and even when it is malformed. GitHub reads the lifecycle from the title
 prefixes in `LIFECYCLE_PREFIXES`. GitLab reads it from the configured status
 when the item has the status widget, and from the configured labels otherwise.
-A GitLab target with both lifecycle labels or with no readable status,
-description, or labels is refused too. The caller names its
-`DependencyTargetCheck`:
+A GitLab target with both lifecycle labels or with no readable status is
+refused too. Evidence that is not whole refuses the write: a GitHub body or
+comment body that is missing or no string, a GitLab description, status, or
+labels widget that is missing its content or repeated, labels with a further
+page, and an answer for another work item than the one the write names. An
+explicit null body or description is an empty one. A checked GitLab write reads
+the configured lifecycle names, so a malformed setting refuses it. The caller
+names its `DependencyTargetCheck`:
 
 - `Enforce` also refuses a target whose labels, title, body, or comments read as
   a security report. The `BLOCKS` edges of `/issue`, `issue add-blocked-by`,
@@ -1141,8 +1146,15 @@ description, or labels is refused too. The caller names its
   `/epic` and `/audit-epic`, a direct `/block-issue`, and the pieces of a split
   use it.
 - `OwnTarget` checks nothing. It is only for an issue the same operation just
-  created, the epic a leaf is attached to, and the issue a `/design` run is
-  splitting.
+  created, the epic a leaf is attached to, the issue a `/design` run is
+  splitting, and the tracking issue on which an `/implement` run records the
+  follow-up of its partial-scope disposition. That last caller,
+  `implement scope-disposition record`, asks for it in process. No flag of
+  `issue add-blocked-by` lifts the check.
+
+`/epic` and `/audit-epic` refuse a proposal before they file anything when a
+new leaf that something else blocks opens a larch marker, because its edge could
+not be written afterwards.
 
 An edge that is already as asked needs no write and no check. A caller that
 supplies a timestamp also gets the freshness comparison and a fresh timestamp

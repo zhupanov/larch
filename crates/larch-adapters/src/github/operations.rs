@@ -2826,6 +2826,20 @@ fn issue_graph_next_link(
     Ok(next)
 }
 
+/// Read the body a dependency check decides on. An explicit null is an empty
+/// body; a missing or wrongly typed one is no evidence, so it is refused.
+fn dependency_body(
+    object: &Map<String, Value>,
+    limits: GitHubResponseLimits,
+    detail: &'static str,
+) -> Result<String, GitHubOperationError> {
+    match object.get("body") {
+        Some(Value::Null) => Ok(String::new()),
+        Some(Value::String(body)) => bounded_string(body, limits, detail),
+        _ => Err(GitHubOperationError::Malformed(detail)),
+    }
+}
+
 fn parse_dependency_target(
     value: &Value,
     limits: GitHubResponseLimits,
@@ -2839,12 +2853,7 @@ fn parse_dependency_target(
     )?;
     let state = required_str(object, "state", limits, "dependency target state")?;
     let title = required_str(object, "title", limits, "dependency target title")?;
-    let body = object
-        .get("body")
-        .and_then(Value::as_str)
-        .map(|body| bounded_string(body, limits, "dependency target body"))
-        .transpose()?
-        .unwrap_or_default();
+    let body = dependency_body(object, limits, "dependency target body")?;
     let labels = object
         .get("labels")
         .and_then(Value::as_array)
@@ -2893,16 +2902,7 @@ fn parse_dependency_comments(
     }
     comments
         .iter()
-        .map(|comment| {
-            let object = as_object(comment)?;
-            match object.get("body") {
-                None | Some(Value::Null) => Ok(String::new()),
-                Some(Value::String(body)) => {
-                    bounded_string(body, limits, "dependency comment body")
-                }
-                Some(_) => Err(GitHubOperationError::Malformed("dependency comment body")),
-            }
-        })
+        .map(|comment| dependency_body(as_object(comment)?, limits, "dependency comment body"))
         .collect()
 }
 
@@ -5966,6 +5966,70 @@ mod service_tests {
             .expect("an ordinary target gains the blocker");
         assert_eq!(receipt.outcome(), DependencyMutation::Applied);
         assert_eq!(receipt.updated_at(), None);
+        server.join().expect("stub completed");
+    }
+
+    #[tokio::test]
+    async fn a_missing_or_mistyped_body_refuses_the_write_and_a_null_one_is_empty() {
+        let target = |body: Option<Value>| {
+            let mut target = json!({
+                "updated_at": "2026-07-12T10:00:00Z", "state": "open", "title": "Regular",
+                "labels": [],
+            });
+            if let Some(body) = body {
+                target["body"] = body;
+            }
+            target.to_string()
+        };
+        let edge = DependencyEdge {
+            owner: "o",
+            repo: "r",
+            client_issue: 5,
+            blocker_id: 222,
+            expected_updated_at: None,
+            target_check: DependencyTargetCheck::Enforce,
+        };
+        let (cancellation, authorized) = (Cancellation::new(), operator_request());
+        // The stub serves no write, so a request past the check would fail.
+        for (served, comments, detail) in [
+            (target(None), None, "dependency target body"),
+            (target(Some(json!(7))), None, "dependency target body"),
+            (
+                target(Some(Value::Null)),
+                Some(json!([{ "id": 1 }])),
+                "dependency comment body",
+            ),
+            (
+                target(Some(Value::Null)),
+                Some(json!([{ "body": ["x"] }])),
+                "dependency comment body",
+            ),
+        ] {
+            let mut answers = vec![(200, String::from("[]")), (200, served)];
+            answers.extend(comments.map(|comments| (200, comments.to_string())));
+            let (service, server) = stub_service(answers);
+            assert_eq!(
+                service
+                    .add_blocked_by(&cancellation, &authorized, edge)
+                    .await
+                    .expect_err("unread evidence refuses the write"),
+                GitHubOperationError::Malformed(detail)
+            );
+            server.join().expect("stub completed");
+        }
+
+        let (service, server) = stub_service(vec![
+            (200, String::from("[]")),
+            (200, target(Some(Value::Null))),
+            (200, json!([{ "body": null }]).to_string()),
+            (201, String::from("{}")),
+            (200, json!([{ "number": 12, "id": 222 }]).to_string()),
+        ]);
+        let receipt = service
+            .add_blocked_by(&cancellation, &authorized, edge)
+            .await
+            .expect("a null body holds nothing");
+        assert_eq!(receipt.outcome(), DependencyMutation::Applied);
         server.join().expect("stub completed");
     }
 

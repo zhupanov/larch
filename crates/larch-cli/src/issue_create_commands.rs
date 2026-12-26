@@ -32,7 +32,9 @@ use crate::{
     blocker_commands::resolve_repo_for,
     github_repository_resolution::repository_ref,
     github_service::{ServiceFailure, with_github_service_policy},
-    gitlab_service::{current_gitlab_origin, require_origin_project, with_gitlab_filing},
+    gitlab_service::{
+        current_gitlab_origin, gitlab_origin, require_origin_project, with_gitlab_filing,
+    },
     issue_mutation_support::{
         EXIT_MUTATION_REFUSED, MUTATION_REFUSAL_STATUS, authorization_request, authorized,
         create_gitlab_with_rollback, create_with_rollback, flat_error,
@@ -157,7 +159,20 @@ impl FilingTarget {
     /// Returns a refusal when no project resolves, or when `repo` names
     /// anything but the `origin` project on GitLab.
     pub fn resolve(repo: &str) -> Result<(Self, String), String> {
-        if let Some(origin) = current_gitlab_origin() {
+        Self::resolve_on(current_gitlab_origin(), repo)
+    }
+
+    /// Resolve the project for `repo` on the forge of the `origin` that the
+    /// repository at `root` has, wherever the process runs.
+    ///
+    /// # Errors
+    /// As [`Self::resolve`].
+    pub fn resolve_at(root: &Path, repo: &str) -> Result<Self, String> {
+        Self::resolve_on(gitlab_origin(root), repo).map(|(target, _)| target)
+    }
+
+    fn resolve_on(origin: Option<GitLabOrigin>, repo: &str) -> Result<(Self, String), String> {
+        if let Some(origin) = origin {
             require_origin_project(&origin, repo)?;
             let project = origin.project.to_string();
             return Ok((Self::GitLab(origin), project));

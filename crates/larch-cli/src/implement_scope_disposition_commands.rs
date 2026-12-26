@@ -13,7 +13,7 @@ use std::{
     process::ExitCode,
 };
 
-use larch_adapters::GixRepository;
+use larch_adapters::{GixRepository, github::DependencyTargetCheck};
 use larch_core::{
     DuplicatePolicy, KvDocument, ParseOptions, ProcessOutput, RepositoryRead as _, Revision,
     StatusOptions, emit_kv, extract_firm_scope_paths, private_atomic_write,
@@ -26,6 +26,8 @@ use crate::{
     argparse_compat::{ParsedCommandLine, parse_with_flags, usage_error},
     implement_child_seam::resolve_plugin_root,
     implement_dispatch_commands::delegate_verified_larch,
+    issue_create_commands::FilingTarget,
+    issue_dependency_commands::{EdgeAuthorization, apply_blocked_by, in_process_edge_with_id},
 };
 
 const PROGRAM: &str = "cli.py implement scope-disposition";

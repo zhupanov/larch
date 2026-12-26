@@ -52,6 +52,8 @@ mod gitlab_epic_forge_tests {
         no_epic_type: bool,
         /// The status by item, for an item that has the status widget.
         statuses: BTreeMap<u64, Option<&'static str>>,
+        /// Fields to answer in place of an item's own.
+        answers: BTreeMap<u64, Value>,
         /// Answer like GitLab 18.1, whose schema lacks `availableFeatures`.
         old_version: bool,
     }
@@ -123,7 +125,7 @@ mod gitlab_epic_forge_tests {
                 "workItemType": { "name": item.kind },
                 "widgets": [
                     { "type": "DESCRIPTION", "description": item.description },
-                    { "type": "LABELS", "labels": { "nodes": [] } },
+                    { "type": "LABELS", "labels": Self::connection(&[]) },
                     { "type": "HIERARCHY", "parent": item.parent.map(|parent| json!({ "id": gid(parent) })) },
                     { "type": "NOTES" },
                 ],
@@ -135,6 +137,11 @@ mod gitlab_epic_forge_tests {
                     .as_array_mut()
                     .expect("widgets")
                     .push(json!({ "type": "STATUS", "status": status }));
+            }
+            if let Some(Value::Object(answer)) = self.answers.get(&id) {
+                for (field, answered) in answer {
+                    value[field] = answered.clone();
+                }
             }
             value
         }
@@ -535,6 +542,75 @@ mod gitlab_epic_forge_tests {
                 .add_leaf_blocker(&item(2), &item(3), cancel)
                 .await
                 .expect("an open target gains the blocker"),
+            larch_core::epic_forge::EpicMutation::Applied
+        );
+        stub.finish().expect("stub");
+    }
+
+    #[tokio::test]
+    async fn a_blocker_write_needs_complete_evidence_of_the_item_it_changes() {
+        let (model, stub, client) = start(Model::seeded()).await;
+        let forge = GitLabEpicForge::new(&client)
+            .with_lifecycle(larch_core::gitlab::GitLabLifecycleConfig::default());
+        let cancel = &NeverCancelled;
+        let project = larch_core::gitlab::GitLabProjectPath::parse("g/p").expect("project");
+        let item = |iid| EpicChildRef::GitLab {
+            project: project.clone(),
+            iid,
+        };
+        let labels = |connection: Value| json!({ "type": "LABELS", "labels": connection });
+        let text = json!({ "type": "DESCRIPTION", "description": "x" });
+        let null_text = json!({ "type": "DESCRIPTION", "description": null });
+        let whole = labels(Model::connection(&[]));
+        let status = |name| json!({ "type": "STATUS", "status": { "id": "gid://gitlab/Status/1", "name": name } });
+        let refused = [
+            json!({ "id": gid(203) }),
+            json!({ "iid": "3" }),
+            json!({ "title": "" }),
+            json!({ "widgets": [] }),
+            json!({ "widgets": [{ "type": "DESCRIPTION" }, whole] }),
+            json!({ "widgets": [text] }),
+            json!({ "widgets": [text, { "type": "LABELS" }] }),
+            json!({ "widgets": [text, labels(Value::Null)] }),
+            json!({ "widgets": [text, labels(json!({ "nodes": [] }))] }),
+            json!({ "widgets": [text, labels(json!({ "pageInfo": { "hasNextPage": false } }))] }),
+            json!({ "widgets": [text, labels(json!({
+                "pageInfo": { "hasNextPage": true }, "nodes": [],
+            }))] }),
+            json!({ "widgets": [text, text, whole] }),
+            json!({ "widgets": [text, whole, whole] }),
+            json!({ "widgets": [text, whole, status("In progress"), status("To do")] }),
+            json!({ "widgets": [text, whole, {}] }),
+        ];
+        // Both the add and the remove check; the seeded link gives each a write.
+        for (present, links) in [(true, vec![]), (false, vec![(202, 203)])] {
+            model.lock().expect("model").blocked_by.clone_from(&links);
+            for answer in &refused {
+                model
+                    .lock()
+                    .expect("model")
+                    .answers
+                    .insert(202, answer.clone());
+                let outcome = if present {
+                    forge.add_leaf_blocker(&item(2), &item(3), cancel).await
+                } else {
+                    forge.remove_leaf_blocker(&item(2), &item(3), cancel).await
+                };
+                assert_eq!(kind(outcome), EpicForgeErrorKind::Conflict, "{answer}");
+                assert_eq!(model.lock().expect("model").blocked_by, links, "{answer}");
+            }
+        }
+        model.lock().expect("model").blocked_by.clear();
+        model
+            .lock()
+            .expect("model")
+            .answers
+            .insert(202, json!({ "widgets": [null_text, whole] }));
+        assert_eq!(
+            forge
+                .add_leaf_blocker(&item(2), &item(3), cancel)
+                .await
+                .expect("a null description is an empty one"),
             larch_core::epic_forge::EpicMutation::Applied
         );
         stub.finish().expect("stub");
