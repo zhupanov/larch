@@ -96,7 +96,7 @@ pub use lease::{
     render_implementation_lease, upsert_implementation_lease,
 };
 pub use oos_batch::{
-    IssueCapError, ManifestObservation, apply_issue_cap, description_lines,
+    IssueCapError, ManifestObservation, apply_issue_cap, cap_groups, description_lines,
     existing_oos_identities, has_private_item, next_oos_number, normalize_title,
     observation_is_security, sanitize_public_text, validate_issue_cap_input,
 };

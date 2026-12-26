@@ -26,7 +26,7 @@ use crate::issue::oos_record::{
 use crate::redaction::redact;
 use crate::text::{fence_marker, split_text_lines, trim_python_whitespace};
 use regex::{NoExpand, Regex};
-use std::sync::LazyLock;
+use std::{ops::Range, sync::LazyLock};
 
 /// Indent applied to a rolled-up body so its field lines stay payload.
 const ROLLED_BODY_INDENT: &str = "    ";
@@ -468,6 +468,19 @@ fn aggregate_block(seq: usize, items: &[CapRecord], cap: usize) -> String {
     lines.join("\n")
 }
 
+/// Return which source positions each of `slots` capped records stands for.
+///
+/// The cap keeps every record but the last in place and rolls all the rest into
+/// that one. This is the only statement of that grouping, so whoever credits a
+/// filed issue to its sources agrees with the cap that composed it.
+#[must_use]
+pub fn cap_groups(total: usize, slots: usize) -> Vec<Range<usize>> {
+    let slots = slots.min(total);
+    (1..=slots)
+        .map(|slot| slot - 1..if slot == slots { total } else { slot })
+        .collect()
+}
+
 /// Apply the per-run issue cap to one batch.
 ///
 /// Returns `None` when the batch already fits, so the caller can copy the
@@ -491,7 +504,10 @@ pub fn apply_issue_cap(text: &str, cap: usize) -> Result<Option<String>, IssueCa
     if raw.is_empty() || raw.len() <= cap {
         return Ok(None);
     }
-    let (kept, rolled) = raw.split_at(cap.saturating_sub(1));
+    let rolled_from = cap_groups(raw.len(), cap)
+        .last()
+        .map_or(0, |group| group.start);
+    let (kept, rolled) = raw.split_at(rolled_from);
     let mut blocks: Vec<String> = kept
         .iter()
         .zip(1..)

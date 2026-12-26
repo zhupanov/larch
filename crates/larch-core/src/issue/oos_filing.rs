@@ -57,6 +57,20 @@ static SENTINEL_ROW_RE: LazyLock<Regex> = LazyLock::new(|| {
 static BARE_ITEM_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(?:[^:]+:)?((?:OOS|FINDING)_[0-9]+)$").expect("bare item expression")
 });
+/// One exact issue URL, its scheme and host captured, or a carve-out placeholder.
+static ISSUE_IDENTITY_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"^(?:(https://[A-Za-z0-9.-]+/)[A-Za-z0-9-]+/[A-Za-z0-9._-]+/issues/[0-9]+|skipped://oos/[0-9]+)$",
+    )
+    .expect("issue identity expression")
+});
+/// The stable ids this module mints, scoped or not, with a body-part suffix.
+static MINTED_STABLE_ID_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"^(?:oos-accepted-[a-z-]+:)?(?:(?:OOS|FINDING)_[0-9]+|[0-9a-f]{16})(?::part[0-9]+)?$",
+    )
+    .expect("minted stable id expression")
+});
 /// One accepted, still-unfiled OOS block from the run's input artifacts.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct AcceptedBlock {
@@ -498,14 +512,34 @@ pub fn ndjson_filed_evidence(text: &str) -> Vec<FiledIssue> {
     dedupe_filed(issues)
 }
 
-/// Keep the first record for each URL, preserving order.
+/// Keep one record for each URL, in first-seen order.
+///
+/// The survivor answers for every source id any record of that URL names, and is
+/// high-risk when one of them is.
 #[must_use]
 pub fn dedupe_filed(filed: Vec<FiledIssue>) -> Vec<FiledIssue> {
-    let mut seen: HashSet<String> = HashSet::new();
-    filed
-        .into_iter()
-        .filter(|issue| seen.insert(issue.url.clone()))
-        .collect()
+    let mut index_by_url: HashMap<String, usize> = HashMap::new();
+    let mut kept: Vec<FiledIssue> = Vec::new();
+    for issue in filed {
+        let Some(&index) = index_by_url.get(&issue.url) else {
+            index_by_url.insert(issue.url.clone(), kept.len());
+            kept.push(issue);
+            continue;
+        };
+        let first = &mut kept[index];
+        let mut ids = recorded_stable_ids(first);
+        for id in recorded_stable_ids(&issue) {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        if first.stable_id.is_empty() {
+            first.stable_id = ids.first().cloned().unwrap_or_default();
+        }
+        first.source_stable_ids = ids;
+        first.priority |= issue.priority;
+    }
+    kept
 }
 
 /// Report whether a filed issue owns any id this block stands for.
@@ -721,7 +755,30 @@ pub fn render_sentinel(filed: &[FiledIssue]) -> String {
     format!("{}\n", lines.join("\n"))
 }
 
-/// Render the run-log OOS batch, one sanitized NDJSON record per filed issue.
+/// Render a record field that holds an identity rather than prose.
+///
+/// Redaction is for prose: it rewrites a repository or a digest that only looks
+/// like an account or a phone number. A value that is not the exact identity it
+/// claims to be, or whose host is not public, is scrubbed like any other text.
+fn identity_field(value: &str) -> String {
+    let exact = ISSUE_IDENTITY_RE.captures(value).map_or_else(
+        || MINTED_STABLE_ID_RE.is_match(value),
+        |captures| {
+            captures
+                .get(1)
+                .is_none_or(|host| sanitize_public_text(host.as_str()).trim_end() == host.as_str())
+        },
+    );
+    if exact {
+        value.to_owned()
+    } else {
+        sanitize_public_text(value).trim_end().to_owned()
+    }
+}
+
+/// Render the run-log OOS batch, one NDJSON record per filed issue.
+///
+/// The prose of each record is sanitized; its URL and stable ids stay exact.
 #[must_use]
 pub fn render_oos_ndjson(filed: &[FiledIssue], status: &str) -> String {
     if filed.is_empty() {
@@ -734,19 +791,19 @@ pub fn render_oos_ndjson(filed: &[FiledIssue], status: &str) -> String {
                 String::new(),
                 |mut rendered, stable_id| {
                     rendered.push_str("\n- **Stable ID**: ");
-                    rendered.push_str(&stable_id);
+                    rendered.push_str(&identity_field(&stable_id));
                     rendered
                 },
             );
             let body = format!(
-                "## Accepted / Out-of-Scope Observations\n\n- **Disposition**: {status}\n- **Filed URL**: {url}\n- **Title**: {title}{stable_lines}",
-                url = issue.url,
-                title = issue.title,
+                "## Accepted / Out-of-Scope Observations\n\n- **Disposition**: {status}\n- **Filed URL**: {url}\n- **Title**: {title}{stable_lines}\n",
+                url = identity_field(&issue.url),
+                title = sanitize_public_text(&issue.title).trim_end(),
             );
             // The batch reader is byte oriented and the record shape is a
             // published contract: the four keys keep their written order and
             // every non-ASCII scalar stays escaped, as `json.dumps` emitted it.
-            let encoded = serde_json::Value::String(sanitize_public_text(&body)).to_string();
+            let encoded = serde_json::Value::String(body).to_string();
             ensure_ascii_json(&format!(
                 "{{\"phase\":\"implement\",\"step\":\"9a.1\",\"category\":\"OOS\",\"body\":{encoded}}}"
             ))
@@ -1271,5 +1328,49 @@ mod tests {
         }];
         let urls = priority_urls(&filed, &[], None, &BTreeMap::new());
         assert!(urls.is_empty());
+    }
+
+    #[test]
+    fn one_url_keeps_the_source_ids_and_priority_of_every_record() {
+        let url = "https://github.com/o/r/issues/4";
+        let record = |id: &str, priority| FiledIssue {
+            url: url.to_owned(),
+            stable_id: id.to_owned(),
+            priority,
+            ..FiledIssue::default()
+        };
+        let filed = dedupe_filed(vec![
+            record("d:OOS_1", false),
+            record("d:OOS_2", true),
+            record("d:OOS_1", false),
+        ]);
+        assert_eq!(filed.len(), 1);
+        assert_eq!(filed[0].source_stable_ids, ["d:OOS_1", "d:OOS_2"]);
+        assert!(filed[0].priority);
+        let evidence = ndjson_filed_evidence(&render_oos_ndjson(&filed, "Filed"));
+        assert_eq!(evidence[0].source_stable_ids, ["d:OOS_1", "d:OOS_2"]);
+    }
+
+    #[test]
+    fn the_run_log_keeps_the_exact_url_and_scrubs_the_title() {
+        let url = "https://github.com/acme/user-management/issues/5";
+        let filed = [FiledIssue {
+            title: "Mail admin@example.com".to_owned(),
+            url: url.to_owned(),
+            stable_id: "oos-accepted-review:1234567890123456".to_owned(),
+            ..FiledIssue::default()
+        }];
+        let text = render_oos_ndjson(&filed, "Filed");
+        assert!(!text.contains("admin@example.com"), "{text}");
+        let evidence = ndjson_filed_evidence(&text);
+        assert_eq!(evidence[0].url, url);
+        assert_eq!(evidence[0].stable_id, filed[0].stable_id);
+
+        let odd = [FiledIssue {
+            url: "https://github.com/o/r/admin@example.com/issues/5".to_owned(),
+            ..FiledIssue::default()
+        }];
+        let text = render_oos_ndjson(&odd, "Filed");
+        assert!(!text.contains("admin@example.com"), "{text}");
     }
 }
