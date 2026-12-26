@@ -1116,6 +1116,103 @@ mod elsewhere_tests {
         }
     }
 
+    /// Line-ending attributes, as larch's own repository has, keep no clean
+    /// clone (#9973); work found nowhere else still does.
+    #[test]
+    fn clean_reads_a_clone_with_line_ending_attributes() {
+        for kind in KINDS {
+            let fixture = Fixture::new(kind);
+            fixture.merge(7, 'a');
+            fixture.change("s1", |step| step.state = StepState::Merged);
+            let pushed = |word| {
+                let clone = fixture.clone_of("s1", word);
+                fs::write(clone.join(".gitattributes"), "* text=auto eol=lf\n").expect("file");
+                commit(&clone, "two");
+                git(&clone, &["update-ref", "refs/remotes/origin/leaf", "HEAD"]);
+                clone
+            };
+            let gone = pushed("gone");
+            let (modified, staged, untracked, ahead) = (
+                pushed("modified"),
+                pushed("staged"),
+                pushed("untracked"),
+                pushed("ahead"),
+            );
+            fs::write(modified.join("one"), "mine").expect("file");
+            fs::write(staged.join("one"), "mine").expect("file");
+            git(&staged, &["add", "."]);
+            // Its file is the committed one again: only the index has the work.
+            fs::write(staged.join("one"), "one").expect("file");
+            fs::write(untracked.join("new"), "mine").expect("file");
+            commit(&ahead, "three");
+            let cleaned = lines(fixture.clean("s1", &[]));
+            for (clone, why) in [
+                (&modified, "uncommitted changes"),
+                (&staged, "uncommitted changes"),
+                (&untracked, "uncommitted changes"),
+                (&ahead, "commits not pushed on refs/heads/leaf"),
+            ] {
+                let kept = format!("kept {} {why}", clone.display());
+                assert!(cleaned.contains(&kept), "{cleaned:?}");
+                assert!(clone.is_dir());
+            }
+            assert!(!gone.exists(), "{cleaned:?}");
+        }
+    }
+
+    /// An owner cleans after its own landing, before its hand-back replaces a
+    /// predecessor's head in the state (#9973). A head that a landing was
+    /// given but did not merge, or that none was given, frees nothing.
+    #[test]
+    fn an_owners_clean_takes_the_head_its_landing_merged() {
+        for kind in KINDS {
+            for (conclusion, merged, frees) in [
+                (Conclusion::Success, None, true),
+                (Conclusion::Failure, Some('b'), false),
+                (Conclusion::Failure, Some('d'), false),
+            ] {
+                let fixture = Fixture::new(kind);
+                fixture.trees('b', false);
+                fixture.trees('d', false);
+                let app = names(kind).app;
+                let world = &fixture.looped.world;
+                let checks = vec![vec![check("test", conclusion)]];
+                world.forge.script_checks(app, &sha('b'), checks);
+                {
+                    let mut state = world.forge.state();
+                    state.changes.get_mut(&fixture.pr(7)).expect("pr").head = sha('b');
+                    let config = format!("{app}:{}:.gitlab-ci.yml", sha('b'));
+                    state.contents.insert(config, b"test: {}".to_vec());
+                }
+                reviewed_at(&fixture.dir("s1"), &sha('b'));
+                let clone = fixture.pushed_clone("s1");
+                let output = block_on(land(
+                    world.dyn_forge(),
+                    &world.pace,
+                    &fixture.run,
+                    &FakeWorkspace::default(),
+                    "s1",
+                    Some((vec![fixture.pr(7)], vec![sha('b')])),
+                ))
+                .expect("land");
+                let last = output.last().expect("line");
+                assert_eq!(last == "merged s1", frees, "{output:?}");
+                if let Some(head) = merged {
+                    fixture.merge(7, head);
+                }
+                assert_eq!(fixture.row("s1").head, [sha('a')]);
+                if frees {
+                    lines(fixture.clean("s1", &[7]));
+                    assert!(!clone.exists());
+                } else {
+                    let why = fixture.clean("s1", &[7]).expect_err("not agreed");
+                    assert!(why.contains(&format!("not at {}", sha('a'))), "{why}");
+                    assert!(clone.is_dir());
+                }
+            }
+        }
+    }
+
     /// A directory with no repository goes only when it holds nothing but
     /// marked build output, and a commit only a tag of the clone's own names
     /// keeps the clone. A tag the remote has, off its branches, does not.

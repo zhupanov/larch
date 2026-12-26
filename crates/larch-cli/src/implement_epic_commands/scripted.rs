@@ -4,6 +4,7 @@
 use super::{
     Outcome, ReformatRecordArgs, Run, StepOnlyArgs, Verb,
     binding::{Pace, with_forge},
+    clone::changed_names,
     landing::ci_wait_for,
     recording::CheckedResult,
     restricting::{self, changed},
@@ -251,23 +252,9 @@ impl Clone {
 
     /// Tracked files the working tree changed.
     async fn changed_tracked(&self) -> Result<Vec<String>, String> {
-        let request = ExactDiffRequest {
-            cached: false,
-            binary: false,
-            no_ext_diff: true,
-            numstat_z_rename_50: false,
-            unified_context: None,
-            name_only: true,
-            name_status: false,
-            quiet: false,
-            exit_code: false,
-            base: None,
-            head: None,
-            paths: Vec::new(),
-        };
         let result = self
             .cli()?
-            .exact_diff(request, &self.cancellation)
+            .exact_diff(changed_names(), &self.cancellation)
             .await
             .map_err(git_error)?;
         Ok(String::from_utf8_lossy(result.output().stdout())

@@ -52,6 +52,10 @@ pub struct AttemptEnd {
     /// It did nothing because another job of the step was running, so it
     /// replaces no earlier attempt.
     pub yielded: bool,
+    /// It is a landing whose every PR merged as agreed; an older larch, which
+    /// did not say, counts as none.
+    #[serde(default)]
+    pub merged: bool,
 }
 
 /// An attempt's record.
@@ -200,6 +204,7 @@ mod tests {
         attempt.end = Some(AttemptEnd {
             result: digest(&output),
             yielded: false,
+            merged: true,
         });
         assert_eq!(attempt.owns("run", &land, &format!("{output}\n\n")), Ok(()));
         for other in [" ", "\n ", "\r\n"] {

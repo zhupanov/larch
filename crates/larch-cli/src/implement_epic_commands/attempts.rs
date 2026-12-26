@@ -154,6 +154,10 @@ async fn run_attempt(
             last,
             Some("held running" | "blocked a landing of this step runs")
         ),
+        merged: matches!(
+            last.and_then(landing::Outcome::parse),
+            Some(landing::Outcome::Merged | landing::Outcome::AlreadyMerged)
+        ),
     });
     save(step_dir, &attempt)?;
     Ok(lines)
@@ -302,6 +306,22 @@ fn kept(run: &Run, name: &str) -> Result<impl Iterator<Item = Result<Attempt, St
 /// One that yielded to a running job leaves that job's current.
 fn yielded(attempt: &Attempt) -> bool {
     attempt.end.as_ref().is_some_and(|end| end.yielded)
+}
+
+/// The step's newest landing of this run, when it ended with every PR merged:
+/// what the step agreed on last, before a hand-back records it.
+///
+/// # Errors
+/// An attempt that can't be read.
+pub(super) fn merged_landing(run: &Run, name: &str) -> Result<Option<Attempt>, String> {
+    for attempt in kept(run, name)? {
+        let attempt = attempt?;
+        if attempt.verb == AttemptVerb::Land && !yielded(&attempt) {
+            let merged = attempt.end.as_ref().is_some_and(|end| end.merged);
+            return Ok(merged.then_some(attempt));
+        }
+    }
+    Ok(None)
 }
 
 /// The step's attempt whose result `output` is, still its current one; `None`
