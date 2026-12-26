@@ -63,6 +63,10 @@ pub struct LandingEffects {
     pub findings: Option<String>,
     /// That round, kept before it is reserved.
     pub round: Option<u32>,
+    /// The digest of the findings an older larch wrote there, their `heads:`
+    /// line stale: the one text there that these may replace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stale: Option<String>,
     /// An older larch counted the red and took the step back to `review`.
     pub counted: bool,
     /// An owner was already asked about this very missing CI.

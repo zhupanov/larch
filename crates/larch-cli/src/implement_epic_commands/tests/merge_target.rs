@@ -27,7 +27,7 @@ mod merge_target_tests {
     const SOURCE: &str = "fn a() {}\n// one\n";
 
     fn reserve_round(run: &Run, step: &str) -> Result<u32, String> {
-        reserve_kept(run, step, None, "", |_| Ok(()))
+        reserve_kept(run, step, None, &[], |_| Ok(()))
     }
 
     fn git(dir: &Path, args: &[&str]) -> String {

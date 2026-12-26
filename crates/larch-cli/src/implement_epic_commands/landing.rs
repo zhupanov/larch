@@ -24,7 +24,10 @@ use larch_core::implement_epic::{
         Recovery, RepoSettings, Review, ReviewKind, RunForge, RunFuture, StillAuthorized,
         UpdateResult,
     },
-    handback::{recording::approval_line, unfinished::LandingEffects},
+    handback::{
+        recording::{approval_line, digest},
+        unfinished::LandingEffects,
+    },
     holder,
     identity::{StackResult, stack_change, step_prs},
     landing::{
@@ -3006,7 +3009,7 @@ fn asked_note(digest: &str) -> String {
 
 /// A lift that bypassed the review rules says so in the step's note (#9199),
 /// and one that was restored too (#9200).
-fn note_lifts(step: &mut Step, output: &str) {
+pub(super) fn note_lifts(step: &mut Step, output: &str) {
     for added in output
         .lines()
         .filter_map(|line| lift::bypassed_note(line).or_else(|| left::restored_note(line)))
@@ -3090,7 +3093,9 @@ pub async fn record_landing_checked(
     }
     if let Some(text) = effects.findings.clone() {
         let round = if v2 {
-            super::round_files::reserve_kept(run, name, effects.round, &text, |round| {
+            let mut own = vec![digest(text.as_bytes())];
+            own.extend(effects.stale.clone());
+            super::round_files::reserve_kept(run, name, effects.round, &own, |round| {
                 effects.round = Some(round);
                 unfinished::begin_landing(run, output, verdict, rows, &effects)
             })?

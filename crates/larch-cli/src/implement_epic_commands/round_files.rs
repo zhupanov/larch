@@ -18,9 +18,9 @@ use super::{
 };
 use larch_adapters::atomic_write_in_with;
 use larch_core::implement_epic::{
-    caps::REVIEW_CAP, checks::Files, forge::RunForge, holder, inputs, publishing::Kind,
-    read_evidence, read_optional, reviewed, rounds, settings::round_lock_seconds_setting,
-    table::reference_parts, utc_now,
+    caps::REVIEW_CAP, checks::Files, forge::RunForge, handback::recording::digest, holder, inputs,
+    publishing::Kind, read_evidence, read_optional, reviewed, rounds,
+    settings::round_lock_seconds_setting, table::reference_parts, utc_now,
 };
 use larch_core::redact_issue_text_outbound;
 use std::{
@@ -439,10 +439,15 @@ pub(super) async fn fetch_step(
     fetch(forge, run, &context).await
 }
 
+/// Every name in the step's directory `dir`: a round's owner is told by all.
+fn listed(dir: &Path) -> Result<Vec<String>, String> {
+    all_file_names(dir).map_err(|error| format!("{}: {error}", dir.display()))
+}
+
 /// The step's next round number.
-fn next_number(context: &Context) -> u32 {
-    let names = file_names(&context.dir);
-    rounds::next_round_any(names.iter().map(String::as_str))
+fn next_number(context: &Context) -> Result<u32, String> {
+    let names = listed(&context.dir)?;
+    Ok(rounds::next_round_any(names.iter().map(String::as_str)))
 }
 
 /// Create `round-<n>` exclusively, under the round lock; `false` when it is
@@ -470,7 +475,7 @@ fn place(context: &Context, number: u32) -> Result<bool, String> {
 
 /// Reserve the next round; a number already taken gives the next.
 fn reserve(context: &Context) -> Result<u32, String> {
-    let mut number = next_number(context);
+    let mut number = next_number(context)?;
     while !place(context, number)? {
         number = number.saturating_add(1);
     }
@@ -662,25 +667,25 @@ pub fn round(args: &RoundArgs) -> Verb {
 /// Reserve a step's next round under its round lock, as `round` does, with no
 /// fetch: `land-record`'s round after agreement (#9195). `keep` has the number
 /// before it is taken, and a run again gives it as `kept`, so an interrupted
-/// reservation is completed and never made twice (#9787). `findings` is the
-/// text the round is for.
+/// reservation is completed and never made twice (#9787). `own` are the digests
+/// a findings file of the round may have: any other is not written over.
 ///
 /// # Errors
-/// Names an unknown step, a lock not taken, a reservation not written, or a
-/// file of the `kept` round that is another's.
+/// Names an unknown step, a lock not taken, a reservation not written, a file
+/// of the `kept` round that is another's, or a directory that can't be listed.
 pub(super) fn reserve_kept(
     run: &Run,
     step: &str,
     kept: Option<u32>,
-    findings: &str,
+    own: &[String],
     keep: impl FnOnce(u32) -> Result<(), String>,
 ) -> Result<u32, String> {
     let context = Context::new(run, step, &[])?;
     let _lock = RoundLock::take(&context.dir, &format!("round of {step}"), lock_seconds()?)?;
-    let number = kept.unwrap_or_else(|| next_number(&context));
+    let number = kept.map_or_else(|| next_number(&context), Ok)?;
     if kept.is_none() {
         keep(number)?;
-    } else if let Some(file) = another_of(&context.dir, number, findings)? {
+    } else if let Some(file) = another_of(&context.dir, number, own)? {
         return Err(format!(
             "round {number}, which this recording kept for its findings, has {file}, not of it: move that file aside, then run land-record again"
         ));
@@ -689,14 +694,16 @@ pub(super) fn reserve_kept(
     Ok(number)
 }
 
-/// A file of round `number` that is neither its reservation nor `findings`.
-fn another_of(dir: &Path, number: u32, findings: &str) -> Result<Option<String>, String> {
-    let own = format!("findings-{number}.md");
-    for file in file_names(dir) {
+/// A file of round `number` that is neither its reservation nor a findings
+/// file with one of the digests `own`.
+fn another_of(dir: &Path, number: u32, own: &[String]) -> Result<Option<String>, String> {
+    let findings = format!("findings-{number}.md");
+    for file in listed(dir)? {
         if rounds::round_of_any(&file) != Some(number) || file.starts_with("round-") {
             continue;
         }
-        if file != own || read_evidence(&dir.join(&file))?.as_deref() != Some(findings) {
+        let there = read_evidence(&dir.join(&file))?.map(|text| digest(text.as_bytes()));
+        if file != findings || there.is_none_or(|there| !own.contains(&there)) {
             return Ok(Some(file));
         }
     }

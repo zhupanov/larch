@@ -20,7 +20,7 @@ use larch_core::implement_epic::{
         v2::{OwnerHandbackV2, parse_owner_v2, prepare},
     },
     ops::RunLists,
-    read_optional, read_optional_file,
+    read_evidence, read_optional_file,
     table::{StateTable, Step, StepKind, WaitingKind, one_line},
     timeline::{Answer, Ask, Form as _},
     waiting::question_number,
@@ -465,12 +465,31 @@ fn landed_file(digest: &str) -> String {
     format!("landed-{sha}.md")
 }
 
+/// Whether a landing with this verdict merged.
+fn is_merged(verdict: &str) -> bool {
+    matches!(verdict, "merged" | "already-merged")
+}
+
 /// The output of the merged landing `receipt` is of; `None` for any other.
 ///
 /// # Errors
-/// Names the file when it can't be read.
+/// Names the file when it can't be read, is gone, or is not what was recorded.
 pub(super) fn landed_output(dir: &Path, receipt: &RecordLine) -> Result<Option<String>, String> {
-    read_optional(&dir.join(landed_file(&receipt.digest)))
+    if !is_merged(&receipt.verdict) {
+        return Ok(None);
+    }
+    let path = dir.join(landed_file(&receipt.digest));
+    let why = match read_evidence(&path)? {
+        Some(text) if digest(text.as_bytes()) == receipt.digest => return Ok(Some(text)),
+        Some(_) => "is not the output recorded",
+        None => "is gone",
+    };
+    Err(format!(
+        "the landing of {} was recorded whole ({}), but {}, which says what it merged, {why}: read the merge commit of each of the step's PRs on the forge, and run `post-merge` for each that has none",
+        receipt.path,
+        receipt.verdict,
+        path.display()
+    ))
 }
 
 /// The number of the question that asked `why` for `step` since `since`,
@@ -532,7 +551,7 @@ pub(super) fn end_landing(
         verdict: verdict.to_owned(),
         when: jiff::Timestamp::now(),
     };
-    if matches!(verdict, "merged" | "already-merged") {
+    if is_merged(verdict) {
         write_atomic(&dir.join(landed_file(&line.digest)), output)?;
     }
     keep_line_in(&dir.join(LANDINGS), &line)?;
