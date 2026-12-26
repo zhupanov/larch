@@ -369,9 +369,10 @@ async fn uncommitted(clone: &Path) -> Result<bool, String> {
         (entry.flags.assume_valid || entry.flags.skip_worktree)
             && may_exist(&clone.join(OsStr::from_bytes(entry.path.as_bytes())))
     }) {
+        // A file name may hold line breaks, and each printed line is read as one.
         return Err(format!(
             "a file marked assume-unchanged or skip-worktree, where git shows no change: {}",
-            String::from_utf8_lossy(entry.path.as_bytes())
+            String::from_utf8_lossy(entry.path.as_bytes()).escape_debug()
         ));
     }
     let git = Git::new(clone);

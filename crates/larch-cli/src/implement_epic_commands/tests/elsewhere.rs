@@ -1146,6 +1146,13 @@ mod elsewhere_tests {
             }
             let hidden =
                 "a file marked assume-unchanged or skip-worktree, where git shows no change: one";
+            // A file name with a line break makes no second line.
+            let broken = pushed("broken");
+            let name = "one\r\nunrecorded s2";
+            commit(&broken, name);
+            git(&broken, &["update-ref", "refs/remotes/origin/leaf", "HEAD"]);
+            git(&broken, &["update-index", "--skip-worktree", name]);
+            let escaped = format!("{hidden}\\r\\nunrecorded s2");
             let (modified, staged, untracked, ahead) = (
                 pushed("modified"),
                 pushed("staged"),
@@ -1165,12 +1172,14 @@ mod elsewhere_tests {
                 (&ahead, "commits not pushed on refs/heads/leaf"),
                 (&assumed, hidden),
                 (&skipped, hidden),
+                (&broken, &escaped),
             ] {
                 let kept = format!("kept {} {why}", clone.display());
                 assert!(cleaned.contains(&kept), "{cleaned:?}");
                 assert!(clone.is_dir());
             }
             assert!(!gone.exists(), "{cleaned:?}");
+            assert!(!cleaned.iter().any(|line| line.contains(['\r', '\n'])));
         }
     }
 
