@@ -267,6 +267,14 @@ pub async fn step_op(forge: &dyn RunForge, run: &Run, name: &str, op: &Op) -> Ve
 /// settled (#9788).
 async fn merged_now(forge: &dyn RunForge, step: Option<&Step>) -> Result<(), String> {
     let Some(step) = step else { return Ok(()) };
+    if step.mr.len() != step.head.len() {
+        return Err(format!(
+            "step {} has {} PRs and {} agreed heads: record a hand-back that names both",
+            step.name,
+            step.mr.len(),
+            step.head.len()
+        ));
+    }
     for (pr, agreed) in step.mr.iter().zip(&step.head) {
         let change = forge
             .read_change(pr)

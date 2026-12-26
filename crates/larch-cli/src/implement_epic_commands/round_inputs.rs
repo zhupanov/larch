@@ -182,26 +182,61 @@ fn unshown(step: &str, pr: &str) -> String {
     )
 }
 
-/// The step other than `step` whose row or rounds' records name `pr`.
-fn other_owner(run: &Run, step: &str, pr: &String) -> Result<Option<String>, String> {
-    for row in run.table()?.steps {
-        if row.name == step {
-            continue;
-        }
-        let files = trusted(&run.dir.join("steps").join(&row.name))?;
-        let recorded =
-            inputs::records(&row.name, &files).any(|record| record.references().contains(pr));
-        if recorded || row.mr.contains(pr) {
-            return Ok(Some(row.name));
-        }
-    }
-    Ok(None)
+/// Whose `pr` is, by the table and the rounds' records.
+enum Owner {
+    /// No other step names it, or `step`'s row does and theirs do not.
+    Own,
+    /// Another step's row names it, and `step`'s does not.
+    Other(String),
+    /// Both rows name it, or the records of both and neither row.
+    Both(String),
 }
 
-/// Why `change`, which only a call names, may not complete `step` or free its
-/// clones (#9788). A PR another step's row or records name is that step's,
-/// whatever its branch and description say: the parts of a split share an
-/// issue.
+/// Whether a step other than `step` has a claim on `pr`: a row outweighs the
+/// records of a round, which hold what their call was given.
+fn owner(run: &Run, step: &str, pr: &String) -> Result<Owner, String> {
+    let table = run.table()?;
+    let own = table.get(step).is_some_and(|row| row.mr.contains(pr));
+    let own_record = || -> Result<bool, String> { records_name(run, step, pr) };
+    let mut recorded = None;
+    for row in table.steps.iter().filter(|row| row.name != step) {
+        if row.mr.contains(pr) {
+            let name = row.name.clone();
+            return Ok(if own {
+                Owner::Both(name)
+            } else {
+                Owner::Other(name)
+            });
+        }
+        if !own && recorded.is_none() && records_name(run, &row.name, pr)? {
+            recorded = Some(row.name.clone());
+        }
+    }
+    Ok(match recorded {
+        None => Owner::Own,
+        Some(name) if own_record()? => Owner::Both(name),
+        Some(name) => Owner::Other(name),
+    })
+}
+
+/// Whether a record of `step`'s rounds names `pr`.
+fn records_name(run: &Run, step: &str, pr: &String) -> Result<bool, String> {
+    let files = trusted(&run.dir.join("steps").join(step))?;
+    Ok(inputs::records(step, &files).any(|record| record.references().contains(pr)))
+}
+
+fn owned_by(step: &str, pr: &str, other: &str) -> String {
+    format!("{pr} is not shown to be step {step}'s: it is step {other}'s")
+}
+
+fn claimed_by_both(step: &str, pr: &str, other: &str) -> String {
+    format!("{pr} is not shown to be step {step}'s alone: step {other}'s records name it too")
+}
+
+/// Why `change` may not complete `step` or free its clones (#9788). A PR
+/// another step's row or records name is that step's, whatever its branch and
+/// description say: the parts of a split share an issue. So is one that a
+/// round of `step` was given by mistake.
 ///
 /// # Errors
 /// A read that fails: it shows nothing either way.
@@ -214,24 +249,56 @@ pub(super) async fn foreign(
     change: &ChangeRequest,
 ) -> Result<Option<String>, String> {
     let pr = &change.reference;
-    if known(run, step, files)?.contains(pr) {
-        return Ok(None);
-    }
-    if let Some(other) = other_owner(run, step, pr)? {
-        return Ok(Some(format!(
-            "{pr} is not shown to be step {step}'s: it is step {other}'s"
-        )));
+    match owner(run, step, pr)? {
+        Owner::Own => {}
+        Owner::Other(other) => return Ok(Some(owned_by(step, pr, &other))),
+        Owner::Both(other) => return Ok(Some(claimed_by_both(step, pr, &other))),
     }
     let own = shown(forge, run, step, dir, files, change).await?;
     Ok((!own).then(|| unshown(step, pr)))
 }
 
-/// The step's complete set of PRs (#9788), each once: those the table and the
-/// rounds' records name, then those its reservations name that are not
-/// [`foreign`], since a reservation holds only what its call was given.
+/// Whether a round's record the continuation carried into `dir` is one no
+/// fetch verified, or may be, the list being unreadable.
+fn unverified(dir: &Path) -> bool {
+    round_files::read_carried(dir).map_or(true, |carried| {
+        carried.names.iter().any(|name| name.starts_with("inputs-"))
+    })
+}
+
+/// [`trusted`], once each record carried from an earlier session is verified:
+/// until then it names no PR, and [`complete`] would leave its PRs out. They
+/// are fetched from the step's PRs and `prs`.
 ///
 /// # Errors
-/// A file or a forge read that fails, but for a PR that is not there.
+/// A fetch that fails, and a record it leaves unverified.
+pub(super) async fn verified(
+    forge: &dyn RunForge,
+    run: &Run,
+    step: &str,
+    dir: &Path,
+    prs: &[String],
+) -> Result<Files, String> {
+    if unverified(dir) {
+        round_files::fetch_step(forge, run, step, prs).await?;
+        if unverified(dir) {
+            return Err(format!(
+                "the round records of {step} carried from an earlier session are not verified: run `round-fetch` with the step's PRs"
+            ));
+        }
+    }
+    trusted(dir)
+}
+
+/// The step's complete set of PRs (#9788), each once: those the table and the
+/// rounds' records name, but for one that is another step's by its row, then
+/// those its reservations name that are not [`foreign`], since a reservation
+/// holds only what its call was given.
+///
+/// # Errors
+/// A PR two steps claim, and a file or a forge read that fails. A PR not found
+/// is one that is not there only when another of its project can be read: a
+/// forge gives a project it denies the same answer.
 pub(super) async fn complete(
     forge: &dyn RunForge,
     run: &Run,
@@ -241,24 +308,46 @@ pub(super) async fn complete(
 ) -> Result<Vec<String>, String> {
     let mut prs: Vec<String> = Vec::new();
     for pr in known(run, step, files)? {
-        if !prs.contains(&pr) {
-            prs.push(pr);
+        if prs.contains(&pr) {
+            continue;
+        }
+        match owner(run, step, &pr)? {
+            Owner::Own => prs.push(pr),
+            Owner::Other(_) => {}
+            Owner::Both(other) => return Err(claimed_by_both(step, &pr, &other)),
         }
     }
+    let (mut missing, mut read) = (Vec::new(), Vec::new());
     for pr in reserved(dir)?.into_iter().flatten() {
         if prs.contains(&pr) || check_pr(run, &pr).is_err() {
             continue;
         }
         let change = match forge.read_change(&pr).await {
             Ok(change) => change,
-            Err(error) if error.kind == FailureKind::NotFound => continue,
+            Err(error) if error.kind == FailureKind::NotFound => {
+                missing.push((pr, error));
+                continue;
+            }
             Err(error) => return Err(format!("cannot read {pr}: {error}")),
         };
+        read.push(pr.clone());
         if foreign(forge, run, step, dir, files, &change)
             .await?
             .is_none()
         {
             prs.push(pr);
+        }
+    }
+    for (pr, error) in missing {
+        let project = project_of(&pr);
+        let same = |other: &&String| project_of(other) == project;
+        let readable = read.iter().any(|other| same(&other))
+            || match prs.iter().find(same) {
+                Some(other) => forge.read_change(other).await.is_ok(),
+                None => false,
+            };
+        if !readable {
+            return Err(format!("cannot read {pr}: {error}"));
         }
     }
     Ok(prs)

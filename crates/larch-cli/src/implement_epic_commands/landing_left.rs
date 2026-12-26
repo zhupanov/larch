@@ -394,12 +394,14 @@ pub(super) async fn reconciled(
             )));
         }
     }
-    if let Some(text) = read_optional(&dir.join(MERGE_SENT))? {
+    // Only another change that merged, read below, needs no landing to be told.
+    let sent = read_optional(&dir.join(MERGE_SENT))?.map(|text| {
         let pr = SentMerge::parse(&text).map_or_else(|| "a PR".to_owned(), |sent| sent.pr);
-        return Ok(Err(format!(
+        format!(
             "the merge it sent for {pr} is still to be checked: land again, which checks it and sends no second one"
-        )));
-    }
+        )
+    });
+    let still = |why: String| Ok(Err(sent.clone().unwrap_or(why)));
     if step.mr.is_empty() || step.mr.len() != step.head.len() {
         return Ok(Err("the step has no agreed PR: land again".to_owned()));
     }
@@ -408,7 +410,7 @@ pub(super) async fn reconciled(
     for (pr, at) in step.mr.iter().zip(&step.head) {
         let change = match forge.read_change(pr).await {
             Ok(change) => change,
-            Err(error) => return Ok(Err(format!("{pr} can't be read: {error}: land again"))),
+            Err(error) => return still(format!("{pr} can't be read: {error}: land again")),
         };
         if change.state != ChangeState::Merged {
             let state = if change.state == ChangeState::Open {
@@ -416,7 +418,7 @@ pub(super) async fn reconciled(
             } else {
                 "closed"
             };
-            return Ok(Err(format!("{pr} is {state}, not merged: land again")));
+            return still(format!("{pr} is {state}, not merged: land again"));
         }
         let head = &change.head;
         let commit = change.merge_commit.filter(|commit| is_full_sha(commit));
@@ -431,10 +433,13 @@ pub(super) async fn reconciled(
             return Ok(Ok(output));
         }
         if commit.is_none() {
-            return Ok(Err(format!(
+            return still(format!(
                 "the forge names no merge commit of {pr} yet: land again"
-            )));
+            ));
         }
+    }
+    if let Some(why) = sent {
+        return Ok(Err(why));
     }
     output.push_str(&Landing::AlreadyMerged.line(name));
     if let Some(Landing::Blocked(why)) = reviewed_gate(forge, run, step).await {

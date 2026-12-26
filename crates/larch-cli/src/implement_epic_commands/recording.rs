@@ -46,7 +46,7 @@ use larch_core::implement_epic::{
     identity::step_prs,
     ops::{Effect, RunLists},
     reviewed::Verdict as Gate,
-    table::{StateTable, Step, StepKind, StepState},
+    table::{StateTable, Step, StepKind, StepState, one_line},
     timeline::is_full_sha,
     utc_now,
 };
@@ -255,10 +255,18 @@ fn record_anew(
             kept.restore(&mut handback);
         }
     }
-    let shown = given.owner.verdict == Verdict::Merged && !saved;
-    let unread = if shown {
+    let merged = given.owner.verdict == Verdict::Merged;
+    let claimed = !merged && recording::merged_elsewhere(&handback).is_some();
+    let shown = (merged || claimed) && !saved;
+    let unread = if shown && merged {
         held_to_forge(run, row, dir, &mut handback)?
     } else {
+        if shown {
+            with_forge(&run.epic(), async |forge, _| {
+                claim_judged(forge, row, &mut handback).await;
+                Ok(())
+            })?;
+        }
         None
     };
     let identity = Identity {
@@ -371,10 +379,20 @@ async fn shown_merged(
 ) -> Result<(), Stop> {
     let name = &row.name;
     let (prs, heads) = (handback.owner.mr.clone(), handback.owner.head.clone());
-    let files = round_inputs::trusted(dir).map_err(Stop::Failed)?;
+    let files = round_inputs::verified(forge, run, name, dir, &prs)
+        .await
+        .map_err(Stop::Failed)?;
     let (changes, _) = reviewing::current(forge, &prs)
         .await
         .map_err(Stop::Failed)?;
+    for change in &changes {
+        if let Some(why) = round_inputs::foreign(forge, run, name, dir, &files, change)
+            .await
+            .map_err(Stop::Failed)?
+        {
+            return Err(Stop::Refused(why));
+        }
+    }
     let complete = round_inputs::complete(forge, run, name, dir, &files)
         .await
         .map_err(Stop::Failed)?;
@@ -384,12 +402,6 @@ async fn shown_merged(
         )));
     }
     for change in &changes {
-        if let Some(why) = round_inputs::foreign(forge, run, name, dir, &files, change)
-            .await
-            .map_err(Stop::Failed)?
-        {
-            return Err(Stop::Refused(why));
-        }
         if change.state != ChangeState::Merged {
             return Err(Stop::Refused(format!("{} is not merged", change.reference)));
         }
@@ -405,6 +417,10 @@ async fn shown_merged(
         })?);
     }
     handback.owner.merged = commits;
+    if recording::merged_elsewhere(handback).is_some() {
+        // What the forge shows below stands in its place.
+        handback.owner.landing = None;
+    }
     let step = step_prs(&prs, &heads);
     for (index, (change, agreed)) in changes.iter().zip(&heads).enumerate() {
         let (pr, head) = (&prs[index], &change.head);
@@ -420,6 +436,50 @@ async fn shown_merged(
         }
     }
     Ok(())
+}
+
+/// Hold an `agreed` hand-back's landing that ended on a merge at another head
+/// to the forge (#9788): only what the forge shows is noted, and asked about.
+/// A claim it does not bear out is dropped, and one that can't be judged is
+/// kept as not compared, for the next landing.
+async fn claim_judged(forge: &dyn RunForge, row: &Step, handback: &mut OwnerHandbackV2) {
+    let Some(claim) = recording::merged_elsewhere(handback) else {
+        return;
+    };
+    let owner = &mut handback.owner;
+    let landing = owner.landing.take();
+    let Some(index) = owner.mr.iter().position(|pr| *pr == claim.pr) else {
+        return;
+    };
+    let (pr, Some(agreed)) = (&claim.pr, owner.head.get(index)) else {
+        return;
+    };
+    let change = match forge.read_change(pr).await {
+        Ok(change) => change,
+        Err(error) => {
+            owner.landing = match claim.standing {
+                Standing::Uncompared => landing,
+                _ => Some(format!(
+                    "blocked {}",
+                    elsewhere::uncompared(pr, &claim.head, agreed, &one_line(&error.to_string()))
+                )),
+            };
+            return;
+        }
+    };
+    if change.state != ChangeState::Merged {
+        return;
+    }
+    let step = step_prs(&owner.mr, &owner.head);
+    let merge = (pr.as_str(), agreed.as_str(), change.head.as_str());
+    if let Some(why) = elsewhere::unresolved(forge, &step, &row.note, merge).await {
+        owner.landing = Some(format!("blocked {why}"));
+        let commit = change.merge_commit.filter(|sha| is_full_sha(sha));
+        owner.merged = vec!["-".to_owned(); owner.mr.len()];
+        if let Some(commit) = commit {
+            owner.merged[index] = commit;
+        }
+    }
 }
 
 /// The `left` of a `merged`, `review-required` or `agreed` hand-back.

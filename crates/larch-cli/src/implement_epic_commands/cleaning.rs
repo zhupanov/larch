@@ -284,12 +284,8 @@ fn tree_bytes(path: &Path) -> u64 {
 }
 
 /// Why a directory with no `.git` that can be read is kept: it holds anything
-/// but build output cargo marked. `None` for one that doesn't, and for an entry
-/// that is no directory, a symlink among them.
+/// but build output cargo marked. `None` for one that doesn't.
 fn unknown_work(clone: &Path) -> Option<String> {
-    if !fs::symlink_metadata(clone).is_ok_and(|meta| meta.file_type().is_dir()) {
-        return None;
-    }
     let names: Result<Vec<_>, _> = fs::read_dir(clone).and_then(|entries| {
         entries
             .map(|entry| entry.map(|entry| entry.file_name()))
@@ -321,27 +317,34 @@ fn held(
     Ok(false)
 }
 
-/// The tags of a clone none of whose saved tips is their commit: each with its
-/// own object, which an annotated tag has beside its commit's.
+/// What a clone names that none of its saved tips holds yet: HEAD and its
+/// branches, and the tags whose commit is no saved tip, each with its own
+/// object, which an annotated tag has beside its commit's.
 #[derive(Default)]
-struct OpenTags {
+struct OpenTips {
     saved: Vec<ObjectId>,
+    /// Name and commit.
+    tips: Vec<(String, ObjectId)>,
     /// Name, object and commit.
     tags: Vec<(String, ObjectId, ObjectId)>,
 }
 
 /// The first look at the clone at `clone` for work found nowhere else (#9788):
-/// a change not committed, or a commit on none of the remote branches as last
-/// fetched nor under a head in `pushed`. The tags it leaves are still to be
-/// looked at.
+/// a change not committed. It leaves the commits on none of the remote branches
+/// as last fetched nor under a head in `pushed`, which a tag of the remote's
+/// may hold. An entry that is no directory, a symlink among them, is no clone,
+/// and what it leads to is not looked at.
 ///
 /// # Errors
 /// Why the clone is kept: what it holds, or that git can't tell.
-fn unsaved(clone: &Path, pushed: &[String]) -> Result<OpenTags, String> {
-    if fs::symlink_metadata(clone.join(".git")).is_err() {
-        return unknown_work(clone).map_or_else(|| Ok(OpenTags::default()), Err);
+fn unsaved(clone: &Path, pushed: &[String]) -> Result<OpenTips, String> {
+    if !fs::symlink_metadata(clone).is_ok_and(|meta| meta.file_type().is_dir()) {
+        return Ok(OpenTips::default());
     }
-    let read = || -> Result<Result<OpenTags, String>, RepositoryError> {
+    if fs::symlink_metadata(clone.join(".git")).is_err() {
+        return unknown_work(clone).map_or_else(|| Ok(OpenTips::default()), Err);
+    }
+    let read = || -> Result<Result<OpenTips, String>, RepositoryError> {
         let repository = GixRepository::open(clone)?;
         let status = repository.status(&StatusOptions::default())?;
         if !(status.tree_to_index.is_empty()
@@ -393,12 +396,17 @@ fn unsaved(clone: &Path, pushed: &[String]) -> Result<OpenTags, String> {
             Err(_) if references.is_empty() => {}
             Err(error) => return Err(error),
         }
+        let mut open = Vec::new();
         for (name, tip) in tips {
             if !held(&repository, &tip, &saved)? {
-                return Ok(Err(format!("commits not pushed on {name}")));
+                open.push((name, tip));
             }
         }
-        Ok(Ok(OpenTags { saved, tags }))
+        Ok(Ok(OpenTips {
+            saved,
+            tips: open,
+            tags,
+        }))
     };
     read().unwrap_or_else(|error| Err(unread(&error)))
 }
@@ -437,26 +445,35 @@ async fn remote_tags(clone: &Path) -> Result<BTreeSet<String>, String> {
     Ok(tags)
 }
 
-/// Why the clone at `clone` is kept: work found nowhere else ([`unsaved`]), or
-/// a tag of its own whose commit is. A tag that a remote has too is none.
+/// Why the clone at `clone` is kept: work found nowhere else ([`unsaved`]). A
+/// commit under a tag that a remote has too is not the clone's own.
 async fn own_work(clone: &Path, pushed: &[String]) -> Option<String> {
     let mut open = match unsaved(clone, pushed) {
-        Ok(open) if open.tags.is_empty() => return None,
+        Ok(open) if open.tags.is_empty() => {
+            let (name, _) = open.tips.first()?;
+            return Some(format!("commits not pushed on {name}"));
+        }
         Ok(open) => open,
         Err(why) => return Some(why),
     };
     let unlisted = match remote_tags(clone).await {
         Ok(there) => {
-            open.tags.retain(|(name, object, _)| {
-                !there.contains(&format!("{}\t{name}", object.to_hex()))
-            });
+            let (theirs, own): (Vec<_>, Vec<_>) = std::mem::take(&mut open.tags)
+                .into_iter()
+                .partition(|(name, object, _)| {
+                    there.contains(&format!("{}\t{name}", object.to_hex()))
+                });
+            open.tags = own;
+            open.saved.extend(theirs.into_iter().map(|(_, _, tip)| tip));
             String::new()
         }
         Err(why) => format!(", and its remotes' tags can't be read: {why}"),
     };
     let first = || -> Result<Option<String>, RepositoryError> {
         let repository = GixRepository::open(clone)?;
-        for (name, _, tip) in &open.tags {
+        let tags = open.tags.iter().map(|(name, _, tip)| (name, tip));
+        let tips = open.tips.iter().map(|(name, tip)| (name, tip));
+        for (name, tip) in tips.chain(tags) {
             if !held(&repository, tip, &open.saved)? {
                 return Ok(Some(format!("commits not pushed on {name}{unlisted}")));
             }
@@ -549,7 +566,7 @@ async fn merged_heads(
         ));
     }
     let dir = run.step_dir(name)?;
-    let files = round_inputs::trusted(&dir)?;
+    let files = round_inputs::verified(forge, run, name, &dir, given).await?;
     let mut prs = round_inputs::complete(forge, run, name, &dir, &files).await?;
     let recorded = !prs.is_empty();
     let set: BTreeSet<&String> = given.iter().collect();
@@ -567,7 +584,7 @@ async fn merged_heads(
         prs = given.to_vec();
     }
     if prs.is_empty() {
-        if row.state == StepState::Done {
+        if row.state == StepState::Done && round_inputs::known(run, name, &files)?.is_empty() {
             return Ok(Vec::new());
         }
         return Err(format!("`{name}` is {} with no PR", row.state));
