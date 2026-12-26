@@ -7,7 +7,9 @@ use super::{
     binding::with_forge,
     checkpoint::marked_by_run,
     finding::{a_child, adopt},
-    read_optional_file, write_atomic,
+    read_optional_file,
+    recording::StateLock,
+    write_atomic,
 };
 use larch_core::implement_epic::{
     forge::{AccessTier, Issue, Parent, RunForge},
@@ -151,6 +153,7 @@ async fn record(forge: &dyn RunForge, run: &Run, dir: &Path, name: &str, checked
         lines.extend(found_and_adopted(forge, run, name, &filed, how == "filed").await?);
         issues.push(Some(filed));
     }
+    let _lock = StateLock::take(run, name)?;
     let mut table = run.table()?;
     lines.extend(split::change_table(
         &mut table,

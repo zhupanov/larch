@@ -7,6 +7,7 @@
 //! replaced by the session cannot lose it.
 
 use super::super::table::{StateTable, Step, StepKind, StepState};
+use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
 
 /// A step's record of who holds the rest of its issue: `<text>\t<steps>`.
@@ -19,6 +20,44 @@ pub enum Holders {
     Linked(Vec<String>),
     /// No step holds it: the session adds this one.
     Add(String),
+}
+
+/// A step that a recording left the rest of the issue to, and why it holds
+/// it: a run again checks the step by this, not by the note, which names it
+/// by then.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase", tag = "kind")]
+pub enum Chosen {
+    /// The step the session is to add on the issue.
+    Proposed { step: String },
+    /// A step that was on the issue already.
+    Sibling { step: String },
+    /// A split part, with the issue it was on.
+    Part { step: String, issue: Option<String> },
+}
+
+impl Chosen {
+    /// The step's name.
+    #[must_use]
+    pub fn step(&self) -> &str {
+        match self {
+            Self::Proposed { step } | Self::Sibling { step } | Self::Part { step, .. } => step,
+        }
+    }
+
+    /// Whether the step, in `table`, still holds the rest of `issue`.
+    fn holds(&self, table: &StateTable, issue: &str) -> bool {
+        table.get(self.step()).is_some_and(|row| match self {
+            Self::Proposed { .. } | Self::Sibling { .. } => on_issue(row, issue),
+            Self::Part { issue, .. } => row.issue == *issue,
+        })
+    }
+}
+
+/// The names of the steps `chosen`.
+#[must_use]
+pub fn names(chosen: &[Chosen]) -> Vec<String> {
+    chosen.iter().map(|kept| kept.step().to_owned()).collect()
 }
 
 /// `text` with tabs and line breaks as spaces, as `left.tsv` and the note
@@ -197,8 +236,9 @@ pub fn noted(note: &str, text: &str, steps: &[String]) -> Option<String> {
 }
 
 /// Link `name`'s `left` to the steps that hold the rest, or name the step
-/// the session adds, and note it in the step's row once. Gives the session's
-/// line and the steps `left.tsv` records for the text.
+/// the session adds, and note it in the step's row once.
+///
+/// Gives the session's line and the steps chosen, which `left.tsv` records for the text.
 ///
 /// # Errors
 /// Names a step the table does not hold, or one with no issue.
@@ -207,18 +247,63 @@ pub fn link(
     name: &str,
     text: &str,
     recorded: Option<&[String]>,
-) -> Result<(String, Vec<String>), String> {
+) -> Result<(String, Vec<Chosen>), String> {
     let issue = issue_of(table, name)?.to_owned();
     let found = holders(table, name, recorded)?;
-    let steps = match &found {
-        Holders::Linked(steps) => steps.clone(),
-        Holders::Add(new) => vec![new.clone()],
+    let chosen: Vec<Chosen> = match &found {
+        Holders::Linked(steps) => steps
+            .iter()
+            .filter_map(|step| table.get(step))
+            .map(|row| {
+                let step = row.name.clone();
+                if on_issue(row, &issue) {
+                    Chosen::Sibling { step }
+                } else {
+                    let issue = row.issue.clone();
+                    Chosen::Part { step, issue }
+                }
+            })
+            .collect(),
+        Holders::Add(new) => vec![Chosen::Proposed { step: new.clone() }],
+    };
+    let row = table.get_mut(name)?;
+    if let Some(note) = noted(&row.note, text, &names(&chosen)) {
+        row.note = note;
+    }
+    Ok((line(&found, &issue, name, text), chosen))
+}
+
+/// [`link`] again for a recording that has `chosen` its steps already,
+/// whatever the state and the step's note hold by now: the steps on the issue
+/// or its split parts, or the one still to add.
+///
+/// # Errors
+/// Refuses when a chosen step is gone or now on another issue, or as [`link`].
+pub fn link_again(
+    table: &mut StateTable,
+    name: &str,
+    text: &str,
+    chosen: &[Chosen],
+) -> Result<String, String> {
+    let issue = issue_of(table, name)?.to_owned();
+    let steps = names(chosen);
+    let found = match chosen {
+        [Chosen::Proposed { step }] if table.get(step).is_none() => Holders::Add(step.clone()),
+        _ => {
+            if let Some(lost) = chosen.iter().find(|kept| !kept.holds(table, &issue)) {
+                return Err(format!(
+                    "the recording left the rest of {issue} to step {}, which does not hold it now: undo that change, then run record again",
+                    lost.step()
+                ));
+            }
+            Holders::Linked(steps.clone())
+        }
     };
     let row = table.get_mut(name)?;
     if let Some(note) = noted(&row.note, text, &steps) {
         row.note = note;
     }
-    Ok((line(&found, &issue, name, text), steps))
+    Ok(line(&found, &issue, name, text))
 }
 
 /// On a replay: the `remainder add` line again, while nothing holds the rest.

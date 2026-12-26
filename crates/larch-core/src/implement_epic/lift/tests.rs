@@ -192,6 +192,12 @@ mod lift_tests {
             with_note("risk: hard; approvals bypassed x", added),
             "risk: hard; approvals bypassed x"
         );
+        let followed = "approvals bypassed x; left: the docs, in step s2";
+        assert_eq!(with_note(followed, added), followed);
+        assert_eq!(
+            with_note("approvals bypassed xy", added),
+            "approvals bypassed xy; approvals bypassed x"
+        );
     }
 }
 

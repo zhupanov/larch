@@ -71,6 +71,7 @@ pub fn finished(kind: ForgeKind) -> Harness {
     );
     let scheduled = next(Inputs {
         recovering: &[],
+        unfinished: &[],
         table,
         waiting: &read.state.waiting,
         running: &[],

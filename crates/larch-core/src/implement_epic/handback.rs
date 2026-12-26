@@ -524,6 +524,7 @@ pub mod fixer;
 pub mod recording;
 pub mod remainder;
 pub mod reply;
+pub mod unfinished;
 pub mod v2;
 
 #[cfg(test)]
