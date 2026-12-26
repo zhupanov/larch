@@ -6,7 +6,7 @@ use super::{
     binding::{Pace, with_forge},
     landing::ci_wait_for,
     recording::CheckedResult,
-    round_files::write_durable,
+    restricting::{self, changed},
     steps::{add_question, step_local, step_op, step_status},
 };
 use crate::child_process::bounded_request_in;
@@ -20,7 +20,6 @@ use larch_adapters::{
 use larch_core::{
     ExternalProcessRunner as _, ExternalProgram, FormatterProgram, RepositoryRead as _, Revision,
     implement_epic::{
-        agreement::RECHECK_FILE,
         authority,
         chore::{self, Action, Attempt, BranchFact, Fact},
         ci::CiVerdict,
@@ -29,8 +28,7 @@ use larch_core::{
         },
         last_line,
         ops::{ChildStatus, Op},
-        read_optional,
-        reformat::{self, Command, Verdict},
+        reformat::{self, Command, Recheck, Verdict},
         table::{StepKind, StepState, project_of, reference_parts},
     },
 };
@@ -62,6 +60,15 @@ pub enum MergedTarget {
     Moved(String),
 }
 
+/// How a PR's head compares with what the formatters make of its merge base.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Compared {
+    /// The paths that differ, a rename's old and new one both.
+    pub paths: Vec<String>,
+    /// [`reformat::rest`] of the formatters' tree without them.
+    pub rest: String,
+}
+
 /// Work in private clones.
 pub trait Workspace: Send + Sync {
     /// Clone `branch` from `source_url`, check that it is at `head`, merge
@@ -90,15 +97,15 @@ pub trait Workspace: Send + Sync {
         branch: &'a str,
         commands: &'a [Command],
     ) -> LocalFuture<'a, Formatted>;
-    /// Run the formatters on `merge_base` and list the paths whose result
-    /// differs from `head`'s tree.
+    /// Run the formatters on `merge_base` and compare the result with `head`'s
+    /// tree.
     fn recheck<'a>(
         &'a self,
         clone_url: &'a str,
         merge_base: &'a str,
         head: &'a str,
         commands: &'a [Command],
-    ) -> LocalFuture<'a, Vec<String>>;
+    ) -> LocalFuture<'a, Compared>;
 }
 
 /// The real workspace: `git` and the formatters in a temporary clone.
@@ -270,18 +277,18 @@ impl Clone {
             .collect())
     }
 
-    async fn staged_against(&self, head: Option<&str>, numstat: bool) -> Result<String, String> {
+    async fn staged_numstat(&self) -> Result<String, String> {
         let request = ExactDiffRequest {
             cached: true,
             binary: false,
             no_ext_diff: true,
-            numstat_z_rename_50: numstat,
+            numstat_z_rename_50: true,
             unified_context: None,
-            name_only: !numstat,
+            name_only: false,
             name_status: false,
             quiet: false,
             exit_code: false,
-            base: head.map(reference).transpose()?,
+            base: None,
             head: None,
             paths: Vec::new(),
         };
@@ -293,7 +300,7 @@ impl Clone {
         Ok(String::from_utf8_lossy(result.output().stdout()).into_owned())
     }
 
-    async fn commit_and_push(&self, branch: &str, message: &str) -> Result<(), String> {
+    async fn commit(&self, message: &str) -> Result<(), String> {
         let commit = CommitRequest {
             message: Some(CommitMessage::Literal(message.into())),
             amend: false,
@@ -308,7 +315,7 @@ impl Clone {
             .commit(commit, &self.cancellation)
             .await
             .map_err(git_error)?;
-        self.push(branch).await
+        Ok(())
     }
 
     /// The commit `HEAD` names.
@@ -614,11 +621,12 @@ impl Workspace for GitWorkspace {
                 .await?;
             clone.run_formatters(commands).await?;
             clone.stage().await?;
-            let (files, lines) = numstat_counts(&clone.staged_against(None, true).await?);
+            let (files, lines) = numstat_counts(&clone.staged_numstat().await?);
             if files == 0 {
                 return Ok(Formatted::default());
             }
-            clone.commit_and_push(branch, "Run the formatters").await?;
+            clone.commit("Run the formatters").await?;
+            clone.push(branch).await?;
             Ok(Formatted {
                 changed: true,
                 files,
@@ -634,18 +642,27 @@ impl Workspace for GitWorkspace {
         merge_base: &'a str,
         head: &'a str,
         commands: &'a [Command],
-    ) -> LocalFuture<'a, Vec<String>> {
+    ) -> LocalFuture<'a, Compared> {
         Box::pin(async move {
             let clone = Clone::new(clone_url).await?;
             clone.checkout(merge_base, None).await?;
             clone.run_formatters(commands).await?;
             clone.stage().await?;
-            let names = clone.staged_against(Some(head), false).await?;
-            Ok(names
-                .lines()
-                .filter(|line| !line.is_empty())
-                .map(str::to_owned)
-                .collect())
+            // The formatters' tree, as a commit of this clone alone.
+            if !clone.staged_numstat().await?.is_empty() {
+                clone.set_config("commit.gpgsign", "false").await?;
+                clone.set_config("core.hooksPath", "/dev/null").await?;
+                clone.commit("Run the formatters").await?;
+            }
+            let made = changed(&clone.dir, merge_base, &clone.head()?)?;
+            let given = changed(&clone.dir, merge_base, head)?;
+            let paths = reformat::differing(&made, &given)
+                .into_iter()
+                .map(|path| String::from_utf8(path.to_vec()))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|_| "a path that differs is no UTF-8".to_owned())?;
+            let rest = reformat::rest(&made, &paths);
+            Ok(Compared { paths, rest })
         })
     }
 }
@@ -969,8 +986,8 @@ pub async fn reformat_make(
 
 /// Check a reformat step's PR, read once as `change` (section 3, Reformat steps, `check`):
 /// re-run the formatters on that read's merge base and compare the result
-/// with its head's tree. Other paths changed
-/// go into the step's [`RECHECK_FILE`], which nothing else writes.
+/// with its head's tree. A match, and other paths changed, go into the step's
+/// [`RECHECK_FILE`](larch_core::implement_epic::agreement::RECHECK_FILE).
 ///
 /// # Errors
 /// Fails on a forge or file error.
@@ -1027,11 +1044,11 @@ pub async fn reformat_recheck(
     ];
     let (pipeline, short) = reformat_ci(forge, pace, run, &pr, &change.head).await?;
     lines.push(pipeline);
-    let paths = match workspace
+    let Compared { paths, rest } = match workspace
         .recheck(&settings.clone_url, &merge_base, &change.head, &commands)
         .await
     {
-        Ok(paths) => paths,
+        Ok(compared) => compared,
         Err(why) => {
             return Ok([
                 lines,
@@ -1041,7 +1058,19 @@ pub async fn reformat_recheck(
         }
     };
     lines.extend(paths.iter().map(|path| format!("beyond {path}")));
-    let verdict = if !paths.is_empty() {
+    let recheck = Recheck {
+        step: name.to_owned(),
+        pr: pr.clone(),
+        head: change.head.clone(),
+        target: change.base,
+        base: merge_base,
+        commands: reformat::instructions(&commands),
+        rest,
+        paths: paths.clone(),
+    };
+    let verdict = if !reformat::listable(&paths) {
+        Verdict::Full("check differs in paths that can't be listed".to_owned())
+    } else if !paths.is_empty() {
         Verdict::Differs {
             pr,
             head: change.head,
@@ -1055,27 +1084,11 @@ pub async fn reformat_recheck(
             head: change.head,
         }
     };
-    if matches!(verdict, Verdict::Differs { .. }) {
-        keep_recheck(run, name, &verdict.line())?;
+    if !matches!(verdict, Verdict::Full(_)) {
+        restricting::keep(&run.step_dir(name)?, &recheck)?;
     }
     lines.push(verdict.line());
     Ok(lines)
-}
-
-/// Add a recheck's `differs` line to the step's [`RECHECK_FILE`], once: what
-/// shows, at the `reviewed` gate, which paths a review at that head owes.
-fn keep_recheck(run: &Run, name: &str, line: &str) -> Result<(), String> {
-    let dir = run.step_dir(name)?;
-    let had = read_optional(&dir.join(RECHECK_FILE))?.unwrap_or_default();
-    if had.lines().any(|kept| kept == line) {
-        return Ok(());
-    }
-    write_durable(
-        &dir,
-        RECHECK_FILE,
-        format!("{had}{line}\n").as_bytes(),
-        None,
-    )
 }
 
 /// Record a reformat verdict (section 3, Reformat steps): a match with green CI is agreed
@@ -1110,15 +1123,23 @@ pub async fn reformat_settle_checked(
         step.mr = vec![(*pr).to_owned()];
         step.head = vec![(*head).to_owned()];
     }
+    // An agreed step is checked again when its landing finds no proof.
+    let fresh = matches!(step.state, StepState::Todo | StepState::Doing);
     match verdict {
         Verdict::Match { .. } if green => {
             run.save_table(&table)?;
-            let (_, started) = step_local(run, &lock, name, &Op::Start)?;
+            let started = if fresh {
+                Some(step_local(run, &lock, name, &Op::Start)?.1)
+            } else {
+                None
+            };
             step_local(run, &lock, name, &Op::Review)?;
             let (line, effect) = step_local(run, &lock, name, &Op::Agreed)?;
             drop(lock);
             // The child's status is written; only the last move is printed.
-            step_status(forge, started).await;
+            if let Some(started) = started {
+                step_status(forge, started).await;
+            }
             let mut lines = vec![line];
             lines.extend(step_status(forge, effect).await);
             lines.push(format!("next land {name}"));
@@ -1129,19 +1150,31 @@ pub async fn reformat_settle_checked(
             Ok(vec![format!("next check {name}")])
         }
         other => {
-            let why = match &other {
-                Verdict::Differs { paths, .. } => format!("check differs in {}", paths.join(", ")),
-                Verdict::Full(why) => why.clone(),
-                _ => "no green CI".to_owned(),
+            let (why, note) = match &other {
+                Verdict::Differs { paths, .. } => (
+                    format!("check differs in {}", paths.join(", ")),
+                    reformat::paths_note(paths),
+                ),
+                Verdict::Full(why) => (why.clone(), reformat::failed_note(why)),
+                _ => {
+                    let why = "no green CI".to_owned();
+                    let note = reformat::failed_note(&why);
+                    (why, note)
+                }
             };
             step.kind = StepKind::Issue;
-            step.note = reformat::fallback_note(&why);
+            step.note = note;
             let has_pr = !step.mr.is_empty();
+            if !has_pr {
+                // `step start` left it `doing`, which no agent would pick up.
+                step.state = StepState::Todo;
+            }
             run.save_table(&table)?;
             let mut lines = Vec::new();
             let mut effects = Vec::new();
             if has_pr {
-                for op in [Op::Start, Op::Review] {
+                let ops = [Op::Start, Op::Review];
+                for op in ops.into_iter().skip(usize::from(!fresh)) {
                     effects.push(step_local(run, &lock, name, &op)?);
                 }
             }

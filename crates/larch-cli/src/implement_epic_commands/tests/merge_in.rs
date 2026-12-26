@@ -4,7 +4,8 @@
 mod merge_in_tests {
     use super::super::{World, block_on, names};
     use crate::implement_epic_commands::scripted::{
-        LocalFuture, MergeInFailure, MergedTarget, Workspace, merge_target, merge_target_in,
+        Compared, LocalFuture, MergeInFailure, MergedTarget, Workspace, merge_target,
+        merge_target_in,
     };
     use larch_core::implement_epic::{
         forge::{ForgeKind, SourceClone},
@@ -68,7 +69,7 @@ mod merge_in_tests {
             _: &'a str,
             _: &'a str,
             _: &'a [Command],
-        ) -> LocalFuture<'a, Vec<String>> {
+        ) -> LocalFuture<'a, Compared> {
             Box::pin(std::future::ready(Err("unused".to_owned())))
         }
     }

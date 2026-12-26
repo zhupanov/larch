@@ -14,6 +14,7 @@ mod review_cli_tests {
             carrying,
             clone::clone_step,
             outstanding::settle,
+            restricting,
             review_cli::{CallSetup, review_cli, review_cli_verb},
             reviewing::reviewed,
             round_files::{round_adopt, round_fetch, round_post, round_review, write_carried},
@@ -26,6 +27,7 @@ mod review_cli_tests {
         ChildEnvironment,
         gitlab::{GitLabHost, GitLabProjectPath},
         implement_epic::{
+            agreement::RECHECK_FILE,
             cost::{
                 Pricing,
                 cli::{parse_usage, total_file_name, total_line},
@@ -34,6 +36,7 @@ mod review_cli_tests {
             forge::{Branch, ChangeState, Comment, FailureKind, ForgeKind},
             inputs,
             panel_pins::{PanelPins, Role},
+            reformat::{self, Recheck},
             rounds,
             settings::cli_limits,
             staging::{MERGED_LINE, prompt},
@@ -641,8 +644,7 @@ fi
     }
 
     /// Acceptance 3 and 6: a check stages its findings, answers, fix
-    /// patches and `highest`; `--paths` limits the patches and adds the
-    /// whole diff's short statistics.
+    /// patches and `highest`.
     #[test]
     fn a_check_stages_the_findings_checked_their_answers_and_the_fix() {
         for kind in KINDS {
@@ -675,7 +677,6 @@ fi
             args.answers = Some(answers);
             args.only = Some("2,7".to_owned());
             args.before = Some(format!("{},{before}", setup.head("low")));
-            args.paths = Some("up.txt,low.txt".to_owned());
             setup.call(&args).expect("check");
             let dir = stage(&clone, "review-check-2-codex-1");
             assert_eq!(
@@ -684,9 +685,7 @@ fi
                     "answers.md",
                     "brief.md",
                     "diff-1.patch",
-                    "diff-1.stat",
                     "diff-2.patch",
-                    "diff-2.stat",
                     "findings.md",
                     "fix-1.patch",
                     "fix-2.patch",
@@ -713,25 +712,172 @@ fi
                 "the triage's 9; this round's 30 left out"
             );
             let fix = read(&dir, "fix-2.patch");
-            assert!(fix.contains("+fixed") && !fix.contains("fix.txt"), "{fix}");
+            assert!(fix.contains("+fixed") && fix.contains("fix.txt"), "{fix}");
             assert!(!fix.contains("other.txt"), "{fix}");
             assert_eq!(read(&dir, "fix-1.patch"), "");
             let up = read(&dir, "diff-2.patch");
-            assert!(up.contains("up.txt") && !up.contains("other.txt") && !up.contains("fix.txt"));
-            assert_eq!(
-                read(&dir, "diff-2.stat"),
-                " 3 files changed, 4 insertions(+)\n",
-                "the whole diff's counts"
+            for path in ["up.txt", "other.txt", "fix.txt"] {
+                assert!(up.contains(path), "{up}");
+            }
+        }
+    }
+
+    impl Setup {
+        /// Commit `files` to PR 1's branch and push it; the new head.
+        fn push_low(&self, files: &[(&str, &str)]) -> String {
+            git(&self.source, &["checkout", "--quiet", "low"]);
+            for (path, text) in files {
+                self.source.write(path, text.as_bytes()).expect("write");
+            }
+            git(&self.source, &["add", "-A"]);
+            git(&self.source, &["commit", "--quiet", "-m", "change"]);
+            git(&self.source, &["checkout", "--quiet", "main"]);
+            self.push(0, "low");
+            self.head("low")
+        }
+
+        /// The call's `--paths` is refused for `why` before its CLI starts.
+        fn limit_refused(&self, args: &ReviewCliArgs, why: &str) {
+            let _ = fs::remove_file(self.record.with_extension("started"));
+            let error = self.call(args).expect_err(why);
+            assert!(error.contains(why), "{error}");
+            assert!(error.contains("read the whole change with no --paths"));
+            assert!(!self.started());
+        }
+    }
+
+    /// The recheck of `pr`'s `head` from `base`, in `clone`, that found `paths`.
+    fn recheck_of(
+        clone: &Path,
+        (pr, base, head): (&str, &str, &str),
+        body: &str,
+        paths: &[String],
+    ) -> Recheck {
+        let made = restricting::changed(clone, base, head).expect("trees");
+        Recheck {
+            step: "s1".to_owned(),
+            pr: pr.to_owned(),
+            head: head.to_owned(),
+            target: "main".to_owned(),
+            base: base.to_owned(),
+            commands: reformat::instructions(&reformat::parse_block(body).expect("block")),
+            rest: reformat::rest(&made, paths),
+            paths: paths.to_vec(),
+        }
+    }
+
+    /// #9789: `--paths` limits a review only to what a recheck found, with the
+    /// rest at the staged head as the formatters left it, and never a fix.
+    #[test]
+    fn a_path_limit_is_proved_at_the_staged_head() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let issue = format!("{}#5", names(kind).app);
+            let body = "```reformat\nmake fmt\n```\n";
+            let state = &setup.world.forge;
+            body.clone_into(&mut state.state().issues.get_mut(&issue).expect("issue").body);
+            let write = |files: &[(&str, &str)]| setup.push_low(files);
+            let proved = write(&[
+                ("hand.txt", "by hand\n"),
+                ("[m]ore.txt", "by hand\n"),
+                ("more.txt", "formatted\n"),
+            ]);
+            let clone = setup.clone();
+            let mut two = setup.args(&clone, "review", "1");
+            two.paths = Some("hand.txt,[m]ore.txt".to_owned());
+            setup.limit_refused(&two, "the step has not one open PR");
+
+            // The step's one PR, whose recheck found two paths.
+            let mut table = setup.run.table().expect("table");
+            table.get_mut("s1").expect("s1").mr.truncate(1);
+            setup.run.save_table(&table).expect("table");
+            let pr = setup.prs[0].clone();
+            let mut args = two;
+            args.prs = Some(pr.clone());
+            let base = git(&setup.source, &["rev-parse", "main"]);
+            let paths = ["[m]ore.txt".to_owned(), "hand.txt".to_owned()];
+            let recheck = recheck_of(&clone, (&pr, &base, &proved), body, &paths);
+            let first = format!("{}\n", recheck.line());
+            // An ordinary issue has no limit, though its block and a recheck
+            // of its PR would prove these very paths.
+            setup.step_file(RECHECK_FILE, &first);
+            setup.limit_refused(&args, "the step's note is no `reformat paths:`");
+            let note = "reformat paths: hand.txt, [m]ore.txt";
+            note.clone_into(&mut table.get_mut("s1").expect("s1").note);
+            setup.run.save_table(&table).expect("table");
+            setup.step_file(RECHECK_FILE, "");
+            setup.limit_refused(&args, "no recheck of");
+            setup.step_file(RECHECK_FILE, &first);
+            args.paths = Some("hand.txt".to_owned());
+            setup.limit_refused(&args, "it leaves out [m]ore.txt");
+            args.paths = Some("hand.txt,[m]ore.txt,.".to_owned());
+            setup.limit_refused(&args, "it adds .");
+            args.paths = Some("hand.txt,[m]ore.txt".to_owned());
+            setup.call(&args).expect("review");
+            let dir = stage(&clone, "review-review-1-codex-1");
+            let diff = read(&dir, "diff-1.patch");
+            assert!(
+                diff.contains("hand.txt") && diff.contains("b/[m]ore.txt"),
+                "{diff}"
             );
-            let whole = in_clone(
-                &clone,
-                &["diff", "--shortstat", &setup.head("low"), &setup.head("up")],
+            for other in ["low.txt", "b/more.txt"] {
+                assert!(!diff.contains(other), "{diff}");
+            }
+            assert!(read(&dir, "diff-1.stat").starts_with(" 4 files changed"));
+            assert_eq!(read(&setup.dir(), RECHECK_FILE), first);
+
+            // An edit elsewhere ends the limit; the whole change shows it.
+            let edited = write(&[("low.txt", "slipped in\n")]);
+            in_clone(&clone, &["fetch", "--quiet", "origin"]);
+            let read_at = format!("heads: {proved}");
+            setup.step_file("findings-1-codex.md", &format!("{read_at}\nresult: none\n"));
+            let list = "## 1. blocking: a\nraised by: codex\n";
+            let mut check = setup.args(&clone, "check", "2");
+            check.prs = args.prs.clone();
+            check.findings = Some(findings_at(&setup.run, &read_at, list));
+            setup.step_file("answers-1.md", "## 1. fixed in abc1234\n");
+            check.answers = Some(setup.dir().join("answers-1.md"));
+            check.only = Some("1".to_owned());
+            check.before = Some(proved);
+            check.paths = args.paths.clone();
+            let elsewhere = "a path outside [m]ore.txt,hand.txt is not as the formatters leave it";
+            setup.limit_refused(&check, elsewhere);
+            check.paths = None;
+            setup.call(&check).expect("whole check");
+            let fix = read(&stage(&clone, "review-check-2-codex-1"), "fix-1.patch");
+            assert!(fix.contains("+slipped in"), "{fix}");
+
+            // Undone, the rest is proved again at the new head, and the fix
+            // patch still holds all of it.
+            let undone = write(&[("low.txt", "low.txt\n"), ("hand.txt", "better\n")]);
+            in_clone(&clone, &["fetch", "--quiet", "origin"]);
+            let open = "settled: none\nlater: none\n\n## 1. blocking: a (open after round 2)\nraised by: codex\n";
+            setup.step_file("findings-2.md", &format!("heads: {edited}\n{open}"));
+            setup.step_file("answers-2.md", "## 1. fixed in abc1234\n");
+            check.round = Some("3".to_owned());
+            check.findings = Some(setup.dir().join("findings-2.md"));
+            check.answers = Some(setup.dir().join("answers-2.md"));
+            check.before = Some(edited);
+            check.paths = args.paths.clone();
+            setup.call(&check).expect("limited check");
+            let dir = stage(&clone, "review-check-3-codex-1");
+            assert!(!read(&dir, "diff-1.patch").contains("low.txt"));
+            let fix = read(&dir, "fix-1.patch");
+            assert!(
+                fix.contains("-slipped in") && fix.contains("+better"),
+                "{fix}"
             );
-            assert_eq!(read(&dir, "diff-2.stat").trim(), whole);
-            assert_eq!(
-                read(&dir, "diff-1.stat"),
-                " 1 file changed, 1 insertion(+)\n"
-            );
+            let head = undone;
+            let second = format!("{}\n", Recheck { head, ..recheck }.line());
+            assert_eq!(read(&setup.dir(), RECHECK_FILE), first + &second);
+
+            // The block the recheck ran is the issue's no more.
+            setup
+                .world
+                .forge
+                .add_issue(&issue, "Do it", &body.replace("fmt", "format"));
+            args.round = Some("4".to_owned());
+            setup.limit_refused(&args, "is not the one the recheck ran");
         }
     }
 

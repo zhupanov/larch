@@ -8,12 +8,11 @@
 
 You fix round 1 of step s1 of epic g&1. The PRs implement issue g/app#5 of g/app (<https://forge.test/g/app#5>):
 
-- g/app!10: branch `s1-lower` into `main` at -, merged
 - g/app!11: branch `s1-upper` into `s1-lower` at 2222222222222222222222222222222222222222
 
-**The step's note**: reformat: check differs / src/a.rs
+**The step's note**: reformat paths: src/a.rs
 
-**Reformat**: the step's note starts `reformat:`, so the PR is a formatter's output plus the paths the note names. Beyond the formatters, read and change only those paths. A conflict in any other path takes the default branch's side (`git checkout --theirs -- <path>`); then run the formatters the issue's `reformat` block names, as they are, and commit their output unread, apart from your own change. Never run `git diff` or `git show` on the rest, and never read it.
+**Reformat**: a recheck showed that the PR is its issue's formatters' output but for the paths below. Beyond the formatters, read and change only those paths: a change elsewhere ends the limit, and the panel then reads the whole PR. A conflict in any other path takes the default branch's side (`git checkout --theirs -- <path>`); then run the formatters the issue's `reformat` block names, as they are, and commit their output unread, apart from your own change. Never run `git diff` or `git show` on the rest, and never read it. The paths: `src/a.rs`.
 
 You have no Agent tool: fix it yourself, in the clone at <scratch>/run/steps/s1/clones/fix-1. When that directory is empty, clone the PRs' project there as a job (below), then make each open PR's branch a local branch. When it is not, it is your owner's clone, handed to you with each open PR's branch at its head and its build output there to reuse: make no clone, delete no build output, and leave nothing running in it. Push each branch by name to its PR's source project (`git push <its remote> <branch>:<branch>`), since a stacked branch of another project has no upstream. Put no clone or build output anywhere else: everything under the step's `clones/` directory is deleted once the step merges, and the `target` of a clone you made once your hand-back is taken in. Each Bash call starts in the session's directory, not the clone, so start every call that builds, tests, lints, runs git or gh, or runs the repo's scripts with `cd <scratch>/run/steps/s1/clones/fix-1 &&` and never run one where a call starts; build output stays in the clone, with `CARGO_TARGET_DIR` unset or set to `<scratch>/run/steps/s1/clones/fix-1/target`. Keep scratch files in the clone's `.git/scratch/`, never beside the step's records in <scratch>/run/steps/s1.
 

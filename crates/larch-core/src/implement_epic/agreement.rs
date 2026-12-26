@@ -15,20 +15,23 @@ use super::handback::compiled;
 use super::inputs::{self, Inputs, PANEL, REVIEW};
 use super::migrate::version_58_rounds;
 use super::panel_pins::Role;
-use super::reformat::Verdict;
+use super::reformat::rechecks;
 use super::reviewed::{Step, heads_of, list_round, numbered_file, reviewer_file};
 use super::rounds::{after_of, finding_heading, is_check, round_of_any};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// The step directory's record of a scripted reformat's rechecks that found
-/// other paths changed: each one's own `differs <PR> <head> <paths>` line,
-/// which the recheck alone writes.
+/// The step directory's record of its scripted reformat's rechecks.
+///
+/// It holds a
+/// [`super::reformat::Recheck`] line for each that found the formatters' tree,
+/// whole or but for the paths it names. The recheck writes it, and
+/// `review-cli` once it proved the same of a later head.
 pub const RECHECK_FILE: &str = "reformat-recheck.txt";
 
 /// Whether the paths `record` limits its diffs to leave out nothing a review
 /// owes: none, or all a recheck found beyond the formatters of the step's one
-/// PR at the head the round read. Neither a note nor the caller's list shows
-/// that, and nothing shows it of another head.
+/// PR, at the head and from the base the round read. Neither a note nor the
+/// caller's list shows that, and nothing shows it of another head.
 fn whole(step: &Step<'_>, record: Option<&Inputs>) -> bool {
     let Some(record) = record.filter(|record| !record.paths.is_empty()) else {
         return true;
@@ -36,24 +39,14 @@ fn whole(step: &Step<'_>, record: Option<&Inputs>) -> bool {
     let ([pr], [read]) = (step.prs, &record.prs[..]) else {
         return false;
     };
-    let mut rechecks = step
-        .recheck
-        .unwrap_or("")
-        .lines()
-        .filter_map(Verdict::parse);
-    rechecks.any(|recheck| match recheck {
-        Verdict::Differs {
-            pr: of,
-            head,
-            paths,
-        } => {
-            of == *pr
-                && read.reference == *pr
-                && head.eq_ignore_ascii_case(&read.head)
-                && !paths.is_empty()
-                && paths.iter().all(|path| record.paths.contains(path))
-        }
-        _ => false,
+    let mut found = rechecks(step.recheck.unwrap_or(""), step.name, pr);
+    found.any(|recheck| {
+        read.reference == *pr
+            && recheck.head.eq_ignore_ascii_case(&read.head)
+            && recheck.base.eq_ignore_ascii_case(&read.base)
+            && recheck.target == read.target
+            && !recheck.paths.is_empty()
+            && recheck.paths.iter().all(|path| record.paths.contains(path))
     })
 }
 

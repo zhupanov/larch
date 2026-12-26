@@ -22,7 +22,7 @@ use larch_core::implement_epic::{
     read_evidence,
     reviewed::{self, Resolution, Verdict},
     rounds,
-    table::{Step, StepKind},
+    table::{Step, StepKind, StepState},
 };
 use std::path::Path;
 
@@ -32,6 +32,23 @@ const BLOCKED: u8 = 4;
 /// The note of a step whose rounds an earlier larch ran.
 const NO_RECORD: &str =
     "its rounds have no inputs-<n>.md: a target changed since the review is not seen";
+
+/// Why a reformat `step` can't land `prs` at `heads`, for `land`, its check
+/// and the gate alike: its recheck and the record of it are its only gate
+/// (#9789). `None` for any other step. `step` is its row, before a caller
+/// puts what it was given in it.
+pub(super) fn replaced(step: &Step, prs: &[String], heads: &[String]) -> Option<String> {
+    let recorded = step.state == StepState::Agreed && step.mr == prs && step.head == heads;
+    (step.kind == StepKind::Reformat && !recorded).then(|| {
+        format!(
+            "{} is a reformat step, {} at [{}], and lands only agreed and at the head its recheck recorded, not at {}: land it with no --prs and --heads, or run `reformat-check` and `reformat-record` again",
+            step.name,
+            step.state,
+            step.head.join(","),
+            heads.join(",")
+        )
+    })
+}
 
 /// Judge `step` landing `heads` on `prs`. With `fetch`, a step whose files
 /// show no review, or that holds carried copies of round or session files,
@@ -50,6 +67,12 @@ pub(super) async fn gate(
     heads: &[String],
     fetch: bool,
 ) -> Result<Verdict, String> {
+    if let Some(why) = replaced(step, prs, heads) {
+        return Ok(Verdict::Blocked {
+            head: heads.join(","),
+            why,
+        });
+    }
     let dir = run.step_dir(&step.name)?;
     if fetch && step.kind == StepKind::Issue {
         let files = round_files::trusted_files(&dir, || round_files::read_carried(&dir))
@@ -216,12 +239,14 @@ type Read = (Files, Option<String>, Option<String>, Vec<String>);
 /// # Errors
 /// Names a file that is there and can't be read: it is not an absent one.
 fn inputs(step: &Step, dir: &Path) -> Result<Read, String> {
-    if step.kind != StepKind::Issue {
-        return Ok(Read::default());
+    let text = |name: &str| read_evidence(&dir.join(name));
+    match step.kind {
+        StepKind::Issue => {}
+        StepKind::Reformat => return Ok((Files::new(), None, text(RECHECK_FILE)?, Vec::new())),
+        _ => return Ok(Read::default()),
     }
     let mut files = round_files::evidence_files(dir)?;
     let strays = drop_strays(&step.name, &mut files);
-    let text = |name: &str| read_evidence(&dir.join(name));
     Ok((files, text(USAGE_FILE)?, text(RECHECK_FILE)?, strays))
 }
 
@@ -242,6 +267,7 @@ fn judged<'a>(
         heads,
         migrated,
         recheck,
+        issue: step.issue.as_deref(),
     }
 }
 

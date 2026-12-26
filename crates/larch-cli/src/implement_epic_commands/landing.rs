@@ -10,6 +10,7 @@ use super::{
     locks::{self, Taken, lock_dir, started, take, try_lock, unlock},
     read_file,
     recording::{CheckedResult, StateLock},
+    reviewing,
     scripted::{GitWorkspace, MergeInFailure, Workspace, await_head, merge_target_in},
     steps::{question_reads, step_status},
     unfinished,
@@ -1261,6 +1262,9 @@ impl Lander<'_> {
             }
             _ => return Ok(Some(Next::Again)),
         }
+        if let Some(end) = self.regate_reformat().await {
+            return Ok(Some(Next::Done(Some(end))));
+        }
         Ok(held(self.run, self.row)?.map(|end| Next::Done(Some(end))))
     }
 
@@ -2358,8 +2362,21 @@ impl Lander<'_> {
         }
     }
 
+    /// A reformat's recheck is its only review, and stands only for the merge
+    /// base it started from (#9789): its gate is asked again wherever the PR
+    /// is read, since a target taken back changes neither its name nor what a
+    /// new head seems to change. `Some` ends the landing.
+    async fn regate_reformat(&self) -> Option<Landing> {
+        if self.step.kind == StepKind::Reformat {
+            reviewed_gate(self.forge, self.run, &self.step).await
+        } else {
+            None
+        }
+    }
+
     /// What each pass on an open PR checks first: the table, and under
-    /// protocol 2 the `reviewed` gate again for a target it hasn't passed.
+    /// protocol 2 the `reviewed` gate again for a target it hasn't passed, or
+    /// for a reformat.
     async fn may_go_on(
         &self,
         attempt: &mut Attempt,
@@ -2374,6 +2391,10 @@ impl Lander<'_> {
                 return Ok(Some(end));
             }
             attempt.target = Some(change.base.clone());
+        } else if self.protocol == 2
+            && let Some(end) = self.regate_reformat().await
+        {
+            return Ok(Some(end));
         }
         Ok(None)
     }
@@ -2551,6 +2572,9 @@ pub async fn land_given(
     let given_any = given.is_some();
     if let Some((prs, heads)) = given {
         check_given(table.protocol, row.state, &row.mr, &prs, &heads)?;
+        if let Some(why) = reviewing::replaced(&row, &prs, &heads) {
+            return Err(why);
+        }
         step.mr = prs;
         step.head = heads;
     } else if step.state != StepState::Agreed {
@@ -3060,9 +3084,8 @@ pub async fn record_landing_checked(
             }
             if step.kind == StepKind::Reformat {
                 step.kind = StepKind::Issue;
-                step.note = larch_core::implement_epic::reformat::fallback_note(
-                    "conflict or red at landing",
-                );
+                step.note =
+                    larch_core::implement_epic::reformat::failed_note("conflict or red at landing");
             }
             Some(Op::Review)
         }

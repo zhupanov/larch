@@ -8,12 +8,11 @@
 
 You check the fixes of round 1 of step s1 of epic g&1, in check round 2. The PRs implement issue g/app#5 of g/app (<https://forge.test/g/app#5>):
 
-- g/app!10: branch `s1-lower` into `main` at -, merged
 - g/app!11: branch `s1-upper` into `s1-lower` at 2222222222222222222222222222222222222222
 
-**The step's note**: reformat: check differs / src/a.rs
+**The step's note**: reformat paths: src/a.rs
 
-**Reformat**: the step's note starts `reformat:`, so the PR is a formatter's output plus the paths the note names. Where `diff-<i>.stat` is staged, the diffs and fix patches hold those paths alone (staged with `--paths`), the rest only as counts in it: judge those paths, and no one reads the rest. With no such file they are whole, since nothing shows that the rest is the formatter's at this head: judge the whole change.
+**Reformat**: a recheck showed that the PR is its issue's formatters' output but for the paths below. Where `diff-<i>.stat` is staged, `diff-<i>.patch` holds those paths alone, and the rest, proved to be the formatters' at this head, only as counts in it: judge those paths, and no one reads the rest. A fix patch is always whole: judge all of it. With no such file the diffs are whole: judge the whole change. The paths: `src/a.rs`.
 
 ## What was settled
 
