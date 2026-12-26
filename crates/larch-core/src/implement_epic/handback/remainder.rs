@@ -7,7 +7,7 @@
 //! replaced by the session cannot lose it.
 
 use super::super::{
-    split::is_part_step,
+    split::noted_parts,
     table::{StateTable, Step, StepKind, StepState},
 };
 use serde::{Deserialize, Serialize};
@@ -117,33 +117,14 @@ fn issue_of<'a>(table: &'a StateTable, name: &str) -> Result<&'a str, String> {
         .ok_or_else(|| format!("`{name}` has no issue"))
 }
 
-/// The split parts a note names: the steps after `parts ` in a `split: …;
-/// parts <steps>` or `left: parts <steps>` entry, up to the next `;`.
-#[must_use]
-pub fn split_parts(note: &str) -> Vec<String> {
-    let mut parts = Vec::new();
-    for marker in ["; parts ", "left: parts "] {
-        for (at, _) in note.match_indices(marker) {
-            let rest = &note[at + marker.len()..];
-            let list = rest.split(';').next().unwrap_or(rest);
-            for part in list.split([',', ' ']).filter(|part| !part.is_empty()) {
-                if !parts.iter().any(|kept| kept == part) {
-                    parts.push(part.to_owned());
-                }
-            }
-        }
-    }
-    parts
-}
-
 /// The steps that hold the rest of `name`'s issue, in this order: the steps
 /// `recorded` for the text that are still issue steps on the issue, in any
 /// status; else every other issue step on the issue not `merged`, `done` or
 /// `dropped`, in table order; else the split parts the note names that the
 /// state has, in any status.
 ///
-/// The note also holds a hand-back's own text, which can read as a list of
-/// parts, so only a step named as a part of this step's split is one (#9922).
+/// The parts are those the split's own entry names: the note also holds each
+/// hand-back's text, which can read as a list of parts (#9922).
 fn holding(
     table: &StateTable,
     name: &str,
@@ -176,9 +157,10 @@ fn holding(
         return Ok(open);
     }
     let note = table.get(name).map_or("", |step| step.note.as_str());
-    Ok(split_parts(note)
+    Ok(noted_parts(note)
+        .unwrap_or_default()
         .into_iter()
-        .filter(|part| is_part_step(name, part) && table.get(part).is_some())
+        .filter(|part| table.get(part).is_some())
         .collect())
 }
 
