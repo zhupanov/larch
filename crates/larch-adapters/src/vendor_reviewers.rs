@@ -6,6 +6,7 @@
 
 use crate::{
     SecureTempDir, TemporaryRoot,
+    accounts::{account_decision, evidence_scope, require_vendor},
     codex_home::populate_home,
     vendor_auth::{
         CursorPreflightConfig, CursorProbeSession, CursorTokenPreread, ProbeCache,
@@ -101,16 +102,21 @@ pub async fn check_reviewers<R: ExternalProcessRunner>(
         context.user,
         ProbeTtl::from_seconds(config.ttl_seconds, config.negative_ttl_seconds),
     );
+    let decision = account_decision(context.home);
+    let scope = |program| evidence_scope(&decision, program, context.path_env);
+    let configured = |program| require_vendor(&decision, program).is_ok();
 
     let (cursor_present, cursor_probe_timed_out) =
-        if cursor_binary_found && !config.skip_cursor_probe {
+        if configured(VendorProgram::Cursor) && cursor_binary_found && !config.skip_cursor_probe {
+            let cache = cache.for_account(&scope(VendorProgram::Cursor));
             probe_cursor(runner, config, context, &cache, cancellation).await
         } else {
             (false, false)
         };
 
     let (codex_present, codex_probe_timed_out, codex_gate_detail) =
-        if codex_binary_found && !config.skip_codex_probe {
+        if configured(VendorProgram::Codex) && codex_binary_found && !config.skip_codex_probe {
+            let cache = cache.for_account(&scope(VendorProgram::Codex));
             probe_codex(runner, config, context, &cache, cancellation).await
         } else {
             (false, false, None)

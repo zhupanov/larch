@@ -32,8 +32,7 @@ use larch_adapters::{
 use larch_core::{
     AuthVerdict, ChildEnvironment, ClaudeUsageTotals, ExternalAuthVerdict, LaunchFailureInputs,
     LauncherArtifact, LauncherArtifactKind, LauncherArtifactPaths, RepositoryRead as _, SafeText,
-    VendorProgram, classify_launch_failure, emit_kv, external_auth_verdict, parse_claude_envelope,
-    parse_claude_usage,
+    VendorProgram, classify_launch_failure, emit_kv, parse_claude_envelope, parse_claude_usage,
 };
 
 use crate::external_agent::{
@@ -466,7 +465,10 @@ pub fn classify_launcher_failure(
         read_text(&artifacts.path(LauncherArtifactKind::Stderr)),
         read_text(artifacts.output()),
     ];
-    let verdict = external_auth_verdict(tool.executable(), texts.iter().map(String::as_str));
+    let verdict = larch_adapters::accounts::call_auth_verdict(
+        tool.executable(),
+        texts.iter().map(String::as_str),
+    );
     let sidecar = LauncherArtifact::present(read_text(source));
     let output = LauncherArtifact::present(read_text(artifacts.output()));
     let failure = classify_launch_failure(&LaunchFailureInputs {

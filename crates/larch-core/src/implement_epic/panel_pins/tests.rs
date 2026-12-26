@@ -223,16 +223,28 @@ mod panel_pins_tests {
 
     #[test]
     fn billing_and_report_lines() {
-        assert_eq!(Cli::Codex.billing(true), Billing::Metered);
-        assert_eq!(Cli::Codex.billing(false), Billing::Subscription);
-        assert_eq!(Cli::Cursor.billing(true), Billing::Subscription);
-        assert_eq!(Cli::Opus.billing(false), Billing::Metered);
+        assert_eq!(
+            Cli::Codex.billing(crate::accounts::AccountRoute::ApiKey),
+            Billing::Metered
+        );
+        assert_eq!(
+            Cli::Codex.billing(crate::accounts::AccountRoute::Login),
+            Billing::Subscription
+        );
+        assert_eq!(
+            Cli::Cursor.billing(crate::accounts::AccountRoute::ApiKey),
+            Billing::Subscription
+        );
+        assert_eq!(
+            Cli::Opus.billing(crate::accounts::AccountRoute::Login),
+            Billing::Metered
+        );
         let probe =
             |cli: Cli, models: &[&str], unavailable: Option<&str>, newer: &[&str]| ReviewerProbe {
                 cli,
                 models: strings(models),
                 unavailable: unavailable.map(str::to_owned),
-                billing: cli.billing(false),
+                billing: cli.billing(crate::accounts::AccountRoute::Login),
                 newer: strings(newer),
             };
         let probes = [

@@ -45,12 +45,15 @@ use super::{
 use larch_adapters::{
     CheckoutRequest, ExactDiffRequest, GitPath, GixRepository, MergeTreeRequest,
     NoopProcessObserver, TokioProcessRunner,
+    accounts::{AccountContext, AccountError, decide, key_under, require_vendor},
     runtime::Cancellation,
     vendor_reviewers::{PanelCall, PanelCallResult, run_panel_call},
 };
 use larch_core::{
-    ChildEnvironment, CodexEnvAuth, RepositoryRead as _, Revision, StatusOptions,
-    VendorSessionHandle, codex_env_auth_from_key,
+    ChildEnvironment, CodexEnvAuth, RepositoryRead as _, Revision, StatusOptions, VendorProgram,
+    VendorSessionHandle, account_vendors,
+    accounts::{AccountDecision, AccountRoute},
+    codex_env_auth_from_key,
     implement_epic::{
         calls::Calls,
         checks::checked_by,
@@ -126,12 +129,14 @@ pub fn review_cli_verb(args: &ReviewCliArgs) -> Verb {
     let lookup = |name: &str| bindings::env(name);
     let limits = cli_limits(lookup)?;
     let pins = read_pins(reviewers_setting(lookup))?;
-    let (environment, codex_env_key) = call_environment();
+    let given = call_environment();
+    require_vendor(&given.accounts, cli_of(args)?.program())?;
     let setup = CallSetup {
         pins: &pins,
         limits: &limits,
-        environment: &environment,
-        codex_env_key,
+        environment: &given.variables,
+        codex_env_key: given.codex_env_key,
+        codex_route: given.codex_route,
     };
     with_forge(&run.epic(), async |forge, _| {
         review_cli(forge, &run, args, &setup, stop_signal()).await
@@ -147,13 +152,42 @@ pub struct CallSetup<'a> {
     pub environment: &'a [(ChildEnvironment, OsString)],
     /// Codex goes through the `OPENAI_API_KEY` override.
     pub codex_env_key: bool,
+    /// How Codex signs in, which its billing follows.
+    pub codex_route: AccountRoute,
+}
+
+/// What [`call_environment`] gives a call.
+pub struct CallEnvironment {
+    pub variables: Vec<(ChildEnvironment, OsString)>,
+    pub codex_env_key: bool,
+    pub codex_route: AccountRoute,
+    /// The account decision, or why there is none: no CLI may start then.
+    pub accounts: Result<AccountDecision, AccountError>,
 }
 
 /// What a reviewer CLI's environment is made from: the caller's `PATH`,
-/// homes, locale and temporary directory, and both keys. The transport
-/// gives each process only the key its own CLI logs in by (#9785).
-pub fn call_environment() -> (Vec<(ChildEnvironment, OsString)>, bool) {
-    let environment = [
+/// homes, locale and temporary directory, and both keys where no managed
+/// account is selected. The transport gives each process only the key its own
+/// CLI logs in by (#9785).
+pub fn call_environment() -> CallEnvironment {
+    let accounts = decide(AccountContext {
+        vendors: &account_vendors(),
+        user_home: Path::new(&bindings::env_os("HOME").unwrap_or_default()),
+        variable: &bindings::env_os,
+    });
+    let key = |program| {
+        let decision = accounts.as_ref().ok()?;
+        key_under(decision, program, &bindings::env_os)
+    };
+    let codex_key = key(VendorProgram::Codex);
+    let cursor_key = key(VendorProgram::Cursor);
+    let codex_env_key = codex_env_auth_from_key(codex_key.as_deref()) == CodexEnvAuth::Include;
+    let codex_route = accounts
+        .as_ref()
+        .ok()
+        .and_then(|decision| decision.vendor(Cli::Codex.auth_tool()))
+        .map_or(AccountRoute::Unknown, |account| account.route);
+    let mut variables: Vec<_> = [
         (ChildEnvironment::Path, "PATH"),
         (ChildEnvironment::Home, "HOME"),
         (ChildEnvironment::User, "USER"),
@@ -161,15 +195,26 @@ pub fn call_environment() -> (Vec<(ChildEnvironment, OsString)>, bool) {
         (ChildEnvironment::Lang, "LANG"),
         (ChildEnvironment::LcAll, "LC_ALL"),
         (ChildEnvironment::TempDir, "TMPDIR"),
-        (ChildEnvironment::OpenAiApiKey, "OPENAI_API_KEY"),
-        (ChildEnvironment::CursorApiKey, "CURSOR_API_KEY"),
+        (ChildEnvironment::CodexHome, "CODEX_HOME"),
     ]
     .into_iter()
     .filter_map(|(key, name)| bindings::env_os(name).map(|value| (key, value)))
+    .filter(|(_, value)| !value.is_empty())
     .collect();
-    let key = larch_adapters::accounts::exported_key(larch_core::VendorProgram::Codex);
-    let codex_env_key = codex_env_auth_from_key(key.as_deref()) == CodexEnvAuth::Include;
-    (environment, codex_env_key)
+    let keys = [
+        (ChildEnvironment::OpenAiApiKey, codex_key),
+        (ChildEnvironment::CursorApiKey, cursor_key),
+    ];
+    variables.extend(
+        keys.into_iter()
+            .filter_map(|(name, key)| Some((name, OsString::from(key?)))),
+    );
+    CallEnvironment {
+        variables,
+        codex_env_key,
+        codex_route,
+        accounts,
+    }
 }
 
 /// Resolves when `TERM`, `INT` or `HUP` asks the call to stop; never when
@@ -727,7 +772,7 @@ fn start(
     setup: &CallSetup<'_>,
     staged: &Staged,
 ) -> Result<(Started, String), String> {
-    let billing = request.cli.billing(setup.codex_env_key);
+    let billing = request.cli.billing(setup.codex_route);
     let now = utc_now();
     let counted = Counted::unknown();
     let row = usage_row(request, &counted, (0, &now, &now), LOST, billing);
@@ -2402,6 +2447,7 @@ async fn call<F: Future<Output = ()>>(
         output_dir: &staged.output_dir,
         environment: setup.environment,
         codex_env_key: setup.codex_env_key,
+        codex_route: setup.codex_route,
         codex_baseline: with.codex_baseline,
     };
     run_call(&call, stop).await

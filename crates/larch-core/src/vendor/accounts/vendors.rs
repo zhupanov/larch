@@ -76,6 +76,11 @@ impl AccountVendor for ClaudeAccounts {
         AccountRoute::Unknown
     }
 
+    fn metered(&self, _route: AccountRoute) -> bool {
+        // larch prices every Claude call at list prices.
+        true
+    }
+
     fn excluded_environment(&self) -> &'static [&'static str] {
         &[
             env::ANTHROPIC_API_KEY,
@@ -309,6 +314,11 @@ impl AccountVendor for CursorAccounts {
         } else {
             AccountRoute::Unknown
         }
+    }
+
+    fn metered(&self, _route: AccountRoute) -> bool {
+        // Cursor accounts for a key's use in its plan, as for a login's.
+        false
     }
 
     fn excluded_environment(&self) -> &'static [&'static str] {

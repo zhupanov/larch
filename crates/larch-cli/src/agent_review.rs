@@ -36,8 +36,8 @@ use larch_core::{
     LaunchFailureInputs, LauncherArtifact, LauncherArtifactKind, LauncherArtifactPaths, ModelTool,
     REVIEW_MAX_TRANSIENT_RETRIES, ResearchOutputValidator, SpecialistRenderPort,
     VendorLaunchRequest, VendorProgram, cursor_child_environment, cursor_launch_jitter_ms,
-    cursor_normalize_no_issues, effective_review_token_cap, emit_kv, external_auth_verdict,
-    is_cursor_empty_result, is_quota_failure, is_transient_infra_failure, json_usage_number,
+    cursor_normalize_no_issues, effective_review_token_cap, emit_kv, is_cursor_empty_result,
+    is_quota_failure, is_transient_infra_failure, json_usage_number,
     plan_capture_cursor_dirty_baseline, plan_cursor_result_write, read_codex_prompt_sentinel,
     render_cap_hit_artifacts, render_codex_prompt_sidecar, render_preflight_bundle,
     render_unknown_dirty_tree, resolve_model_args, review_retry_delay_secs,
@@ -1530,7 +1530,10 @@ fn run_review_retries(request: &ReviewRetryRequest<'_>) -> RetryOutcome {
                 artifacts.read(output),
             ]
         };
-        let verdict = external_auth_verdict(tool.as_str(), auth_paths.iter().map(String::as_str));
+        let verdict = larch_adapters::accounts::call_auth_verdict(
+            tool.as_str(),
+            auth_paths.iter().map(String::as_str),
+        );
         let quota_paths = if tool == ReviewTool::Codex {
             vec![
                 artifact_from_path(artifacts, &sidecar),
@@ -1931,7 +1934,10 @@ fn classify_failure(
         artifacts.read(&artifacts.path(LauncherArtifactKind::Events)),
         artifacts.read(artifacts.output()),
     ];
-    let verdict = external_auth_verdict(tool.as_str(), auth_paths.iter().map(String::as_str));
+    let verdict = larch_adapters::accounts::call_auth_verdict(
+        tool.as_str(),
+        auth_paths.iter().map(String::as_str),
+    );
     let sidecar = artifact_from_path(artifacts, source);
     let output = artifact_from_path(artifacts, artifacts.output());
     let failure = larch_core::classify_launch_failure(&LaunchFailureInputs {

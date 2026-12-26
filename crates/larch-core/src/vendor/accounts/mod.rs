@@ -102,6 +102,10 @@ pub trait AccountVendor: Debug + Sync {
     fn credential_file(&self, home: &Path) -> Option<PathBuf>;
     /// How a stored credential signs in.
     fn stored_route(&self, credential: &[u8]) -> AccountRoute;
+    /// Whether the vendor charges a call that signs in by `route` per token.
+    fn metered(&self, route: AccountRoute) -> bool {
+        route.is_metered()
+    }
     /// Variables that could give a launch another credential, provider or
     /// store. A managed launch carries none of them.
     fn excluded_environment(&self) -> &'static [&'static str];

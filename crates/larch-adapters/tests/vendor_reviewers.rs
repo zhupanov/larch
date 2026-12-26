@@ -2,6 +2,7 @@
 
 use larch_adapters::{
     SecureTempDir, TemporaryRoot,
+    accounts::{account_decision, evidence_scope},
     runtime::LarchRuntime,
     vendor_auth::ProbeCache,
     vendor_reviewers::{
@@ -76,12 +77,49 @@ fn codex_identity(openai_api_key: Option<&str>) -> String {
     )
 }
 
-fn codex_cache(temp: &Path) -> ProbeCache {
+/// The cache a run with `home` reads, where its `bin` directory is on `PATH`.
+fn codex_cache(temp: &Path, home: &Path) -> ProbeCache {
     ProbeCache::new(
         temporary_root(temp),
         Some("ada"),
         ProbeTtl::from_seconds(60, 0),
     )
+    .for_account(&codex_scope(temp, home))
+}
+
+fn codex_scope(temp: &Path, home: &Path) -> String {
+    evidence_scope(
+        &account_decision(home),
+        VendorProgram::Codex,
+        temp.join("bin").to_str(),
+    )
+}
+
+#[test]
+fn a_codex_verdict_ends_with_its_credential_executable_or_account() {
+    let temp = tempfile::tempdir().expect("temp");
+    make_executable(&temp.path().join("bin"), "codex");
+    let home = tempfile::tempdir().expect("home");
+    let other = tempfile::tempdir().expect("home");
+    let verdict = |home: &Path| codex_cache(temp.path(), home).read_verdict("codex");
+    codex_cache(temp.path(), home.path())
+        .write_verdict("codex", true)
+        .expect("stamp");
+    assert_eq!(verdict(home.path()), Some(true));
+    assert_eq!(verdict(other.path()), None);
+
+    fs::write(temp.path().join("bin/codex"), "#!/bin/sh\n# updated\n").expect("update");
+    assert_eq!(verdict(home.path()), None);
+
+    // An operator with CODEX_HOME set has the credential elsewhere.
+    if std::env::var_os("CODEX_HOME").is_none() {
+        codex_cache(temp.path(), home.path())
+            .write_verdict("codex", true)
+            .expect("stamp");
+        fs::create_dir(home.path().join(".codex")).expect("codex home");
+        fs::write(home.path().join(".codex/auth.json"), "{}").expect("credential");
+        assert_eq!(verdict(home.path()), None);
+    }
 }
 
 fn gate_detail() -> CodexGateDetail {
@@ -355,7 +393,7 @@ fn codex_positive_cache_hit_skips_probe_spawn() {
     make_executable(&bin, "codex");
     let home = tempfile::tempdir().expect("home");
     let identity = codex_identity(None);
-    codex_cache(temp.path())
+    codex_cache(temp.path(), home.path())
         .write_verdict(&identity, true)
         .expect("stamp");
     let runner = FakeProcessRunner::new(std::iter::empty());
@@ -385,7 +423,7 @@ fn codex_negative_cache_hit_returns_gate_detail_without_spawn() {
     make_executable(&bin, "codex");
     let home = tempfile::tempdir().expect("home");
     let identity = codex_identity(None);
-    let cache = codex_cache(temp.path());
+    let cache = codex_cache(temp.path(), home.path());
     let detail = gate_detail();
     cache.write_verdict(&identity, false).expect("stamp");
     cache
@@ -457,7 +495,10 @@ fn codex_live_probe_success_writes_identity_stamp() {
 
     let stamp = temporary_root(temp.path())
         .path()
-        .join(probe_stamp_file_name(&identity, "ada"));
+        .join(probe_stamp_file_name(
+            &identity,
+            &format!("ada-{}", codex_scope(temp.path(), home.path())),
+        ));
     assert_eq!(fs::read_to_string(stamp).expect("stamp"), "true\n");
 }
 
@@ -518,7 +559,10 @@ fn codex_probe_gate_failure_persists_gate_detail() {
     assert_eq!(result.codex_gate_detail(), Some(&detail));
     let gate_path = temporary_root(temp.path())
         .path()
-        .join(codex_gate_detail_file_name(&identity, "ada"));
+        .join(codex_gate_detail_file_name(
+            &identity,
+            &format!("ada-{}", codex_scope(temp.path(), home.path())),
+        ));
     assert!(gate_path.is_file());
 }
 

@@ -6,19 +6,20 @@
 
 use crate::{FileIoError, PathSafetyError, TemporaryRoot, atomic_write_utf8_in};
 use larch_core::{
-    ChildEnvironment, CodexEnvAuth, ExternalProgram, ProcessRequest, VendorProgram, account_vendor,
-    account_vendors,
+    ChildEnvironment, CodexEnvAuth, ExternalAuthVerdict, ExternalProgram, ProcessRequest,
+    VendorProgram, account_vendor, account_vendors,
     accounts::{
         AccountCapability, AccountDecision, AccountRequest, AccountRole, AccountRoute,
         AccountVendor, AccountsDocument, CLAUDE_CONFIG_DIR_ENV, CLAUDE_HOST_ENV, DirectoryIdentity,
         LARCH_ACCOUNT_ENV, SelectionError, VendorHome, managed_launch, parse_accounts, select,
     },
-    codex_env_auth_from_key, env as env_names,
+    codex_env_auth_from_key, env as env_names, external_auth_verdict, hex_lower,
 };
+use sha2::{Digest as _, Sha256};
 use std::{
     env,
     error::Error,
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     fmt,
     fs::{self, File},
     io::{self, Read},
@@ -131,13 +132,23 @@ fn process_home() -> Result<PathBuf, AccountError> {
 #[must_use]
 pub fn exported_key(program: VendorProgram) -> Option<String> {
     let decision = process_account_decision().ok()?;
+    key_under(&decision, program, &|name| env::var_os(name))
+}
+
+/// The key `decision` lets a launch of `program` sign in by.
+#[must_use]
+pub fn key_under(
+    decision: &AccountDecision,
+    program: VendorProgram,
+    variable: &dyn Fn(&str) -> Option<OsString>,
+) -> Option<String> {
     if decision.is_managed() {
         return None;
     }
     account_vendor(program)
         .key_variables()
         .iter()
-        .find_map(|name| env::var(name).ok())
+        .find_map(|name| variable(name)?.into_string().ok())
 }
 
 /// How a Codex launch signs in, by the process's decision.
@@ -156,6 +167,24 @@ pub fn vendor_source_home(user_home: &Path, program: VendorProgram) -> Result<Pa
     let decision = account_decision(user_home).map_err(|error| error.to_string())?;
     match decision.vendor(vendor.key()).map(|account| &account.home) {
         Some(VendorHome::Managed(home) | VendorHome::Ordinary(home)) => Ok(home.clone()),
+        Some(VendorHome::Omitted) | None => Err(omitted(vendor)),
+    }
+}
+
+/// Refuse `program` where no account was selected, or where the selected
+/// account leaves it out. The reason names the route to configure it.
+///
+/// # Errors
+///
+/// Returns that reason; it carries no private path.
+pub fn require_vendor(
+    decision: &Result<AccountDecision, AccountError>,
+    program: VendorProgram,
+) -> Result<(), String> {
+    let decision = decision.as_ref().map_err(ToString::to_string)?;
+    let vendor = account_vendor(program);
+    match decision.vendor(vendor.key()).map(|account| &account.home) {
+        Some(VendorHome::Managed(_) | VendorHome::Ordinary(_)) => Ok(()),
         Some(VendorHome::Omitted) | None => Err(omitted(vendor)),
     }
 }
@@ -325,8 +354,12 @@ fn nested_environment(request: &ProcessRequest) -> Vec<(&'static str, OsString)>
 
 fn find_executable(vendor: &dyn AccountVendor, context: AccountContext<'_>) -> Option<PathBuf> {
     let path = (context.variable)(ChildEnvironment::Path.name()).unwrap_or_default();
+    find_on_path(vendor, &path)
+}
+
+fn find_on_path(vendor: &dyn AccountVendor, path: &OsStr) -> Option<PathBuf> {
     vendor.executables().iter().find_map(|name| {
-        env::split_paths(&path)
+        env::split_paths(path)
             .filter(|directory| directory.is_absolute())
             .map(|directory| directory.join(name))
             .find(|file| is_executable(file))
@@ -459,6 +492,98 @@ pub fn executable_identity(executable: &Path) -> io::Result<String> {
         metadata.mtime(),
         metadata.mtime_nsec(),
     ))
+}
+
+/// Names what a probe's verdict of `program` holds for: the account, its
+/// credential's state, the executable, and the last failure to sign in. Any
+/// change gives another name, so no earlier verdict is found. Empty when
+/// nothing is there to tell apart.
+#[must_use]
+pub fn evidence_scope(
+    decision: &Result<AccountDecision, AccountError>,
+    program: VendorProgram,
+    path_env: Option<&str>,
+) -> String {
+    let vendor = account_vendor(program);
+    let home = decided_home(decision, vendor);
+    let executable = find_on_path(vendor, path_env.unwrap_or_default().as_ref())
+        .and_then(|file| executable_identity(&file).ok());
+    let credential = home
+        .as_ref()
+        .and_then(|home| vendor.credential_file(home))
+        .and_then(|file| executable_identity(&file).ok());
+    let failure =
+        failure_mark(vendor, home.as_deref()).and_then(|(_, file)| executable_identity(&file).ok());
+    if executable.is_none() && credential.is_none() && failure.is_none() {
+        return String::new();
+    }
+    let route = decision.as_ref().ok().and_then(|decision| {
+        decision
+            .vendor(vendor.key())
+            .map(|account| account.route.as_str())
+    });
+    let evidence = format!("{home:?} {route:?} {credential:?} {executable:?} {failure:?}");
+    short_hash(&evidence)
+}
+
+fn decided_home(
+    decision: &Result<AccountDecision, AccountError>,
+    vendor: &dyn AccountVendor,
+) -> Option<PathBuf> {
+    match &decision.as_ref().ok()?.vendor(vendor.key())?.home {
+        VendorHome::Managed(home) | VendorHome::Ordinary(home) => Some(home.clone()),
+        VendorHome::Omitted => None,
+    }
+}
+
+fn short_hash(text: &str) -> String {
+    let mut name = hex_lower(&Sha256::digest(text.as_bytes()));
+    name.truncate(16);
+    name
+}
+
+/// The file whose change says a home's login failed.
+fn failure_mark(
+    vendor: &dyn AccountVendor,
+    home: Option<&Path>,
+) -> Option<(TemporaryRoot, PathBuf)> {
+    let home = short_hash(&format!("{:?}", home?));
+    let root = TemporaryRoot::resolve(Some(&env::temp_dir())).ok()?;
+    let path = root.path().join(format!(
+        "larch-account-failure-{}-{}-{home}",
+        nix::unistd::Uid::effective(),
+        vendor.key()
+    ));
+    Some((root, path))
+}
+
+/// [`external_auth_verdict`] of a finished call. A failure to sign in also
+/// ends every earlier probe verdict of that vendor.
+#[must_use]
+pub fn call_auth_verdict<'a>(
+    tool: &str,
+    texts: impl IntoIterator<Item = &'a str>,
+) -> ExternalAuthVerdict {
+    let verdict = external_auth_verdict(tool, texts);
+    if verdict == ExternalAuthVerdict::Auth {
+        forget_evidence(tool);
+    }
+    verdict
+}
+
+/// End every earlier probe verdict of the vendor named `key`.
+pub fn forget_evidence(key: &str) {
+    if let Some(vendor) = account_vendors()
+        .into_iter()
+        .find(|vendor| vendor.key() == key)
+        && let Some((root, path)) = failure_mark(
+            vendor,
+            decided_home(&process_account_decision(), vendor).as_deref(),
+        )
+    {
+        // A mark that can't be written leaves verdicts that expire by age.
+        let _ = atomic_write_utf8_in(&root, &path, "", true, 0o600);
+    }
 }
 
 /// The private record of the executables whose credential store was proved.

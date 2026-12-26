@@ -8,8 +8,8 @@
 
 use super::{cost::prices::Billing, table::data_file_rows};
 use crate::{
-    PROBE_AUTH_RETRY_RC, external_auth_verdict, probe_attempt_rc, redact_secrets_only,
-    strip_terminal_codes,
+    PROBE_AUTH_RETRY_RC, VendorProgram, account_vendor, accounts::AccountRoute,
+    external_auth_verdict, probe_attempt_rc, redact_secrets_only, strip_terminal_codes,
 };
 use regex::Regex;
 use std::sync::LazyLock;
@@ -116,15 +116,24 @@ impl Cli {
         self.binary()
     }
 
-    /// How a call to the CLI is billed: Codex is metered when larch's Codex
-    /// auth rule passes a live `OPENAI_API_KEY` to it; Cursor is a
-    /// subscription; a Claude call is priced at list prices.
+    /// The vendor whose account the CLI's calls use.
     #[must_use]
-    pub const fn billing(self, openai_api_key_live: bool) -> Billing {
+    pub const fn program(self) -> VendorProgram {
         match self {
-            Self::Codex if openai_api_key_live => Billing::Metered,
-            Self::Codex | Self::Cursor => Billing::Subscription,
-            Self::Opus | Self::Fable => Billing::Metered,
+            Self::Codex => VendorProgram::Codex,
+            Self::Cursor => VendorProgram::Cursor,
+            Self::Opus | Self::Fable => VendorProgram::Claude,
+        }
+    }
+
+    /// How a call to the CLI that signs in by `route` is billed, by its
+    /// vendor's account rules.
+    #[must_use]
+    pub fn billing(self, route: AccountRoute) -> Billing {
+        if account_vendor(self.program()).metered(route) {
+            Billing::Metered
+        } else {
+            Billing::Subscription
         }
     }
 }

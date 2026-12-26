@@ -23,6 +23,7 @@ use crate::external_agent::{
 use larch_adapters::{
     ExactDiffRequest, GitCli, GitCliError, GitCliPolicy, GitPath as GitCliPath, GitRef,
     GixRepository, NoopProcessObserver, PathIntent, PluginRoot, TemporaryRoot, TokioProcessRunner,
+    accounts::{evidence_scope, process_account_decision},
     atomic_write_bytes, check_reviewers, read_optional_utf8_lossy, read_utf8,
     run_cursor_model_list,
     runtime::{Cancellation, LarchRuntime},
@@ -689,7 +690,12 @@ fn codex_gate_message_for_probe_failed(
         temporary_root,
         env::var(env_names::USER).ok().as_deref(),
         ttl,
-    );
+    )
+    .for_account(&evidence_scope(
+        &process_account_decision(),
+        VendorProgram::Codex,
+        env::var(env_names::PATH).ok().as_deref(),
+    ));
     let env_map: BTreeMap<String, String> = env::vars().collect();
     let resolved_model =
         match resolve_model_args(ModelTool::Codex, true, "", CodexModelRole::Review, &env_map) {

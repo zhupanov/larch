@@ -334,7 +334,7 @@ pub fn panel(down: &[&str]) -> Vec<larch_core::implement_epic::panel_pins::Revie
             unavailable: down
                 .contains(&cli.as_str())
                 .then(|| format!("{} is down", cli.as_str())),
-            billing: cli.billing(false),
+            billing: cli.billing(larch_core::accounts::AccountRoute::Login),
             newer: Vec::new(),
         })
         .collect()

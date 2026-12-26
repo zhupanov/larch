@@ -36,7 +36,7 @@ use larch_core::{
     ChildEnvironment, CursorCredential, CursorStallRecord, ExternalAuthVerdict, ExternalProgram,
     LauncherArtifactKind, LauncherArtifactPaths, ProcessError, ProcessErrorKind, ReviewAuthVerdict,
     StderrCaptureMode, VendorProgram, codex_policy_rejection_excerpt, cursor_child_environment,
-    env as env_names, external_auth_verdict, render_cursor_stall_json, sanitize_tool_label,
+    env as env_names, render_cursor_stall_json, sanitize_tool_label,
 };
 
 /// Bounded in-memory capture used only for the process port's own accounting.
@@ -436,7 +436,7 @@ fn auth_verdict(
                 .unwrap_or_default()
         })
         .collect();
-    external_auth_verdict(&launch.tool, texts.iter().map(String::as_str))
+    larch_adapters::accounts::call_auth_verdict(&launch.tool, texts.iter().map(String::as_str))
 }
 
 fn write_done_sentinel(

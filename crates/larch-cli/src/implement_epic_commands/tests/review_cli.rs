@@ -386,6 +386,7 @@ fi
                 limits: &limits,
                 environment: &environment,
                 codex_env_key: false,
+                codex_route: larch_core::accounts::AccountRoute::Login,
             };
             block_on(review_cli(
                 self.world.dyn_forge(),
@@ -3123,6 +3124,7 @@ fi
                 limits: &limits,
                 environment: &environment,
                 codex_env_key: false,
+                codex_route: larch_core::accounts::AccountRoute::Login,
             };
             let older = setup.args(&one, "review", "1");
             let mut newer = setup.args(&two, "review", "1");
@@ -5537,6 +5539,7 @@ fi
                 limits: &limits,
                 environment: &environment,
                 codex_env_key: false,
+                codex_route: larch_core::accounts::AccountRoute::Login,
             };
             block_on(review_cli(self.world.dyn_forge(), run, args, &setup, stop))
         }
@@ -6453,6 +6456,7 @@ fi
                 limits: &limits,
                 environment: &environment,
                 codex_env_key: false,
+                codex_route: larch_core::accounts::AccountRoute::Login,
             };
             for owner in ["vote-1-1-owner.md", "vote-1-2-owner.md"] {
                 setup.step_file(owner, "heads: x\n");
@@ -6509,6 +6513,7 @@ fi
                 limits: &limits,
                 environment: &environment,
                 codex_env_key: false,
+                codex_route: larch_core::accounts::AccountRoute::Login,
             };
             let call = || {
                 let forge = setup.world.dyn_forge();
@@ -6611,6 +6616,7 @@ fi
                 limits: &limits,
                 environment: &environment,
                 codex_env_key: false,
+                codex_route: larch_core::accounts::AccountRoute::Login,
             };
             let call = |(run, args)| {
                 let forge = self.world.dyn_forge();
@@ -6700,6 +6706,7 @@ fi
             limits: &limits,
             environment: &environment,
             codex_env_key: false,
+            codex_route: larch_core::accounts::AccountRoute::Login,
         };
         let call = || {
             let forge = setup.world.dyn_forge();

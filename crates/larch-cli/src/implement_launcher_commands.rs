@@ -29,10 +29,9 @@ use larch_core::{
     ArchitecturalKind, ArchitecturalStatus, CODEX_DESCRIPTOR, CURSOR_DEFAULT_MODEL,
     CURSOR_DESCRIPTOR, CURSOR_GROK_4_6_HIGH_MODEL, ChildEnvironment, CodexModelRole,
     ExternalAuthVerdict, LauncherArtifact, LauncherArtifactKind, LauncherArtifactPaths, ModelTool,
-    VendorLaunchRequest, VendorProgram, emit_kv, external_auth_verdict,
-    failure_diagnostic_source_candidates, is_quota_failure, knowledge_block,
-    read_architectural_knowledge, render_failed_agent_stderr_tail, resolve_model_args,
-    untrusted_content_block,
+    VendorLaunchRequest, VendorProgram, emit_kv, failure_diagnostic_source_candidates,
+    is_quota_failure, knowledge_block, read_architectural_knowledge,
+    render_failed_agent_stderr_tail, resolve_model_args, untrusted_content_block,
 };
 
 use crate::{
@@ -597,7 +596,7 @@ fn implement_auth_verdict(
     }
     candidates.push(paths.output().to_path_buf());
     let texts: Vec<String> = candidates.iter().map(|path| read_text(path)).collect();
-    external_auth_verdict(coder.as_str(), texts.iter().map(String::as_str))
+    larch_adapters::accounts::call_auth_verdict(coder.as_str(), texts.iter().map(String::as_str))
 }
 
 /// Record one nonzero implement launch and refresh its stderr excerpt.

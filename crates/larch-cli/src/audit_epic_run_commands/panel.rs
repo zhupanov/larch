@@ -25,7 +25,9 @@ use crate::implement_epic_commands::{
     write_atomic,
 };
 use clap::Args;
-use larch_adapters::{runtime::LarchRuntime, vendor_reviewers::PanelCall};
+use larch_adapters::{
+    accounts::require_vendor, runtime::LarchRuntime, vendor_reviewers::PanelCall,
+};
 use larch_core::{
     VendorSessionHandle,
     audit_epic_run::{
@@ -453,7 +455,8 @@ async fn call(request: &Request, tree: &Tree) -> Verb {
     let clone = real_dir(&tree.clone)?;
     let stage = stage(request, tree, &clone)?;
     let dir = real_dir(&request.dir())?;
-    let (environment, codex_env_key) = call_environment();
+    let given = call_environment();
+    require_vendor(&given.accounts, request.cli.program())?;
     let session = request.session.as_ref();
     let totals = read_optional(&dir.join(TOTALS_FILE))?.unwrap_or_default();
     set_aside(&dir)?;
@@ -471,8 +474,9 @@ async fn call(request: &Request, tree: &Tree) -> Verb {
             session,
             limits: &request.limits,
             output_dir: &dir,
-            environment: &environment,
-            codex_env_key,
+            environment: &given.variables,
+            codex_env_key: given.codex_env_key,
+            codex_route: given.codex_route,
             codex_baseline: session.map_or_else(PanelUsage::default, |handle| {
                 baseline(handle.session_id(), totals.lines())
             }),

@@ -268,6 +268,22 @@ impl ProbeCache {
         }
     }
 
+    /// The part of this cache that holds what was probed under one account,
+    /// credential state and executable (`accounts::evidence_scope`). An empty
+    /// scope is the cache itself.
+    #[must_use]
+    pub fn for_account(&self, scope: &str) -> Self {
+        Self {
+            root: self.root.clone(),
+            user: if scope.is_empty() {
+                self.user.clone()
+            } else {
+                format!("{}-{scope}", self.user)
+            },
+            ttl: self.ttl,
+        }
+    }
+
     /// Return the reusable verdict for one probe kind, when still fresh.
     #[must_use]
     pub fn read_verdict(&self, kind: &str) -> Option<bool> {

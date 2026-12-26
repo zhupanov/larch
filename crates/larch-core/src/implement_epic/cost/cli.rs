@@ -295,7 +295,7 @@ fn parse_row(columns: &[&str], line: &str) -> Result<UsageRow, String> {
     let billing = match cell.get("billing") {
         Some(text) => Billing::parse(text)
             .ok_or_else(|| format!("billing `{text}` is neither subscription nor metered"))?,
-        None => reviewer.billing(false),
+        None => reviewer.billing(crate::accounts::AccountRoute::Login),
     };
     let input = number("input")?;
     let cache_write = number("cache_write")?;

@@ -116,6 +116,7 @@ fn call_by<T>(
         output_dir: &out,
         environment: &environment,
         codex_env_key: false,
+        codex_route: larch_core::accounts::AccountRoute::Login,
         codex_baseline: PanelUsage::default(),
     };
     make(&request)
@@ -772,6 +773,7 @@ fn a_cli_that_cannot_start_fails_and_keeps_its_session() {
         output_dir: &out,
         environment: &environment,
         codex_env_key: false,
+        codex_route: larch_core::accounts::AccountRoute::Login,
         codex_baseline: PanelUsage::default(),
     };
     let (result, _elapsed) = run(&request, &Cancellation::new());
@@ -837,6 +839,11 @@ echo "$OPENAI_API_KEY" >&2"#;
         output_dir: &out,
         environment,
         codex_env_key,
+        codex_route: if codex_env_key {
+            larch_core::accounts::AccountRoute::ApiKey
+        } else {
+            larch_core::accounts::AccountRoute::Login
+        },
         codex_baseline: PanelUsage::default(),
     };
     let base = ["HOME", "NO_OPEN_BROWSER", "PATH"];
@@ -912,6 +919,7 @@ fn resume_keyed(
         let request = PanelCall {
             environment: &environment,
             codex_env_key: true,
+            codex_route: larch_core::accounts::AccountRoute::ApiKey,
             codex_baseline: PanelUsage {
                 input: 5,
                 ..PanelUsage::default()
@@ -1133,6 +1141,7 @@ fn installed_cursor_ask_mode_resume_keeps_history() {
             output_dir: &out,
             environment: &environment,
             codex_env_key: false,
+            codex_route: larch_core::accounts::AccountRoute::Login,
             codex_baseline: PanelUsage::default(),
         };
         let once = || {

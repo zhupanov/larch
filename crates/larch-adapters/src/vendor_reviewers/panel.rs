@@ -14,6 +14,7 @@ use super::{
 };
 use crate::{
     SecureTempDir,
+    accounts::{account_decision, require_vendor},
     vendor_auth::{CursorPreflightConfig, VendorAuthContext},
     vendor_lifecycle::StartupLockGuard,
 };
@@ -21,7 +22,9 @@ use larch_core::{
     CURSOR_PREFLIGHT_AUTH_RC, CURSOR_PREREAD_FAIL_MSG, ChildEnvironment, CodexEnvAuth,
     CodexProbeAttempt, CodexProbeLoop, CursorProbeLoop, ExternalProcessRunner, ExternalProgram,
     PROBE_NO_RETRY_RC, PROBE_TIMEOUT_EXIT_CODE, ProbeRetryLimits, ProbeStep, ProcessCancellation,
-    ProcessRequest, VendorProgram, binary_on_path, codex_env_auth_from_key,
+    ProcessRequest, VendorProgram,
+    accounts::AccountRoute,
+    binary_on_path, codex_env_auth_from_key,
     implement_epic::{
         panel_pins::{
             Cli, NO_PIN, PanelPins, ReviewerProbe, check_listed, command_text, first_line,
@@ -62,6 +65,16 @@ pub async fn probe_panel<R: ExternalProcessRunner>(
 ) -> Vec<ReviewerProbe> {
     let key_live =
         codex_env_auth_from_key(context.reviewers.openai_api_key) == CodexEnvAuth::Include;
+    let decision = account_decision(context.reviewers.home);
+    let route = if key_live {
+        AccountRoute::ApiKey
+    } else {
+        decision
+            .as_ref()
+            .ok()
+            .and_then(|decision| decision.vendor(Cli::Codex.auth_tool()))
+            .map_or(AccountRoute::Unknown, |account| account.route)
+    };
     let mut claude: Option<Result<(), String>> = None;
     let mut probes = Vec::new();
     for cli in Cli::ALL {
@@ -69,6 +82,8 @@ pub async fn probe_panel<R: ExternalProcessRunner>(
         let mut newer = Vec::new();
         let outcome = if models.is_empty() {
             Err(NO_PIN.to_owned())
+        } else if let Err(why) = require_vendor(&decision, cli.program()) {
+            Err(why)
         } else if !binary_on_path(cli.binary(), context.reviewers.path_env) {
             Err(why::not_installed(cli.binary()))
         } else {
@@ -100,7 +115,7 @@ pub async fn probe_panel<R: ExternalProcessRunner>(
             cli,
             models,
             unavailable: outcome.err(),
-            billing: cli.billing(key_live),
+            billing: cli.billing(route),
             newer,
         });
     }
