@@ -1,6 +1,7 @@
 #[cfg(test)]
 mod remainder_tests {
     use super::super::*;
+    use crate::implement_epic::split::split_note;
 
     fn step(name: &str, issue: &str, state: StepState) -> Step {
         let mut step = Step::new(name, StepKind::Issue, Some(issue));
@@ -21,20 +22,20 @@ mod remainder_tests {
             step("s8", "o/r#8", StepState::Todo),
         ]);
         table.get_mut("s4").expect("s4").note = "commits kept".to_owned();
-        let (line, steps) = link(&mut table, "s4", "the GitLab half", None).expect("link");
+        let (line, steps) = link(&mut table, "s4", "the GitLab half", "").expect("link");
         assert_eq!(line, "remainder linked s7");
         let held = "s7".to_owned();
         assert_eq!(steps, [Chosen::Sibling { step: held }]);
         let note = "commits kept; left: the GitLab half, in step s7";
         assert_eq!(table.get("s4").expect("s4").note, note);
-        let _ = link(&mut table, "s4", "the GitLab half", None).expect("again");
+        let _ = link(&mut table, "s4", "the GitLab half", "").expect("again");
         assert_eq!(table.get("s4").expect("s4").note, note);
     }
 
     #[test]
     fn with_none_the_session_adds_the_first_free_rest_step() {
         let mut table = StateTable::new(vec![step("s4", "o/r#4", StepState::Merged)]);
-        let (line, steps) = link(&mut table, "s4", "the\tdocs", None).expect("link");
+        let (line, steps) = link(&mut table, "s4", "the\tdocs", "").expect("link");
         assert_eq!(
             line,
             "remainder add s4-rest o/r#4 s4 the rest of o/r#4 after step s4: the docs"
@@ -56,7 +57,7 @@ mod remainder_tests {
         // The note's entry of this text reads as one naming split parts.
         let text = "parts still needed";
         let mut table = StateTable::new(vec![step("s4", "o/r#4", StepState::Agreed)]);
-        let (add, chosen) = link(&mut table, "s4", text, None).expect("link");
+        let (add, chosen) = link(&mut table, "s4", text, "").expect("link");
         table.steps.push(step("s7", "o/r#4", StepState::Todo));
         let again = |table: &mut StateTable| link_again(table, "s4", text, &chosen);
         assert_eq!(again(&mut table), Ok(add));
@@ -74,9 +75,10 @@ mod remainder_tests {
     #[test]
     fn a_recording_again_keeps_a_split_part_on_its_own_issue() {
         let mut table = StateTable::new(vec![step("s4", "o/r#4", StepState::Agreed)]);
-        table.get_mut("s4").expect("s4").note = "split: x; parts s4-p2".to_owned();
+        table.get_mut("s4").expect("s4").note =
+            "split: part 1 of the split posted on o/r#4; parts s4-p2".to_owned();
         table.steps.push(step("s4-p2", "o/r#20", StepState::Merged));
-        let (linked, chosen) = link(&mut table, "s4", "the docs", None).expect("link");
+        let (linked, chosen) = link(&mut table, "s4", "the docs", "").expect("link");
         assert_eq!(linked, "remainder linked s4-p2");
         let again = |table: &mut StateTable| link_again(table, "s4", "the docs", &chosen);
         assert_eq!(again(&mut table), Ok(linked));
@@ -94,12 +96,8 @@ mod remainder_tests {
         table.get_mut("s4").expect("s4").note =
             "split: part 1 of the split posted on o/r#4; parts s4-p2,s4-p3; left: parts s4-p2,s4-p3"
                 .to_owned();
-        let (line, _) = link(&mut table, "s4", "parts 2 and 3", None).expect("link");
+        let (line, _) = link(&mut table, "s4", "parts 2 and 3", "").expect("link");
         assert_eq!(line, "remainder linked s4-p2,s4-p3");
-        assert_eq!(
-            split_parts("left: parts s4-p2 s4-p3; other"),
-            list(&["s4-p2", "s4-p3"])
-        );
     }
 
     #[test]
@@ -108,8 +106,8 @@ mod remainder_tests {
             step("s4", "o/r#4", StepState::Merged),
             step("s4-rest", "o/r#4", StepState::Merged),
         ]);
-        let recorded = list(&["s4-rest"]);
-        let (line, _) = link(&mut table, "s4", "the docs", Some(&recorded)).expect("link");
+        let tsv = keep("", "the docs", &list(&["s4-rest"]));
+        let (line, _) = link(&mut table, "s4", "the docs", &tsv).expect("link");
         assert_eq!(line, "remainder linked s4-rest");
     }
 
@@ -127,8 +125,8 @@ mod remainder_tests {
     #[test]
     fn a_replay_adds_again_until_the_step_is_added() {
         let mut table = StateTable::new(vec![step("s4", "o/r#4", StepState::Merged)]);
-        let recorded = list(&["s4-rest"]);
-        let (line, new) = replay(&table, "s4", "the docs", &recorded)
+        let tsv = keep("", "the docs", &list(&["s4-rest"]));
+        let (line, new) = replay(&table, "s4", "the docs", &tsv)
             .expect("replay")
             .expect("line");
         assert_eq!(new, "s4-rest");
@@ -137,12 +135,87 @@ mod remainder_tests {
             "{line}"
         );
         table.steps.push(step("s4-rest", "o/r#9", StepState::Todo));
-        let (_, taken) = replay(&table, "s4", "the docs", &recorded)
+        let (_, taken) = replay(&table, "s4", "the docs", &tsv)
             .expect("replay")
             .expect("line");
         assert_eq!(taken, "s4-rest2");
         table.get_mut("s4-rest").expect("rest").issue = Some("o/r#4".to_owned());
-        assert_eq!(replay(&table, "s4", "the docs", &recorded), Ok(None));
+        assert_eq!(replay(&table, "s4", "the docs", &tsv), Ok(None));
+    }
+
+    #[test]
+    fn a_replay_takes_no_step_the_hand_backs_own_text_names_for_a_split_part() {
+        // The note's entry of each text reads as one naming split parts.
+        for text in [
+            "parts of s4-p2 still needed",
+            "split: part 1 of the split posted on o/r#4; parts s4-p2,s4-rest; left: parts s4-p2",
+            "the docs; split: part 1 of the split posted on o/r#4; parts s4-p2,s4-rest",
+        ] {
+            for note in ["-", "commits kept"] {
+                let mut table = StateTable::new(vec![step("s4", "o/r#4", StepState::Merged)]);
+                table.get_mut("s4").expect("s4").note = note.to_owned();
+                let (_, chosen) = link(&mut table, "s4", text, "").expect("link");
+                assert_eq!(names(&chosen), ["s4-rest"]);
+                let tsv = keep("", text, &names(&chosen));
+                let added = |table: &StateTable| {
+                    replay(table, "s4", text, &tsv)
+                        .expect("replay")
+                        .map(|(_, new)| new)
+                };
+                table.steps.push(step("s4-p2", "o/r#7", StepState::Todo));
+                assert_eq!(added(&table), Some("s4-rest".to_owned()), "{text}");
+                table.steps.push(step("s4-rest", "o/r#9", StepState::Todo));
+                assert_eq!(added(&table), Some("s4-rest2".to_owned()), "{text}");
+                table.get_mut("s4-rest").expect("rest").issue = Some("o/r#4".to_owned());
+                assert_eq!(added(&table), None, "{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_replay_asks_for_no_step_while_a_split_part_holds_the_rest() {
+        let mut table = StateTable::new(vec![
+            step("s4", "o/r#4", StepState::Merged),
+            step("s4-p2", "o/r#20", StepState::Merged),
+        ]);
+        table.get_mut("s4").expect("s4").note =
+            "split: part 1 of the split posted on o/r#4; parts s4-p2; left: parts s4-p2".to_owned();
+        let (line, chosen) = link(&mut table, "s4", "parts still needed", "").expect("link");
+        assert_eq!(line, "remainder linked s4-p2");
+        let tsv = keep("", "parts still needed", &names(&chosen));
+        assert_eq!(replay(&table, "s4", "parts still needed", &tsv), Ok(None));
+    }
+
+    #[test]
+    fn a_left_in_the_note_before_the_split_hides_no_split_part() {
+        let parts = list(&["s4-p2"]);
+        for held in ["left: docs", "commits kept; left: docs"] {
+            let mut table = StateTable::new(vec![
+                step("s4", "o/r#4", StepState::Merged),
+                step("s4-p2", "o/r#20", StepState::Merged),
+            ]);
+            table.get_mut("s4").expect("s4").note = split_note(held, "o/r#4", &parts);
+            // An earlier hand-back's text and a later one's, a `|` in it.
+            let mut tsv = String::new();
+            for text in ["parts | still needed", "the docs"] {
+                let (line, chosen) = link(&mut table, "s4", text, &tsv).expect("link");
+                assert_eq!(line, "remainder linked s4-p2", "{held}");
+                tsv = keep(&tsv, text, &names(&chosen));
+                assert_eq!(replay(&table, "s4", text, &tsv), Ok(None), "{held}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_note_is_cut_at_the_first_entry_of_a_kept_text_alone() {
+        let steps = list(&["s7"]);
+        let tsv = keep(&keep("", "b", &steps), "a | b", &steps);
+        let held = "left: b; x";
+        let first = noted(held, "a | b", &steps).expect("first");
+        let both = noted(&first, "b", &steps).expect("both");
+        assert_eq!(before_left(&both, &tsv), held);
+        assert_eq!(before_left(&both, ""), both);
+        assert_eq!(before_left("left: b, in step s7; x", &tsv), "");
     }
 
     #[test]
