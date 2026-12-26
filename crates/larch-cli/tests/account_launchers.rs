@@ -52,9 +52,12 @@ cursor*"status --format json")
   echo '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","email":"ada@b.c","orgId":"o"}'
   exit 0 ;;
 codex*" app-server")
+  # A process that ends before it reads its input breaks its writer's pipe.
+  for message in 0 1 2; do read -r line; done
   echo '{"id":1,"result":{"account":{"type":"chatgpt","email":"'$who'@b.c","planType":"pro"}}}'
   exit 0 ;;
 esac
+cat > /dev/null
 {
   echo "name=$name"
   for argument in "$@"; do printf 'argument=%s\n' "$argument"; done
