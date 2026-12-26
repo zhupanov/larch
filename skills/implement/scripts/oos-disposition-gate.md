@@ -1,6 +1,6 @@
 # oos disposition-gate
 
-Rust-owned mechanical gate invoked from `/implement` Step 8+ after the Step 9a.1 filing pass finishes and **before** `OOS_PENDING` is cleared. It prevents silent loss of voted-in, non-security OOS items: accepted `### OOS_` blocks must produce at least one filed GitHub issue URL for the run (possibly one combined issue), have enough `Inline-triage rule N:` occurrences in commit messages on the supplied `--commit-range`, or appear under an explicit `oos-issues` NDJSON Rejected sub-block with enough distinct structured `OOS_<n>` markers (see Counting rules).
+Rust-owned mechanical gate invoked from `/implement` Step 8+ after the Step 9a.1 filing pass finishes and **before** `OOS_PENDING` is cleared. It prevents silent loss of voted-in, non-security OOS items: accepted `### OOS_` blocks must produce at least one filed GitHub issue URL for the run (possibly one combined issue) with no filing work left unfinished, have enough `Inline-triage rule N:` occurrences in commit messages on the supplied `--commit-range`, or appear under an explicit `oos-issues` NDJSON Rejected sub-block with enough distinct structured `OOS_<n>` markers (see Counting rules).
 
 ## Ownership trace
 
@@ -32,14 +32,15 @@ oos-disposition-gate.sh [arguments...]
 
 | Code | Meaning |
 |------|--------|
-| 0 | Skipped (fork / repo-unavailable), or nothing to check (`non_security_oos == 0`), or disposition satisfied: **`filed_urls > 0`** *or* **`inline_triage_lines >= non_security_oos`** *or* **`rejected_oos_markers >= non_security_oos`** (implemented by Rust `DispositionCounters::cleared`; the first branch is *not* `filed_urls >= non_security_oos`). |
-| 1 | Disposition gap: `non_security_oos > 0` and **`filed_urls == 0`** (the Rust counter sums loose and strict URL counts) and `inline < non_security_oos` and `rejected_oos_markers < non_security_oos`. |
-| 2 | Bad arguments, invalid `commit-range`, not inside a git work tree when a scan is required, an `--accepted-files` path exists but is not a regular file, or `oos-issues.ndjson` lists filed issue URLs while no CSV path resolves to a regular file (misconfiguration). |
+| 0 | Skipped (fork / repo-unavailable), or nothing to check (`non_security_oos == 0`), or disposition satisfied: **`filed_urls > 0`** with no unfinished filing *or* **`inline_triage_lines >= non_security_oos`** *or* **`rejected_oos_markers >= non_security_oos`** (implemented by Rust `DispositionCounters::cleared`; the first branch is *not* `filed_urls >= non_security_oos`). |
+| 1 | Disposition gap: `non_security_oos > 0` and either **`filed_urls == 0`** (the Rust counter sums loose and strict URL counts) or unfinished filing, and `inline < non_security_oos` and `rejected_oos_markers < non_security_oos`. |
+| 2 | Bad arguments, an `oos-filing-journal.json` that cannot be read, invalid `commit-range`, not inside a git work tree when a scan is required, an `--accepted-files` path exists but is not a regular file, or `oos-issues.ndjson` lists filed issue URLs while no CSV path resolves to a regular file (misconfiguration). |
 
 ## Counting rules
 
 - **non_security_oos**: parsed by `larch_core::issue::oos_record::count_non_security_blocks` across all accepted files. It counts `### OOS_` blocks, plus legacy tagged `### FINDING_N: [OUT_OF_SCOPE]` headers where the `[OUT_OF_SCOPE]` literal is required for `FINDING` headers. Bare `### FINDING_N:` stays uncounted. Coder-skipped OOS is normalized to canonical `### OOS_` at append time in `review-and-fix CLI`, so the legacy match is defense-in-depth; #3550. Security-routed entries are excluded: a heading that starts with `[security]`, a dedicated `- **focus-area**:` field line whose value begins with `security`, or a `focus-area = security` token anywhere in the block, including a `**Description**` line. Fenced code never marks a block, and neither does the token or a whole field quoted inside inline code.
 - **filed_urls** — Sum of (a) unique `https://…/issues/<digits>` substrings from the loose union of every `--filed-urls-file` path plus `--oos-issues-ndjson` (when provided), and (b) unique URLs read only from `- **Filed URL**` field lines at column zero outside code fences (optional whitespace before `:`) in every `--filed-urls-strict-file` path. `larch_core::issue::oos_disposition` owns both counters.
+- **unfinished_filing** — True when an `oos-filing-journal.json` in the directory of a `--filed-urls-file` path holds incomplete, withdrawn, or unresolved work that no complete issue covers. The `oos file` driver writes that journal. The failure line then ends its counters with `unfinished_filing=true`. Inline triage and explicit rejection still clear the gate.
 - **inline** — Count of literal `Inline-triage rule` substring occurrences in commit messages returned by the Rust Git adapter for `RANGE`. Multiple occurrences on one line count separately; there is no strict per-OOS index linkage.
 - **rejected_oos_markers** — Count of distinct `OOS_<digits>` tokens in `--oos-issues-ndjson` record bodies under a Rejected section (`## Rejected` or text containing `Rejected / Out-of-Scope`). The section ends at the next second-level heading. Repeated markers across records count once.
 

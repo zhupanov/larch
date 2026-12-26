@@ -14,6 +14,12 @@ The command validates the batch name before writing.
 Append-mode batches must use `run-log append`.
 Replace-mode batches must use `run-log write`.
 
+`oos-issues` holds both filed and rejected observations, so `oos file` appends
+rows for newly filed issues only and never rewrites the file. Redaction keeps a
+`Filed URL` or `Stable ID` value that is exactly an issue URL or a minted ID, and
+scrubs every other byte of the row. The filer's own `oos-filing-journal.json`
+stays in the session directory and is not a batch.
+
 The registry includes the durable implement, review, design, token, timing,
 execution-issue, transcript, vendor-diagnostic, checks-digest telemetry, and
 debate record carriers.

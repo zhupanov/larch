@@ -139,8 +139,8 @@ impl DispositionCounters {
     /// Report whether these counters clear the gate.
     ///
     /// Nothing accepted clears trivially. Otherwise one filed URL clears the
-    /// run unless the filer left other work unfinished, and inline triage or explicit rejection clears it only by covering
-    /// every accepted record.
+    /// run unless the filer left other work unfinished, and inline triage or
+    /// explicit rejection clears it only by covering every accepted record.
     #[must_use]
     pub const fn cleared(&self) -> bool {
         self.non_security == 0

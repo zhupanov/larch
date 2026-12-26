@@ -17,7 +17,7 @@ All six OOS commands migrated by #8178 and #8179 enter through `${CLAUDE_PLUGIN_
 | `oos file-conflict-deps` | `crates/larch-cli/src/oos_commands.rs` | `crates/larch-core/src/issue/oos_conflict.rs` |
 | `oos disposition-gate` | `crates/larch-cli/src/oos_commands.rs` | `crates/larch-core/src/issue/oos_disposition.rs` and `oos_record.rs` |
 | `oos disposition-checkpoint` | `crates/larch-cli/src/oos_commands.rs` | `crates/larch-core/src/issue/oos_disposition.rs` and `oos_record.rs` |
-| `oos file` | `crates/larch-cli/src/oos_file_commands.rs` | `crates/larch-core/src/issue/oos_filing.rs` plus the four policy modules above |
+| `oos file` | `crates/larch-cli/src/oos_file_commands.rs` and `oos_filing_journal.rs` | `crates/larch-core/src/issue/oos_filing.rs` and `oos_compose.rs`, plus the four policy modules above |
 
 The `oos file` driver composes the cap, conflict planner, issue creation, dependency writes, and checkpoint in process. It does not spawn the five standalone OOS verbs or call `/issue`. The standalone verbs expose the same policy owners to distinct callers and tests.
 
@@ -50,7 +50,11 @@ An accepted file can also hold such a record, because implementers write it dire
 
 ### 2. Recover durable evidence
 
-Before creating anything, the driver reads `$IMPLEMENT_TMPDIR/oos-issues-created.md`, the run-scoped `oos-issues.ndjson`, and structured `- **Filed URL**:` fields in accepted blocks. A field counts only at column zero outside code fences, so a quoted or indented one is no receipt.
+`$IMPLEMENT_TMPDIR/oos-filing-journal.json` holds one receipt for each issue the run creates or tries to create: its source IDs, body part, URL, and state. The driver saves the receipt before the create, after it, and again once the label and the blocked-by links are in place. A hidden key in the issue body names the repository, run, source records, and body part.
+
+First, the driver settles what an earlier pass left open. It looks up an uncertain create on GitHub by its key and reads the state of an uncertain close. When every part of an item is open, it finishes their labels and links. Otherwise it closes the parts that remain, and the records are filed again. If GitHub can't settle a receipt, the driver files nothing and returns status `unresolved_filing`.
+
+Then the driver reads `$IMPLEMENT_TMPDIR/oos-issues-created.md`, the run-scoped `oos-issues.ndjson`, and structured `- **Filed URL**:` fields in accepted blocks. A field counts only at column zero outside code fences, so a quoted or indented one is no receipt. An issue that the journal shows as closed again is no evidence. When a record exists but cannot be read, the driver files nothing and returns status `filing_records_unreadable`.
 
 It matches persisted evidence by filed URL or source-scoped stable ID first, then by normalized title. Combining and capping may bind several source IDs to one filed issue. A retry files only unmatched blocks. When only sentinel evidence survives, the driver materializes strict filed-URL evidence before the checkpoint.
 
@@ -69,9 +73,9 @@ The driver screens before it creates anything. It holds the whole pass when:
 
 A hold files nothing, keeps the text in `security-oos-observations.md`, and returns status `security_sidecar_present`. A rerun holds again until the sidecar is cleared. When the sidecar cannot be read or written, the driver files nothing and returns `security_hold_failed`.
 
-The driver writes `$IMPLEMENT_TMPDIR/oos-combined.md`. For two or more pending blocks, it asks the bounded shared Codex launcher to combine related observations. Missing Codex, a failed launch, other invalid output, or output that increases the item count keeps the original batch and records a warning.
+The driver writes `$IMPLEMENT_TMPDIR/oos-combined.md`. For two or more pending blocks, it asks the bounded shared Codex launcher to combine related observations. Each block it sends has a `- **Source tags**: SRC_<n>` line, and the answer must name every tag exactly once. Tags can't prove that a summary kept every finding, so each combined block also carries its original records verbatim. Missing Codex, a failed launch, a missing or repeated tag, or other invalid output keeps the original batch and records a warning.
 
-The Rust issue-cap owner then applies `OOS_ISSUES_PER_RUN_CAP` in process. A cap refusal fails closed before issue creation. Rollups preserve every source block and inherit `oos-correctness` priority when any source has `focus-area: correctness` or `focus-area: regression`.
+The Rust issue-cap owner then applies `OOS_ISSUES_PER_RUN_CAP` in process. Every body part counts as one issue of the cap, and no text is ever cut. A combined batch that does not fit gives way to the original records. When those do not fit either, the driver files nothing, returns status `issue_cap_failed` with the number of issues needed, and leaves the records pending. A cap refusal fails closed before issue creation. Rollups preserve every source block and inherit `oos-correctness` priority when any source has `focus-area: correctness` or `focus-area: regression`. The driver carries the source IDs and priority of each block through the combination and the cap, so it never infers them from counts or positions.
 
 ### 4. Plan file-conflict edges
 
@@ -85,11 +89,11 @@ The Rust `FilingGateway` probes the tracking issue before filing. Each item is s
 
 The process is automatic. Do not ask the operator for confirmation, call `/issue`, or reconstruct `--intra-batch-deps-file` arguments in prompt prose.
 
-Partial failures preserve verified prior evidence. An issue created during the current pass is closed when its required dependency write or priority-label application cannot be completed. Successful items from an earlier pass remain intact. Mixed priority-label failures retain verified non-priority results and return a non-zero status with exact counters.
+Partial failures preserve verified prior evidence. An issue created during the current pass is closed when its required dependency write or priority-label application cannot be completed. An item in several parts covers its records only when every part is complete. When one part fails, the driver closes them all. Successful items from an earlier pass remain intact. The failure payload lists only complete issues under `urls`. It lists closed ones under `withdrawn_urls`, and ones that may still be open under `unresolved_urls`. Mixed priority-label failures retain verified non-priority results and return a non-zero status with exact counters.
 
 ### 6. Persist evidence and checkpoint
 
-The driver records verified filed results in the sentinel and run-scoped `oos-issues.ndjson` before it evaluates disposition. A failed or interrupted checkpoint may therefore leave provisional filing evidence for a safe retry. That evidence alone does not prove Step 9a.1 completion.
+The driver records verified filed results in the sentinel and run-scoped `oos-issues.ndjson` before it evaluates disposition. It appends only rows for issues the batch does not name yet, so the run's rejection rows stay. When either write fails, it returns status `filing_record_failed` with the cause and the URLs. A failed or interrupted checkpoint may therefore leave provisional filing evidence for a safe retry. That evidence alone does not prove Step 9a.1 completion. While the journal holds incomplete, withdrawn, or unresolved work, no filed URL clears the checkpoint.
 
 The driver composes the Rust disposition checkpoint in process. On a normal zero result, it writes `run-statistics.md` and stamps `steps_ran.step9a1`. A private security sidecar returns its distinct pending status and leaves the workflow on the #7681 continuation. The Rust Step 8 router clears `OOS_PENDING` only after the later checkpoint and its bookkeeping succeed.
 
