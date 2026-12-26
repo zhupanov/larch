@@ -308,20 +308,25 @@ fn yielded(attempt: &Attempt) -> bool {
     attempt.end.as_ref().is_some_and(|end| end.yielded)
 }
 
-/// The step's newest landing of this run, when it ended with every PR merged:
-/// what the step agreed on last, before a hand-back records it.
+/// The step's newest landing of this run: what the step agreed on last, before
+/// a hand-back records it, once it ended with every PR merged. One that
+/// yielded to another job is it only when there is no other.
 ///
 /// # Errors
 /// An attempt that can't be read.
-pub(super) fn merged_landing(run: &Run, name: &str) -> Result<Option<Attempt>, String> {
+pub(super) fn newest_landing(run: &Run, name: &str) -> Result<Option<Attempt>, String> {
+    let mut waited = None;
     for attempt in kept(run, name)? {
         let attempt = attempt?;
-        if attempt.verb == AttemptVerb::Land && !yielded(&attempt) {
-            let merged = attempt.end.as_ref().is_some_and(|end| end.merged);
-            return Ok(merged.then_some(attempt));
+        if attempt.verb != AttemptVerb::Land {
+            continue;
         }
+        if !yielded(&attempt) {
+            return Ok(Some(attempt));
+        }
+        waited.get_or_insert(attempt);
     }
-    Ok(None)
+    Ok(waited)
 }
 
 /// The step's attempt whose result `output` is, still its current one; `None`

@@ -368,6 +368,8 @@ mod elsewhere_tests {
             .current_dir(clone)
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_INDEX_FILE")
             .status()
             .expect("git runs");
         assert!(done.success(), "git {args:?}");
@@ -1132,6 +1134,18 @@ mod elsewhere_tests {
                 clone
             };
             let gone = pushed("gone");
+            // A marked file that is not there, as in a sparse checkout, has no
+            // edit to lose.
+            git(&gone, &["update-index", "--skip-worktree", "one"]);
+            fs::remove_file(gone.join("one")).expect("file");
+            let (assumed, skipped) = (pushed("assumed"), pushed("skipped"));
+            git(&assumed, &["update-index", "--assume-unchanged", "one"]);
+            git(&skipped, &["update-index", "--skip-worktree", "one"]);
+            for marked in [&assumed, &skipped] {
+                fs::write(marked.join("one"), "mine").expect("file");
+            }
+            let hidden =
+                "a file marked assume-unchanged or skip-worktree, where git shows no change: one";
             let (modified, staged, untracked, ahead) = (
                 pushed("modified"),
                 pushed("staged"),
@@ -1141,8 +1155,6 @@ mod elsewhere_tests {
             fs::write(modified.join("one"), "mine").expect("file");
             fs::write(staged.join("one"), "mine").expect("file");
             git(&staged, &["add", "."]);
-            // Its file is the committed one again: only the index has the work.
-            fs::write(staged.join("one"), "one").expect("file");
             fs::write(untracked.join("new"), "mine").expect("file");
             commit(&ahead, "three");
             let cleaned = lines(fixture.clean("s1", &[]));
@@ -1151,6 +1163,8 @@ mod elsewhere_tests {
                 (&staged, "uncommitted changes"),
                 (&untracked, "uncommitted changes"),
                 (&ahead, "commits not pushed on refs/heads/leaf"),
+                (&assumed, hidden),
+                (&skipped, hidden),
             ] {
                 let kept = format!("kept {} {why}", clone.display());
                 assert!(cleaned.contains(&kept), "{cleaned:?}");
@@ -1160,18 +1174,54 @@ mod elsewhere_tests {
         }
     }
 
+    /// The test above, run again in a process whose environment names another
+    /// worktree and index: it passes only if every read is of the clone.
+    #[test]
+    fn clean_reads_the_clone_whatever_the_environment_names() {
+        let other = tempfile::tempdir().expect("other");
+        git(other.path(), &["init", "-q"]);
+        git(other.path(), &["read-tree", "--empty"]);
+        let (_, module) = module_path!().split_once("::").expect("a crate's module");
+        let mut command =
+            std::process::Command::new(std::env::current_exe().expect("test executable")); // lint-subprocess-via-runner: ok test-only child
+        let output = command
+            .args([
+                &format!("{module}::clean_reads_a_clone_with_line_ending_attributes"),
+                "--exact",
+            ])
+            .env("GIT_WORK_TREE", other.path())
+            .env("GIT_INDEX_FILE", other.path().join(".git/index"))
+            .output()
+            .expect("the test above");
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{text}");
+        assert!(text.contains(" 1 passed"), "{text}");
+    }
+
     /// An owner cleans after its own landing, before its hand-back replaces a
-    /// predecessor's head in the state (#9973). A head that a landing was
-    /// given but did not merge, or that none was given, frees nothing.
+    /// predecessor's head in the state (#9973), or records the first. A head
+    /// that a landing was given but did not merge, or that none was given,
+    /// frees nothing.
     #[test]
     fn an_owners_clean_takes_the_head_its_landing_merged() {
         for kind in KINDS {
-            for (conclusion, merged, frees) in [
+            for (conclusion, merged, in_row) in [
                 (Conclusion::Success, None, true),
-                (Conclusion::Failure, Some('b'), false),
+                (Conclusion::Failure, Some('b'), true),
+                (Conclusion::Failure, Some('d'), true),
+                (Conclusion::Success, None, false),
                 (Conclusion::Failure, Some('d'), false),
             ] {
+                let frees = merged.is_none();
                 let fixture = Fixture::new(kind);
+                if !in_row {
+                    fixture.change("s1", |step| {
+                        step.state = StepState::Doing;
+                        step.mr.clear();
+                        step.head.clear();
+                    });
+                }
+                let head = fixture.row("s1").head;
                 fixture.trees('b', false);
                 fixture.trees('d', false);
                 let app = names(kind).app;
@@ -1197,16 +1247,22 @@ mod elsewhere_tests {
                 .expect("land");
                 let last = output.last().expect("line");
                 assert_eq!(last == "merged s1", frees, "{output:?}");
+                fixture.round_names("s1", &[7]);
                 if let Some(head) = merged {
                     fixture.merge(7, head);
                 }
-                assert_eq!(fixture.row("s1").head, [sha('a')]);
+                assert_eq!(fixture.row("s1").head, head);
                 if frees {
                     lines(fixture.clean("s1", &[7]));
                     assert!(!clone.exists());
                 } else {
                     let why = fixture.clean("s1", &[7]).expect_err("not agreed");
-                    assert!(why.contains(&format!("not at {}", sha('a'))), "{why}");
+                    let shown = if in_row {
+                        format!("not at {}", sha('a'))
+                    } else {
+                        "has an agreed head for it".to_owned()
+                    };
+                    assert!(why.contains(&shown), "{why}");
                     assert!(clone.is_dir());
                 }
             }
