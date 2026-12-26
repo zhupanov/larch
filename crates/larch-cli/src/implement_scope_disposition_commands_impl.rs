@@ -1125,29 +1125,57 @@ fn session_mutation_context(tmpdir: &Path) -> Option<(PathBuf, String)> {
 ///
 /// The session gate proves which run asks, and nothing about the issue the
 /// caller typed. Bootstrap and adoption persist the issue, repository, and run
-/// id, so every one of those records that is present must agree.
+/// id. Every value present must agree, and a single record must tie the issue,
+/// and one the repository, to the run: values that agree only across incomplete
+/// records prove no ownership.
 fn require_own_tracking_issue(
     tmpdir: &Path,
     repo: &str,
     tracking_issue: &str,
 ) -> Result<(), String> {
     let (session_env, run_id) = session_mutation_context(tmpdir)
+        .filter(|(_, run_id)| !run_id.is_empty())
         .ok_or_else(|| "proceed-partial requires the run's session-env.sh".to_owned())?;
     let routing = tmpdir.join("bootstrap-routing.env");
     let sentinel = tmpdir.join("parent-issue.md");
-    for (label, asked, sources) in [
-        ("run id", run_id.as_str(), [(&routing, "RUN_ID"), (&sentinel, "RUN_ID")]),
-        ("--tracking-issue", tracking_issue, [(&routing, "ISSUE_NUMBER"), (&sentinel, "ISSUE_NUMBER")]),
-        ("--repo", repo, [(&routing, "REPO"), (&session_env, "REPO")]),
-    ] {
-        let persisted: Vec<String> = sources
-            .iter()
-            .map(|(path, key)| read_kv_first(path, key))
-            .filter(|value| !value.is_empty())
-            .collect();
-        if persisted.is_empty() || persisted.iter().any(|value| value != asked) {
+    let records = [
+        ["RUN_ID", "ISSUE_NUMBER", "REPO"].map(|key| read_kv_first(&routing, key)),
+        ["RUN_ID", "ISSUE_NUMBER", "REPO"].map(|key| read_kv_first(&sentinel, key)),
+        [
+            run_id.clone(),
+            String::new(),
+            read_kv_first(&session_env, "REPO"),
+        ],
+    ];
+    let asked = [
+        ("run id", run_id.as_str()),
+        ("--tracking-issue", tracking_issue),
+        ("--repo", repo),
+    ];
+    for ((label, asked), held) in records.iter().flat_map(|record| asked.iter().zip(record)) {
+        if !held.is_empty() && held != asked {
             return Err(format!(
                 "proceed-partial refused: {label} does not match this run's persisted identity"
+            ));
+        }
+    }
+    for (label, bound) in [
+        (
+            "--tracking-issue",
+            records
+                .iter()
+                .any(|[run, issue, _]| *run == run_id && issue == tracking_issue),
+        ),
+        (
+            "--repo",
+            records
+                .iter()
+                .any(|[run, _, held]| *run == run_id && held == repo),
+        ),
+    ] {
+        if !bound {
+            return Err(format!(
+                "proceed-partial refused: no persisted record ties {label} to this run id"
             ));
         }
     }
@@ -1925,6 +1953,64 @@ mod scope_disposition_unit_tests {
     /// to replace; an empty text removes one.
     type Case<'case> = (&'case str, &'case str, &'case str, &'case [(&'case str, &'case str)]);
 
+    const UNPROVEN_IDENTITIES: [Case<'static>; 9] = [
+        ("--tracking-issue", "o/r", "10", &[]),
+        ("--repo", "o/other", "42", &[]),
+        (
+            "--tracking-issue",
+            "o/r",
+            "10",
+            &[("parent-issue.md", "ISSUE_NUMBER=10\nRUN_ID=run-unit\n")],
+        ),
+        (
+            "run id",
+            "o/r",
+            "10",
+            &[
+                ("bootstrap-routing.env", ""),
+                ("parent-issue.md", "ISSUE_NUMBER=10\nRUN_ID=run-other\n"),
+            ],
+        ),
+        (
+            "run id",
+            "o/r",
+            "42",
+            &[("bootstrap-routing.env", ""), ("parent-issue.md", "")],
+        ),
+        ("session-env.sh", "o/r", "42", &[("session-env.sh", "")]),
+        // Each value agrees, but no one record holds it beside the run id.
+        (
+            "ties --tracking-issue",
+            "o/r",
+            "10",
+            &[
+                ("bootstrap-routing.env", "REPO=o/r\nRUN_ID=run-unit\n"),
+                ("parent-issue.md", "ISSUE_NUMBER=10\n"),
+            ],
+        ),
+        (
+            "ties --tracking-issue",
+            "o/r",
+            "10",
+            &[
+                ("bootstrap-routing.env", "ISSUE_NUMBER=10\nREPO=o/r\n"),
+                ("parent-issue.md", "RUN_ID=run-unit\n"),
+            ],
+        ),
+        (
+            "ties --repo",
+            "o/other",
+            "42",
+            &[
+                (
+                    "session-env.sh",
+                    "LARCH_LIVE_MUTATION_OK=true\nLARCH_RUN_ID=run-unit\n",
+                ),
+                ("bootstrap-routing.env", "REPO=o/other\n"),
+            ],
+        ),
+    ];
+
     /// A valid session never lifts the target check from another run's issue.
     #[test]
     fn proceed_partial_refuses_an_issue_the_run_does_not_own() {
@@ -1952,33 +2038,7 @@ mod scope_disposition_unit_tests {
             ))
         });
 
-        let cases: [Case<'_>; 6] = [
-            ("--tracking-issue", "o/r", "10", &[]),
-            ("--repo", "o/other", "42", &[]),
-            (
-                "--tracking-issue",
-                "o/r",
-                "10",
-                &[("parent-issue.md", "ISSUE_NUMBER=10\nRUN_ID=run-unit\n")],
-            ),
-            (
-                "run id",
-                "o/r",
-                "10",
-                &[
-                    ("bootstrap-routing.env", ""),
-                    ("parent-issue.md", "ISSUE_NUMBER=10\nRUN_ID=run-other\n"),
-                ],
-            ),
-            (
-                "run id",
-                "o/r",
-                "42",
-                &[("bootstrap-routing.env", ""), ("parent-issue.md", "")],
-            ),
-            ("session-env.sh", "o/r", "42", &[("session-env.sh", "")]),
-        ];
-        for (reason, repo, issue, replaced) in cases {
+        for (reason, repo, issue, replaced) in UNPROVEN_IDENTITIES {
             for (name, text) in RUN_IDENTITY.iter().chain(replaced) {
                 if text.is_empty() {
                     fs::remove_file(tmpdir.join(name)).expect("remove identity");

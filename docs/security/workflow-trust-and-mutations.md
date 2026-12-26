@@ -1152,8 +1152,10 @@ names its `DependencyTargetCheck`:
   `implement scope-disposition record`, asks for it in process. Before it files
   the follow-up or comments, it refuses a repository, tracking issue, or run id
   that differs from the ones the run persisted in `bootstrap-routing.env`,
-  `parent-issue.md`, and `session-env.sh`. No flag of `issue add-blocked-by`
-  lifts the check.
+  `parent-issue.md`, and `session-env.sh`. One of those records must hold the
+  issue together with the run id, and one the repository together with the run
+  id. Incomplete records that agree only between them are refused. No flag of
+  `issue add-blocked-by` lifts the check.
 
 `/epic` and `/audit-epic` refuse a proposal before they file anything when a
 new leaf that something else blocks opens a larch marker, because its edge could
