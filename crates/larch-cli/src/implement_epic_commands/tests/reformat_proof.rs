@@ -198,6 +198,7 @@ mod reformat_proof_tests {
                     let change = state.changes.get_mut(&change).expect("pr");
                     head.clone_into(&mut change.head);
                     change.merge_base = Some("moved".to_owned());
+                    drop(state);
                 };
                 let hook = CallHook(Box::new(act));
                 state.before.insert("gating_ci".to_owned(), hook);
