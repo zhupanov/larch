@@ -27,12 +27,13 @@ use super::{
     locks::{started, try_lock, unlock},
     recovering::refuse_hiding,
     replying::{HANDBACK_STOP_REASON, stop_step_jobs},
-    reviewing, round_files,
+    reviewing, round_files, round_inputs,
     steps::{keep_next_phase, mark_handed_back, note_once},
     unfinished::{self, Identity},
     write_atomic,
 };
 use larch_core::implement_epic::{
+    elsewhere,
     forge::{ChangeState, RunForge},
     handback::{
         Verdict,
@@ -41,9 +42,11 @@ use larch_core::implement_epic::{
         v2::{OwnerHandbackV2, parse_owner_v2, prepare},
     },
     holder,
+    identity::{StackResult, stack_change, step_prs},
     ops::{Effect, RunLists},
     reviewed::Verdict as Gate,
     table::{StateTable, Step, StepKind, StepState},
+    timeline::is_full_sha,
     utc_now,
 };
 use std::{
@@ -235,17 +238,32 @@ fn record_anew(
     let given = parse_owner_v2(&text, step)?;
     // With a recording begun, the state as it was before it.
     let table = run.table()?;
-    let handback = prepare(&table, &given)?;
-    let moves = recording::moves(&handback);
-    let done = table
-        .get(step)
-        .is_some_and(|row| row.state == StepState::Done);
+    let mut handback = prepare(&table, &given)?;
+    let row = table.get(step).ok_or_else(|| format!("no step `{step}`"))?;
+    recording::refuse_unreviewed(row, &handback)?;
+    let done = row.state == StepState::Done;
     if matches!(
         handback.owner.verdict,
         Verdict::Merged | Verdict::AlreadyDone
     ) {
         refuse_hiding(run, step, text.as_bytes())?;
     }
+    // Its state is saved, so each forge step before that was made.
+    let saved = match unfinished::own(run, step)? {
+        Some(kept) => run
+            .saved_table()?
+            .get(step)
+            .is_some_and(|row| kept.saved(row)),
+        None => false,
+    };
+    let unread = if handback.owner.verdict == Verdict::Merged && !saved {
+        with_forge(&run.epic(), async |forge, _| {
+            shown_merged(forge, run, row, dir, &mut handback).await
+        })?
+    } else {
+        None
+    };
+    let moves = recording::moves(&handback);
     if !going_on {
         unfinished::begin(run, dir, &handback, &moves, &identity)?;
     }
@@ -265,16 +283,13 @@ fn record_anew(
         verdict: verdict.as_str().to_owned(),
         when: jiff::Timestamp::now(),
     };
-    // Its state is saved, so each forge step before that was made.
-    if let Some(kept) = unfinished::own(run, step)?
-        && run
-            .saved_table()?
-            .get(step)
-            .is_some_and(|row| kept.saved(row))
-    {
+    if saved {
         return walk.finish(receipt);
     }
     let moves = walk.moves.clone();
+    if let Some(failure) = unread {
+        return walk.unrecorded(&[], &moves, &failure);
+    }
     // The move to `agreed` reads the forge only when the step's files leave
     // its gate open.
     let forge = moves.iter().any(Move::calls_forge)
@@ -304,6 +319,77 @@ fn record_anew(
             walk.unrecorded(&moves[..at], &moves[at..], &failure)
         }
     }
+}
+
+/// Hold a `merged` hand-back to the forge (#9788): its PRs are all the step's,
+/// each of them merged. A head that merged in place of the agreed one is
+/// taken for it when it makes the same change. Any other keeps the step
+/// agreed, as a landing that ended on it does. Gives the read that failed,
+/// which leaves nothing recorded.
+///
+/// # Errors
+/// A PR of the step left out, one nothing shows to be the step's, or one that
+/// is not merged.
+async fn shown_merged(
+    forge: &dyn RunForge,
+    run: &Run,
+    row: &Step,
+    dir: &Path,
+    handback: &mut OwnerHandbackV2,
+) -> Result<Option<String>, String> {
+    let (prs, heads) = (handback.owner.mr.clone(), handback.owner.head.clone());
+    let files = round_inputs::trusted(dir)?;
+    let changes = match reviewing::current(forge, &prs).await {
+        Ok((changes, _)) => changes,
+        Err(why) => return Ok(Some(why)),
+    };
+    let known = round_inputs::known(run, &row.name, &files)?;
+    if let Some(left) = known.iter().find(|pr| !prs.contains(*pr)) {
+        return Err(format!(
+            "the hand-back of {} leaves out {left}, which the step's records name: it is not shown merged",
+            row.name
+        ));
+    }
+    for change in &changes {
+        match round_inputs::shown(forge, run, &row.name, dir, &files, change).await {
+            Ok(true) => {}
+            Ok(false) => {
+                return Err(format!(
+                    "{} is not shown to be step {}'s",
+                    change.reference, row.name
+                ));
+            }
+            Err(why) => return Ok(Some(why)),
+        }
+        if change.state != ChangeState::Merged {
+            return Err(format!("{} is not merged", change.reference));
+        }
+    }
+    let step = step_prs(&prs, &heads);
+    for (index, (change, agreed)) in changes.iter().zip(&heads).enumerate() {
+        let (pr, head) = (&prs[index], &change.head);
+        if let Some(commit) = change.merge_commit.as_ref().filter(|sha| is_full_sha(sha))
+            && let Some(merged) = handback.owner.merged.get_mut(index)
+        {
+            merged.clone_from(commit);
+        }
+        if head == agreed || elsewhere::settled(&row.note, pr, head) {
+            continue;
+        }
+        let why = match stack_change(forge, &step, pr, agreed, head).await {
+            Ok(StackResult::Differs) => elsewhere::merged_at(pr, head, agreed),
+            Ok(_) => {
+                handback.owner.head[index].clone_from(head);
+                continue;
+            }
+            Err(error) => elsewhere::uncompared(pr, head, agreed, &error.to_string()),
+        };
+        handback.owner.verdict = Verdict::Agreed;
+        handback.owner.landing = Some(format!("blocked {why}"));
+        handback.owner.merged.clear();
+        break;
+    }
+    Ok(None)
 }
 
 /// The `left` of a `merged`, `review-required` or `agreed` hand-back.

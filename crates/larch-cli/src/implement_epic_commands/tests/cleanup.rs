@@ -335,7 +335,7 @@ mod cleanup_tests {
             .current_dir(&clone)
             .spawn()
             .expect("sleep");
-        let busy = block_on(clean_step(&world.run, "s1")).expect("clean");
+        let busy = block_on(clean_step(world.dyn_forge(), &world.run, "s1")).expect("clean");
         let _ = child.kill();
         let _ = child.wait();
         assert!(

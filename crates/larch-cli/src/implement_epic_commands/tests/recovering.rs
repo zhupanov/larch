@@ -167,7 +167,12 @@ mod recovering_tests {
         }
         step(run, "start", "s2").expect("independent");
         step(run, "give-up", "s1").expect("give-up");
-        let kept = super::super::block_on(clean_step(run, "s1")).expect("clean");
+        let kept = super::super::block_on(clean_step(
+            &larch_test_support::FakeRunForge::new(ForgeKind::GitHub),
+            run,
+            "s1",
+        ))
+        .expect("clean");
         assert!(kept[0].starts_with("kept s1 "), "{kept:?}");
     }
 
@@ -753,7 +758,14 @@ mod recovering_tests {
             let mut table = run.table().expect("table");
             table.steps[0].state = StepState::Done;
             run.save_table(&table).expect("table");
-            let kept = || super::super::block_on(clean_step(&run, "s1")).expect("clean");
+            let kept = || {
+                super::super::block_on(clean_step(
+                    &larch_test_support::FakeRunForge::new(kind),
+                    &run,
+                    "s1",
+                ))
+                .expect("clean")
+            };
             assert!(
                 kept()[0].contains("held for a broken session"),
                 "{:?}",

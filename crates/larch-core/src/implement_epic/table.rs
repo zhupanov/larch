@@ -524,12 +524,15 @@ impl StateTable {
 
     /// Whether one `blocked_by` or `merge_after` item is freed: a plain step
     /// once it is merged or done, a `<step>:agreed` once it is agreed, merged
-    /// or done. A dropped or missing step frees nothing.
+    /// or done. A dropped or missing step frees nothing, nor under protocol 2
+    /// one with a merge at another head still open ([`super::elsewhere`]).
     #[must_use]
     pub fn freed(&self, item: &str) -> bool {
         let (name, agreed) = reference_step(item);
         self.get(name).is_some_and(|step| {
-            if agreed {
+            if self.protocol == 2 && super::elsewhere::open(&step.note).is_some() {
+                false
+            } else if agreed {
                 step.state.has_agreed()
             } else {
                 step.state.is_landed()

@@ -14,7 +14,7 @@ use super::{
     version::Identity,
 };
 use larch_core::implement_epic::{
-    answers, blocks, brief, caps, chore, draft,
+    answers, blocks, brief, caps, chore, draft, elsewhere,
     forge::{ChangeState, Failure, RunForge},
     found::{FoundKind, anomaly_entry, found_step, next_anomaly},
     handback::{
@@ -2283,6 +2283,9 @@ pub fn settle_two(
                 run.log(&log.step, &log.line)?;
             }
         }
+        if answer.is_some() {
+            settle_elsewhere(run, &row)?;
+        }
         keep_count(run, reference)?;
         super::waitlist::park_new(run, &mut parked, &row.holds)?;
         used()?;
@@ -2316,6 +2319,30 @@ pub fn settle_two(
         settle(None, &|| Ok(()))?
     };
     Ok(Outcome::ok(vec![format!("settled\t{}", settled.reference)]))
+}
+
+/// Keep that the operator's answer to `row` settled the merge at another head
+/// it asked about (#9788), before the row that holds the step leaves the list.
+fn settle_elsewhere(run: &Run, row: &WaitingRow) -> Result<(), String> {
+    let mut table = run.table()?;
+    let mut changed = false;
+    for step in &mut table.steps {
+        let asked = elsewhere::all(&step.note).find(|merge| {
+            merge.standing == elsewhere::Standing::Differs && merge.asked_by(&row.why)
+        });
+        if let Some(merge) = asked.filter(|_| row.holds.contains(&step.name)) {
+            let settled = elsewhere::Elsewhere {
+                standing: elsewhere::Standing::Settled(row.reference.clone()),
+                ..merge
+            };
+            step.note = settled.noted(&step.note);
+            changed = true;
+        }
+    }
+    if changed {
+        run.save_table(&table)?;
+    }
+    Ok(())
 }
 
 /// The steps parked so far.
