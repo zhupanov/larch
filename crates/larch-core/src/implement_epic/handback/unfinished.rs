@@ -12,12 +12,21 @@ use super::super::{
 use super::{
     Verdict,
     recording::{Move, RecordLine, finish, make, utc_nanos},
+    remainder::Chosen,
     v2::OwnerHandbackV2,
 };
 use serde::{Deserialize, Serialize};
 
 /// The format this larch writes, and the only one it reads.
 const VERSION: u32 = 1;
+
+/// A question as it was asked: its ref alone may name another one later.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Asked {
+    pub reference: String,
+    /// When its waiting row was added.
+    pub since: String,
+}
 
 /// The file as it is written.
 #[derive(Deserialize, Serialize)]
@@ -35,9 +44,9 @@ struct Form {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     unclear: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    question: Option<String>,
+    question: Option<Asked>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    rest: Vec<String>,
+    rest: Vec<Chosen>,
 }
 
 /// One unfinished recording.
@@ -60,9 +69,9 @@ pub struct Unfinished {
     /// Why only the operator can tell how far an earlier larch got.
     pub unclear: Option<String>,
     /// The question that asks it.
-    pub question: Option<String>,
+    pub question: Option<Asked>,
     /// The steps the recording leaves the rest of the issue to, once chosen.
-    pub rest: Vec<String>,
+    pub rest: Vec<Chosen>,
 }
 
 /// Put the cells a recording sets from `from` into `to`; the plan's cells and

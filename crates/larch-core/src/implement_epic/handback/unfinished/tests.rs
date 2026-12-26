@@ -80,8 +80,16 @@ mod unfinished_tests {
         let mut kept = begun(StepState::Review, &parsed("agreed", 1, "-"));
         assert_eq!(Unfinished::parse(&kept.render()), Ok(kept.clone()));
         kept.unclear = Some("why".to_owned());
-        kept.question = Some("q1".to_owned());
-        kept.rest = vec!["a-rest".to_owned()];
+        kept.question = Some(Asked {
+            reference: "q1".to_owned(),
+            since: "2026-12-25T00:00:00Z".to_owned(),
+        });
+        let step = "a-rest".to_owned();
+        kept.rest = vec![
+            Chosen::Proposed { step: step.clone() },
+            Chosen::Sibling { step: step.clone() },
+            Chosen::Part { step, issue: None },
+        ];
         let text = kept.render();
         assert_eq!(Unfinished::parse(&text), Ok(kept));
         let later = text.replace("\"version\": 1", "\"version\": 2");

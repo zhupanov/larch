@@ -14,6 +14,7 @@ mod record_once_tests {
     use larch_core::implement_epic::{
         forge::{ChangeState, FailureKind, ForgeKind},
         table::{StateTable, Step, StepKind, StepState},
+        utc_now,
     };
     use larch_test_support::CallHook;
     use nix::{sys::stat::Mode, unistd::mkfifo};
@@ -353,19 +354,7 @@ mod record_once_tests {
         assert_eq!(comments(&world, &s2), std::slice::from_ref(&note));
         assert!(world.forge.state().issues[&s2].open);
 
-        let transcripts = world.scratch().join("transcripts");
-        fs::create_dir_all(transcripts.join("subagents")).expect("transcripts");
-        let checkpoint = block_on(checkpoint_with(
-            world.dyn_forge(),
-            &world.pace,
-            &world.run,
-            Some(&transcripts),
-            false,
-            false,
-            None,
-        ))
-        .expect("checkpoint")
-        .lines;
+        let checkpoint = checkpoint(&world).expect("checkpoint");
         assert!(
             checkpoint.contains(&"unrecorded s2".to_owned()),
             "{checkpoint:?}"
@@ -689,11 +678,33 @@ mod record_once_tests {
         let _ = fs::remove_file(world.run.dir.join("recordings-kept"));
     }
 
-    /// The operator's `answer` to question `q1`, which holds `step`.
-    fn answer(world: &World, step: &str, answer: &str) {
+    /// The operator's `answer` to `question`, which holds `step`.
+    fn answer(world: &World, step: &str, question: &str, answer: &str) {
         world.run.write("waiting.tsv", "").expect("waiting");
-        let line = format!("- 2026-12-25T00:00:00Z answer: q1 holds {step}: {answer}");
+        let text = format!("answer: {question} holds {step}: {answer}");
+        log(world, step, &text);
+    }
+
+    /// Add `entry`, `<phase>: <text>`, to the timeline of `step`.
+    fn log(world: &World, step: &str, entry: &str) {
+        let line = format!("- {} {entry}", utc_now());
         world.run.log(step, &line).expect("log");
+    }
+
+    /// A checkpoint of `world`'s run.
+    fn checkpoint(world: &World) -> Result<Vec<String>, String> {
+        let transcripts = world.scratch().join("transcripts");
+        fs::create_dir_all(transcripts.join("subagents")).expect("transcripts");
+        block_on(checkpoint_with(
+            world.dyn_forge(),
+            &world.pace,
+            &world.run,
+            Some(&transcripts),
+            false,
+            false,
+            None,
+        ))
+        .map(|outcome| outcome.lines)
     }
 
     /// What a larch before #9790 left, which kept no `recording.json`.
@@ -830,10 +841,7 @@ mod record_once_tests {
         let why = record(&world, "s3").expect_err("no answer");
         assert!(why.contains("question q2 holds the step"), "{why}");
         // Answered: they are counted. The hand-back says so.
-        answer(&world, "s3", "yes");
-        let log = dir(&world, "s3").join("log.md");
-        let text_of = fs::read_to_string(&log).expect("log");
-        fs::write(&log, text_of.replace("answer: q1", "answer: q2")).expect("log");
+        answer(&world, "s3", "q2", "Yes, they are counted");
         let why = record(&world, "s3").expect_err("not applied");
         assert!(why.contains("Apply the operator's answer"), "{why}");
         write(&world, "s3", &text.replace("red_after: 1", "red_after: 0"));
@@ -864,7 +872,7 @@ mod record_once_tests {
         as_an_earlier_larch(&world, "s4");
         let _ = fs::remove_file(dir(&world, "s4").join("handback-recorded"));
         record(&world, "s4").expect_err("unclear");
-        answer(&world, "s4", "begun, not counted");
+        answer(&world, "s4", "q1", "yes, not counted");
         steps::set(&SetArgs {
             run: world.run.dir.clone(),
             step: "s4".to_owned(),
@@ -1009,7 +1017,12 @@ mod record_once_tests {
         }
         assert_eq!(recorded(&world, "s4").len(), 1);
         // The answer that it had not begun, applied as the refusal says.
-        answer(&world, "s4", "no");
+        answer(&world, "s4", "q1", "no");
+        for _ in 0..2 {
+            let why = record(&world, "s4").expect_err("not begun");
+            assert!(why.contains("it had not begun: move handback.md"), "{why}");
+        }
+        assert_eq!(recorded(&world, "s4").len(), 1);
         for name in ["handback.md", "recording.json"] {
             let path = dir(&world, "s4").join(name);
             fs::rename(&path, path.with_extension("aside")).expect("aside");
@@ -1020,6 +1033,95 @@ mod record_once_tests {
                 .iter()
                 .any(|line| line.starts_with("recording s4"))
         );
+    }
+
+    /// An unclear agreement of `s3` with one red, its key written `key`, which
+    /// question `q1` asks about: the hand-back.
+    fn asked_about(world: &World, key: &str) -> String {
+        let red = [("red_after", "1")];
+        let text = form(ForgeKind::GitHub, "s3", "agreed", &red).replace("red_after:", key);
+        write(world, "s3", &text);
+        interrupted(world, "s3");
+        as_an_earlier_larch(world, "s3");
+        let _ = fs::remove_file(dir(world, "s3").join("handback-recorded"));
+        let why = record(world, "s3").expect_err("unclear");
+        assert!(why.contains("question q1 holds the step"), "{why}");
+        text
+    }
+
+    /// Only the operator's answer to that question, saying yes, settles it.
+    #[test]
+    fn no_other_line_or_answer_settles_an_unclear_recording() {
+        let world = world(ForgeKind::GitHub);
+        let text = asked_about(&world, "red_after:");
+        write(&world, "s3", &text.replace("red_after: 1", "red_after: 0"));
+        let mut number = 1;
+        let mut asks_again = |entries: &[&str]| {
+            world.run.write("waiting.tsv", "").expect("waiting");
+            for entry in entries {
+                let entry = entry.replace("<q>", &format!("q{number}"));
+                log(&world, "s3", &entry);
+            }
+            number += 1;
+            let why = record(&world, "s3").expect_err("no answer");
+            let asked = format!("question q{number} holds the step");
+            assert!(why.contains(&asked), "{why}");
+            assert_eq!(recorded(&world, "s3"), [] as [String; 0]);
+        };
+        // Withdrawn, a note quoting an answer.
+        asks_again(&[
+            "answer: <q> holds s3",
+            "note: <q> withdrawn: moot",
+            "note: he wrote answer: <q> holds s3: yes",
+        ]);
+        // Its number given to another question since, or another step's.
+        asks_again(&["ask: <q> holds s3: Ship it?", "answer: <q> holds s3: yes"]);
+        asks_again(&["answer: <q> holds s4: yes"]);
+        asks_again(&["answer: <q> holds s3: not sure"]);
+        // An answer from before it was asked.
+        let old = "- 2020-01-01T00:00:00Z answer: q5 holds s3: yes";
+        world.run.log("s3", old).expect("log");
+        asks_again(&[]);
+        answer(&world, "s3", "q6", "yes, counted");
+        assert_eq!(lines(record(&world, "s3")), ["next agreed"]);
+        assert_eq!(row(&world, "s3").red_after, 1);
+    }
+
+    /// The reds are found by the parser's rules for a key.
+    #[test]
+    fn a_spaced_red_count_is_not_counted_again() {
+        let world = world(ForgeKind::GitHub);
+        let text = asked_about(&world, " red_after :");
+        answer(&world, "s3", "q1", "yes, counted");
+        let why = record(&world, "s3").expect_err("not applied");
+        assert!(why.contains("Apply the operator's answer"), "{why}");
+        assert_eq!(saved(&world, "s3").red_after, 1);
+        let applied = text.replace(" red_after : 1", "red_after : 0");
+        write(&world, "s3", &applied);
+        assert_eq!(lines(record(&world, "s3")), ["next agreed"]);
+        assert_eq!(row(&world, "s3").red_after, 1);
+    }
+
+    #[test]
+    fn a_checkpoint_that_cannot_keep_an_unclear_recording_publishes_nothing() {
+        let world = world(ForgeKind::GitHub);
+        asked_about(&world, "red_after:");
+        // As it was before `record`; the write of what is kept fails.
+        let step = dir(&world, "s3");
+        for name in ["recording.json", "recording.md"] {
+            fs::remove_file(step.join(name)).expect("kept");
+        }
+        fs::create_dir(step.join("recording.md")).expect("no file");
+        let epic = names(ForgeKind::GitHub).epic;
+        let body = || world.forge.state().issues[epic].body.clone();
+        let before = body();
+        let why = checkpoint(&world).expect_err("not kept");
+        assert!(why.contains("so nothing is published"), "{why}");
+        assert_eq!(body(), before);
+        fs::remove_dir(step.join("recording.md")).expect("file");
+        checkpoint(&world).expect("kept");
+        assert!(step.join("recording.json").is_file());
+        assert_ne!(body(), before);
     }
 
     /// One recording's state lock is held from its save of the state through
@@ -1184,10 +1286,11 @@ mod record_once_tests {
     fn a_retry_keeps_the_step_first_proposed_for_the_remainder() {
         let world = world(ForgeKind::GitHub);
         let kind = ForgeKind::GitHub;
+        // The note's entry of it reads as one naming split parts.
         write(
             &world,
             "s3",
-            &form(kind, "s3", "agreed", &[("left", "the docs")]),
+            &form(kind, "s3", "agreed", &[("left", "parts still needed")]),
         );
         interrupted(&world, "s3");
         add_s5(&world, 3, &[]);
@@ -1211,10 +1314,15 @@ mod record_once_tests {
             lines(record(&world, "s3")),
             [
                 "next agreed".to_owned(),
-                format!("remainder add s3-rest {own} s3 the rest of {own} after step s3: the docs")
+                format!(
+                    "remainder add s3-rest {own} s3 the rest of {own} after step s3: parts still needed"
+                )
             ]
         );
-        assert_eq!(row(&world, "s3").note, "left: the docs, in step s3-rest");
+        assert_eq!(
+            row(&world, "s3").note,
+            "left: parts still needed, in step s3-rest"
+        );
     }
 
     #[test]

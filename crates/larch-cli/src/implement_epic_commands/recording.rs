@@ -559,7 +559,7 @@ impl Walk<'_> {
             let tsv = fs::read_to_string(&path).unwrap_or_default();
             let kept = unfinished::own(self.run, name).map_err(Stop::Failed)?;
             let chosen = kept.as_ref().map_or(&[][..], |kept| &kept.rest);
-            let (line, steps) = if chosen.is_empty() {
+            let (line, chosen) = if chosen.is_empty() {
                 let recorded = remainder::recorded(&tsv, text);
                 remainder::link(&mut table, name, text, recorded.as_deref()).map_err(refused)?
             } else {
@@ -569,9 +569,10 @@ impl Walk<'_> {
                 (line, chosen.to_vec())
             };
             if let Some(kept) = kept {
-                unfinished::choose(self.dir, kept, &steps).map_err(Stop::Failed)?;
+                unfinished::choose(self.dir, kept, &chosen).map_err(Stop::Failed)?;
             }
             lines.push(line);
+            let steps = remainder::names(&chosen);
             write_atomic(&path, &remainder::keep(&tsv, text, &steps)).map_err(Stop::Failed)?;
         }
         if self.moves.contains(&Move::Approval) {

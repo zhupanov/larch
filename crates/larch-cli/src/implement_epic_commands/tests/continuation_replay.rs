@@ -16,6 +16,7 @@ mod continuation_replay_tests {
     use larch_core::implement_epic::{
         forge::ForgeKind,
         table::{StateTable, Step, StepKind, StepState},
+        utc_now,
     };
     use std::{fmt::Write as _, fs, time::SystemTime};
 
@@ -293,8 +294,8 @@ mod continuation_replay_tests {
             }
             let dir = run.step_dir("s3").expect("dir");
             run.write("waiting.tsv", "").expect("waiting");
-            run.log("s3", "- 2026-12-25T00:00:00Z answer: q1 holds s3: counted")
-                .expect("log");
+            let line = format!("- {} answer: q1 holds s3: yes, counted", utc_now());
+            run.log("s3", &line).expect("log");
             recorded(&run).expect_err("not applied");
             let handback = dir.join("handback.md");
             let text = fs::read_to_string(&handback).expect("text");

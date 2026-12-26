@@ -15,12 +15,13 @@ use super::{
 use larch_core::implement_epic::{
     handback::{
         recording::{Move, digest, last_record, moves},
-        unfinished::{Earlier, Unfinished, earlier, rows},
+        remainder::Chosen,
+        unfinished::{Asked, Earlier, Unfinished, earlier, rows},
         v2::{OwnerHandbackV2, parse_owner_v2, prepare},
     },
     ops::RunLists,
     table::{StateTable, Step, StepKind, WaitingKind, one_line},
-    timeline::{Answer, Form as _},
+    timeline::{Answer, Ask, Form as _},
     waiting::question_number,
 };
 use std::{
@@ -92,6 +93,17 @@ struct Partial {
     text: String,
     handback: OwnerHandbackV2,
     kept: Unfinished,
+}
+
+impl Partial {
+    /// [`complete`] what is left of the recording that `row` in `table` is
+    /// in, where that is known and not all saved.
+    fn complete(&mut self, table: &StateTable, row: &Step) -> Result<(), String> {
+        if self.kept.whole || self.kept.unclear.is_some() {
+            return Ok(());
+        }
+        complete(table.clone(), &mut self.kept, &self.handback, row)
+    }
 }
 
 /// Read what an earlier larch left of the hand-back of the saved `row`:
@@ -257,8 +269,15 @@ pub(super) fn resumed(
         )
     };
     // An unclear one's, once the answer that its reds are counted is applied.
-    let applied = kept.unclear.is_some() && digest == recording_digest(&without_reds(dir)?);
-    let given = if applied { &kept.digest } else { digest };
+    let applied = match kept.unclear {
+        Some(_) => reds_counted(step, dir, digest)?,
+        None => None,
+    };
+    let given = if applied.is_some() {
+        &kept.digest
+    } else {
+        digest
+    };
     kept.admit(given, &owner(dir, step)).map_err(|why| {
         refused(
             &why,
@@ -273,7 +292,7 @@ pub(super) fn resumed(
         kept.admit_step(row).map_err(|why| refused(&why, undo))?;
     }
     let going_on = if kept.unclear.is_some() {
-        settled(run, step, dir, kept.clone(), applied)?
+        settled(run, step, dir, kept.clone(), applied.as_deref())?
     } else {
         kept.clone()
     };
@@ -330,7 +349,7 @@ pub(super) fn begin(
 ///
 /// # Errors
 /// Names the file when it can't be written.
-pub(super) fn choose(dir: &Path, mut kept: Unfinished, steps: &[String]) -> Result<(), String> {
+pub(super) fn choose(dir: &Path, mut kept: Unfinished, steps: &[Chosen]) -> Result<(), String> {
     if kept.rest == steps {
         return Ok(());
     }
@@ -354,14 +373,16 @@ pub(super) fn end(dir: &Path) -> Result<(), String> {
 }
 
 /// Give `kept` the rows that recording `handback` from its start row still
-/// leaves, after the `saved` row there is.
+/// leaves, after the `saved` row there is in `table`.
+///
+/// # Errors
+/// Refuses a hand-back its step does not allow.
 fn complete(
-    run: &Run,
+    mut table: StateTable,
     kept: &mut Unfinished,
     handback: &OwnerHandbackV2,
     saved: &Step,
 ) -> Result<(), String> {
-    let mut table = run.saved_table()?;
     *table.get_mut(&saved.name)? = kept.rows[0].clone();
     let handback = prepare(&table, handback)?;
     let (mut next, whole) = rows(&table, &RunLists::default(), &handback, &moves(&handback));
@@ -384,9 +405,7 @@ pub(super) fn adopt(run: &Run, step: &str) -> Result<(), String> {
     let Some(mut left) = partial(run, row)? else {
         return Ok(());
     };
-    if !left.kept.whole && left.kept.unclear.is_none() {
-        complete(run, &mut left.kept, &left.handback, row)?;
-    }
+    left.complete(&table, row)?;
     save(&dir_of(run, step), &left.kept, &left.text)
 }
 
@@ -408,110 +427,188 @@ pub(super) fn persist(run: &Run) -> Result<(), String> {
     }
     // A `record` writes its receipt under it.
     let _lock = StateLock::take(run, "checkpoint")?;
-    for step in found {
+    let table = run.saved_table()?;
+    for row in table.steps.iter().filter(|row| found.contains(&row.name)) {
+        let Some(mut left) = partial(run, row)? else {
+            continue;
+        };
         // One its step does not allow is refused by `record`, and still held.
-        if let Err(why) = adopt(run, &step) {
+        if let Err(why) = left.complete(&table, row) {
             eprintln!(
-                "checkpoint: warning: {step}'s hand-back: {}",
+                "checkpoint: warning: {}'s hand-back: {}",
+                row.name,
                 one_line(&why)
             );
+            continue;
         }
+        save(&dir_of(run, &row.name), &left.kept, &left.text).map_err(|why| {
+            format!(
+                "{}'s unfinished recording can't be kept, so nothing is published: {why}",
+                row.name
+            )
+        })?;
     }
     Ok(())
 }
 
-/// The hand-back whose recording began, its `red_after` 0.
-fn without_reds(dir: &Path) -> Result<String, String> {
-    let path = dir.join(HANDBACK_COPY);
-    let text = fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))?;
-    Ok(text
-        .split_inclusive('\n')
-        .map(|line| match line.strip_prefix("red_after:") {
-            Some(_) if line.ends_with('\n') => "red_after: 0\n",
-            Some(_) => "red_after: 0",
-            None => line,
-        })
-        .collect())
+/// The text of the step's hand-back, whose digest is `digest`, when it is the
+/// one whose recording began but for a `red_after` of 0: the operator's answer
+/// about its reds is applied.
+fn reds_counted(step: &str, dir: &Path, digest: &str) -> Result<Option<String>, String> {
+    let read = |name: &str| {
+        let path = dir.join(name);
+        fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))
+    };
+    let mut begun = parse_owner_v2(&read(HANDBACK_COPY)?, step)?;
+    begun.owner.red_after = 0;
+    // `record` says what is wrong with one that can't be read.
+    let Ok(text) = read("handback.md") else {
+        return Ok(None);
+    };
+    let same = parse_owner_v2(&text, step).is_ok_and(|given| given == begun);
+    Ok((same && recording_digest(&text) == digest).then_some(text))
 }
 
-/// Whether `question` is still on the run's waiting list.
-fn listed(run: &Run, question: &str) -> Result<bool, String> {
-    Ok(run
-        .waiting()?
-        .iter()
-        .any(|row| row.kind == WaitingKind::Question && row.reference == question))
-}
-
-/// Whether the step's timeline has the operator's answer to `question`: a
-/// row that is gone may be lost with a broken session, or withdrawn.
-fn answered(run: &Run, step: &str, question: &str) -> Result<bool, String> {
-    let number = question_number(question);
-    Ok(log_text(run, step)?.lines().any(|line| {
-        line.split_once(" answer: ")
-            .and_then(|(_, text)| Answer::parse(text))
-            .is_some_and(|given| Some(given.question) == number && given.answer.is_some())
+/// Whether the question `asked` is still on the run's waiting list.
+fn listed(run: &Run, asked: &Asked) -> Result<bool, String> {
+    Ok(run.waiting()?.iter().any(|row| {
+        row.kind == WaitingKind::Question
+            && (&row.reference, &row.since) == (&asked.reference, &asked.since)
     }))
 }
 
-/// The unclear recording `kept` once the operator has said how far it got,
-/// and that is `applied` to the hand-back when it has reds.
+/// What the operator is asked about the unclear recording `kept`.
+fn wording(step: &str, kept: &Unfinished) -> String {
+    format!(
+        "The recording of {step}'s {} hand-back is unclear: {}. Had it begun? Start the answer with yes or no; with yes, say whether its reds are counted.",
+        kept.verdict,
+        kept.unclear.as_deref().unwrap_or_default()
+    )
+}
+
+/// The operator's answer to the question `asked` in the words `why`, from the
+/// step's timeline: a row that is gone may be lost with a broken session, or
+/// withdrawn, and its number then given to another question.
+fn answered(run: &Run, step: &str, asked: &Asked, why: &str) -> Result<Option<String>, String> {
+    let number = question_number(&asked.reference);
+    let why = one_line(why);
+    for line in log_text(run, step)?.lines() {
+        let Some((phase, text)) = line
+            .strip_prefix("- ")
+            .and_then(|line| line.split_once(' '))
+            .filter(|(time, _)| *time >= asked.since.as_str())
+            .and_then(|(_, entry)| entry.split_once(": "))
+        else {
+            continue;
+        };
+        match phase {
+            "ask"
+                if Ask::parse(text)
+                    .is_some_and(|ask| Some(ask.question) == number && ask.text != why) =>
+            {
+                return Ok(None);
+            }
+            // The first ends the question, with an answer or withdrawn.
+            "answer" => {
+                if let Some(given) =
+                    Answer::parse(text).filter(|given| Some(given.question) == number)
+                {
+                    let held = given.holds.iter().any(|held| held == step);
+                    return Ok(given.answer.filter(|_| held));
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(None)
+}
+
+/// Whether the operator's `answer` says that the recording had begun, by its
+/// first word; `None` when that is neither yes nor no.
+fn had_begun(answer: &str) -> Option<bool> {
+    let first = answer
+        .split(|letter: char| !letter.is_alphabetic())
+        .find(|word| !word.is_empty())?;
+    match first.to_lowercase().as_str() {
+        "yes" => Some(true),
+        "no" => Some(false),
+        _ => None,
+    }
+}
+
+/// The unclear recording `kept` once the operator has said that it had begun,
+/// and that is `applied`: the hand-back's text, with no reds left to count.
 ///
 /// # Errors
-/// Asks the operator once, and refuses until the answer is there and applied.
+/// Asks the operator until the answer says yes or no, and refuses until it is
+/// yes and applied.
 fn settled(
     run: &Run,
     step: &str,
     dir: &Path,
     mut kept: Unfinished,
-    applied: bool,
+    applied: Option<&str>,
 ) -> Result<Unfinished, String> {
     let why = kept.unclear.clone().unwrap_or_default();
+    let aside =
+        format!("move handback.md and {RECORDING} aside: the step stays as the state has it");
     let act = format!(
-        "if it had not begun, move handback.md and {RECORDING} aside: the step stays as the state has it. If it had: when it has reds and they are not counted, add them with `set {step} red_after=<n>`; then set `red_after: 0` in handback.md, and record again"
+        "when it has reds and they are not counted, add them with `set {step} red_after=<n>`; then set `red_after: 0` in handback.md, and record again"
     );
-    let question = kept.question.clone();
-    let known = match &question {
-        Some(question) => !listed(run, question)? && answered(run, step, question)?,
+    let asking = wording(step, &kept);
+    let waits = match &kept.question {
+        Some(asked) => listed(run, asked)?,
         None => false,
     };
-    if !known {
-        let asked = match question {
-            Some(question) if listed(run, &question)? => question,
-            _ => ask_once(
-                run,
-                &[step.to_owned()],
-                &format!(
-                    "The recording of {step}'s {} hand-back is unclear: {why}. Had it begun, and are its reds counted?",
-                    kept.verdict
-                ),
-            )?,
-        };
-        kept.question = Some(asked.clone());
-        write_atomic(&dir.join(RECORDING), &kept.render())?;
-        return Err(format!(
-            "{why}: question {asked} holds the step. Once it is answered: {act}"
-        ));
+    let answer = match &kept.question {
+        Some(asked) if !waits => answered(run, step, asked, &asking)?,
+        _ => None,
+    };
+    match answer.as_deref().and_then(had_begun) {
+        Some(true) => {}
+        Some(false) => {
+            return Err(format!(
+                "{why}. The operator's answer is that it had not begun: {aside}"
+            ));
+        }
+        None => {
+            if !waits {
+                let reference = ask_once(run, &[step.to_owned()], &asking)?;
+                let since = run
+                    .waiting()?
+                    .into_iter()
+                    .find(|row| row.reference == reference)
+                    .map(|row| row.since)
+                    .ok_or_else(|| format!("question {reference} is gone: run record again"))?;
+                kept.question = Some(Asked { reference, since });
+                write_atomic(&dir.join(RECORDING), &kept.render())?;
+            }
+            let reference = kept.question.map_or_default(|asked| asked.reference);
+            return Err(format!(
+                "{why}: question {reference} holds the step. Once it is answered: if it had not begun, {aside}. If it had: {act}"
+            ));
+        }
     }
-    if !applied {
+    let Some(text) = applied else {
         return Err(format!("{why}. Apply the operator's answer: {act}"));
-    }
-    let text = without_reds(dir)?;
-    kept.digest = recording_digest(&text);
+    };
+    kept.digest = recording_digest(text);
     kept.unclear = None;
     // One carried in is recorded from this run's state.
     if kept.run != run.dir.display().to_string() {
         return Ok(kept);
     }
-    let saved = run.saved_table()?.get(step).cloned();
+    let table = run.saved_table()?;
+    let saved = table.get(step).cloned();
     // The state from before it, with the reds the answer added.
     if let Some(saved) = saved
         && let Some(start) = run.table()?.get(step)
         && start.state == kept.rows[0].state
     {
         kept.rows[0] = start.clone();
-        complete(run, &mut kept, &parse_owner_v2(&text, step)?, &saved)?;
+        complete(table, &mut kept, &parse_owner_v2(text, step)?, &saved)?;
     }
-    save(dir, &kept, &text)?;
+    save(dir, &kept, text)?;
     Ok(kept)
 }
 
@@ -548,7 +645,7 @@ fn hold(run: &Run, step: &Step) -> Result<Option<Hold>, String> {
         None => kept.left(Some(step)),
     };
     let asked = match kept.question {
-        Some(question) if listed(run, &question)? => Some(question),
+        Some(asked) if listed(run, &asked)? => Some(asked.reference),
         _ => None,
     };
     let verdict = kept.verdict;
