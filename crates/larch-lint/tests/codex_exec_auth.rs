@@ -87,6 +87,14 @@ fn codex_exec_auth_keeps_reasoned_suppressions_and_ignores_comments() {
         .stderr("");
 }
 
+/// Writes the product's own account registry into `repository`.
+fn write_registry(repository: &TempRepo) {
+    repository.write(
+        "crates/larch-core/src/vendor/accounts/vendors.rs",
+        include_bytes!("../../larch-core/src/vendor/accounts/vendors.rs"),
+    );
+}
+
 #[test]
 fn a_launch_or_a_credential_outside_the_account_decision_is_found() {
     let repository = TempRepo::new();
@@ -96,10 +104,13 @@ fn a_launch_or_a_credential_outside_the_account_decision_is_found() {
         "fn run() { Command::new(CLI).arg(\"-p\"); }\n",
         "fn key() { std::env::var(\"CODEX_API_KEY\"); }\n",
         "fn child() { give(ChildEnvironment::CursorApiKey); }\n",
-        "fn git() { Command::new(\"git\"); }\n",
+        "fn token() { std::env::var(\"CODEX_ACCESS_TOKEN\"); }\n",
+        "fn wrapper() { Command::new(\"cursor\"); }\n",
+        "fn git(cursor_api_key: &str) { Command::new(\"git\").arg(cursor_api_key); }\n",
         "#[cfg(test)]\nmod tests { fn run() { Command::new(\"claude\"); } }\n",
     );
     repository.write("crates/example/src/bypass.rs", source.as_bytes());
+    write_registry(&repository);
     repository.write("crates/example/tests/fixture.rs", source.as_bytes());
     repository.write(
         "crates/larch-core/src/vendor/auth.rs",
@@ -116,7 +127,55 @@ fn a_launch_or_a_credential_outside_the_account_decision_is_found() {
         ))
         .stdout(predicate::str::contains("bypass.rs:4: vendor credential"))
         .stdout(predicate::str::contains("bypass.rs:5: vendor credential"))
-        .stdout(predicate::str::contains("bypass.rs:").count(3))
+        .stdout(predicate::str::contains("bypass.rs:6: vendor credential"))
+        .stdout(predicate::str::contains(
+            "bypass.rs:7: vendor executable started",
+        ))
+        .stdout(predicate::str::contains("bypass.rs:").count(5))
         .stdout(predicate::str::contains("fixture.rs").not())
         .stdout(predicate::str::contains("auth.rs").not());
+}
+
+#[test]
+fn a_vendor_added_to_the_registry_joins_the_launch_inventory() {
+    let repository = TempRepo::new();
+    let bypass = concat!(
+        "fn run() { std::process::Command::new(\"invented\"); }\n",
+        "fn key() { std::env::var(\"INVENTED_KEY\"); }\n",
+        "fn child() { give(ChildEnvironment::InventedKey); }\n",
+    );
+    write_registry(&repository);
+    repository.write("crates/example/src/bypass.rs", bypass.as_bytes());
+    repository.commit_all();
+    TempRepo::command_from(repository.path())
+        .args(["rule", "codex-exec-auth"])
+        .assert()
+        .success();
+
+    repository.write(
+        "crates/larch-core/src/vendor/accounts/invented.rs",
+        include_bytes!("../../larch-test-support/src/accounts.rs"),
+    );
+    repository.commit_all();
+    TempRepo::command_from(repository.path())
+        .args(["rule", "codex-exec-auth"])
+        .assert()
+        .code(1)
+        .stdout(predicate::str::contains(
+            "bypass.rs:1: vendor executable started",
+        ))
+        .stdout(predicate::str::contains("bypass.rs:2: vendor credential"))
+        .stdout(predicate::str::contains("bypass.rs:3: vendor credential"));
+}
+
+#[test]
+fn a_registry_that_names_no_vendor_is_an_error() {
+    let repository = TempRepo::new();
+    repository.write("crates/larch-core/Cargo.toml", b"[package]\n");
+    repository.commit_all();
+    TempRepo::command_from(repository.path())
+        .args(["rule", "codex-exec-auth"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("no AccountVendor"));
 }
