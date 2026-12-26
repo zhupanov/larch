@@ -314,9 +314,21 @@ mod gitlab_filing_tests {
             .label(larch_core::gitlab::GitLabLifecycle::Implementing)
             .expect("label")
             .to_owned();
-        let link = |check| {
-            owner.set_blocked_by(&NeverCancelled, &authorization, &path, (2, 1), true, check)
+        let done = GitLabLifecycleConfig::default()
+            .label(larch_core::gitlab::GitLabLifecycle::Done)
+            .expect("label")
+            .to_owned();
+        let set_link = |present, check| {
+            owner.set_blocked_by(
+                &NeverCancelled,
+                &authorization,
+                &path,
+                (2, 1),
+                present,
+                check,
+            )
         };
+        let link = |check| set_link(true, check);
         let set = |labels: Vec<String>, body: &str| {
             let mut tracker = served.tracker.lock().expect("tracker");
             let issue = tracker.issues.get_mut(&2).expect("issue");
@@ -324,7 +336,8 @@ mod gitlab_filing_tests {
             issue.body = body.to_owned();
         };
         for (labels, body) in [
-            (vec![label], "plain"),
+            (vec![label.clone()], "plain"),
+            (vec![label.clone(), done], "plain"),
             (vec!["needs-clarification".to_owned()], "plain"),
             (Vec::new(), "<!--  larch:plan:start -->"),
         ] {
@@ -353,5 +366,14 @@ mod gitlab_filing_tests {
             link(DependencyTargetCheck::SkipKeywordTriage).await,
             Ok(EpicMutation::Applied)
         );
+        set(vec![label], "plain");
+        assert_eq!(
+            set_link(false, DependencyTargetCheck::SkipKeywordTriage)
+                .await
+                .expect_err("protected")
+                .kind(),
+            EpicForgeErrorKind::Conflict
+        );
+        assert_eq!(served.snapshot().issues[&2].blocked_by, [1]);
     }
 }

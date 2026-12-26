@@ -899,6 +899,8 @@ mod tests {
     #[derive(Default)]
     struct FakeGateway {
         calls: RefCell<Vec<Call>>,
+        /// What each edge asked the write to recheck on its blocked issue.
+        checks: RefCell<Vec<(u64, DependencyTargetCheck)>>,
         creates: RefCell<VecDeque<Result<GatewayCreateOutcome, String>>>,
         edges: RefCell<VecDeque<Result<(), String>>>,
         cleanup_error: RefCell<Option<String>>,
@@ -937,8 +939,9 @@ mod tests {
             client: u64,
             blocker: u64,
             blocker_id: Option<u64>,
-            _target_check: DependencyTargetCheck,
+            target_check: DependencyTargetCheck,
         ) -> Result<(), String> {
+            self.checks.borrow_mut().push((client, target_check));
             self.calls
                 .borrow_mut()
                 .push(Call::Edge(client, blocker, blocker_id));
@@ -1023,6 +1026,28 @@ mod tests {
             [
                 "▶ /issue: creating item 1/3 (topo position 1)...",
                 "▶ /issue: creating item 3/3 (topo position 3)...",
+            ]
+        );
+    }
+
+    #[test]
+    fn an_edge_enforces_the_target_policy_except_on_the_issue_the_batch_created() {
+        let plan = plan(concat!(
+            "ITEM_1_VERDICT=CREATE\n",
+            "ITEM_1_BLOCKED_BY=77\n",
+            "ITEM_1_BLOCKS=10\n",
+            "ITEM_2_VERDICT=CREATE\n",
+            "ITEM_3_VERDICT=CREATE\n",
+        ));
+        let gateway =
+            FakeGateway::with_creates(vec![Ok(created(1)), Ok(created(2)), Ok(created(3))]);
+        let report = run_batch(&plan, &bodies(), &gateway, &mut |_| {});
+        assert_eq!(report.failed, 0);
+        assert_eq!(
+            gateway.checks.into_inner(),
+            [
+                (101, DependencyTargetCheck::OwnTarget),
+                (10, DependencyTargetCheck::Enforce),
             ]
         );
     }

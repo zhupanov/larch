@@ -61,7 +61,7 @@ use larch_core::{
         GitLabProjectPath, GitLabReference, GitLabState, parse_iid,
     },
     has_implement_epic_marker, has_proposal_token, opens_larch_marker, prepare_gitlab_proposal,
-    redact, render_proposal,
+    redact, refuse_marked_blocked_leaf, render_proposal,
 };
 use proposal::{ProposalHost, preflight, resume_record, staged_description};
 use serde_json::{Value, json};
@@ -598,6 +598,7 @@ async fn create_epic(
     // the check reads what would be published.
     let bodies = draft.leaves.iter().map(|leaf| leaf.body.as_str());
     crate::epic_commands::refuse_lift_section(bodies.chain([description.as_str()]))?;
+    refuse_marked_blocked_leaf(&draft)?;
     check_description(&description, GITLAB_DESCRIPTION_LIMIT)?;
     let preview = preflight(&draft, &description)?;
     let ids = vec!["gid://gitlab/Note/18446744073709551615".to_owned(); preview.parts().len()];

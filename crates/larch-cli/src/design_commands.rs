@@ -693,7 +693,8 @@ fn route_with(arguments: &[OsString], pause_load: PauseLoad<'_>) -> ExitCode {
 
     let body = String::from_utf8_lossy(&fs::read(issue_body_file).unwrap_or_default()).into_owned();
     // The reader `pause-load` uses decides, so a quoted marker never routes there.
-    if classify_named_block(&body, DESIGN_PAUSE_MARKER) != Ok(None) {
+    let has_pause_block = classify_named_block(&body, DESIGN_PAUSE_MARKER) != Ok(None);
+    if has_pause_block {
         let mut pause_arguments: Vec<OsString> = vec![
             "design".into(),
             "pause-load".into(),
@@ -1292,6 +1293,63 @@ mod tests {
             read(&design_tmpdir.join(".design-route-result.env")),
             "ROUTE=cancel-pause-load\nBRAINSTORM_PREFIX=false\nERROR=boom\nERROR=design-pause-load-failed\n"
         );
+    }
+
+    #[test]
+    fn route_reaches_pause_load_only_for_a_live_pause_block() {
+        let start = "<!-- larch:design-pause:start -->";
+        let block = format!("{start}\nSTEP=2\n<!-- larch:design-pause:end -->\n");
+        let route = |body: &str| {
+            let session = DesignSession::builder(DesignFixture::Committed)
+                .build()
+                .expect("build design session");
+            let body_file = session.design_tmpdir().join("route-body.md");
+            fs::write(&body_file, body).expect("issue body");
+            let loads = std::cell::Cell::new(0);
+            let code = route_with(
+                &arguments(&[
+                    "--design-tmpdir",
+                    session.design_tmpdir().to_str().expect("utf8 tmpdir"),
+                    "--issue",
+                    "7680",
+                    "--issue-title",
+                    "Fixture",
+                    "--issue-body-file",
+                    body_file.to_str().expect("utf8 body path"),
+                    "--has-clarify-label",
+                    "false",
+                    "--claude-pid",
+                    "4242",
+                    "--session-id",
+                    "sid",
+                ]),
+                &|_: &[OsString]| {
+                    loads.set(loads.get() + 1);
+                    (0, "LOAD_OK=false\nERROR=stub\n".to_owned())
+                },
+            );
+            assert_eq!(code, ExitCode::SUCCESS);
+            let result = read(&session.design_tmpdir().join(".design-route-result.env"));
+            let route = result.lines().next().expect("route row").to_owned();
+            (loads.get(), route)
+        };
+        for quoted in [
+            format!("The marker `{start}` opens a pause.\n"),
+            format!("```text\n{block}```\n"),
+        ] {
+            assert_eq!(route(&quoted), (0, "ROUTE=proceed".to_owned()), "{quoted}");
+        }
+        for live in [
+            block.clone(),
+            format!("```text\n{block}```\n{block}"),
+            format!("{start}\nSTEP=2\n"),
+        ] {
+            assert_eq!(
+                route(&live),
+                (1, "ROUTE=cancel-pause-load".to_owned()),
+                "{live}"
+            );
+        }
     }
 
     struct RecordingEffects {

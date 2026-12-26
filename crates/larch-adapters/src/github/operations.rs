@@ -627,7 +627,7 @@ pub enum DependencyTargetCheck {
 }
 
 /// Report whether an issue reads as a security report, by label or keyword.
-pub(crate) fn dependency_target_is_security_sensitive<'a>(
+pub fn dependency_target_is_security_sensitive<'a>(
     labels: &[String],
     texts: impl IntoIterator<Item = &'a str>,
 ) -> bool {
@@ -5882,6 +5882,91 @@ mod service_tests {
             expected,
             "every answer is used"
         );
+    }
+
+    #[tokio::test]
+    async fn dependency_targets_are_rechecked_without_a_timestamp() {
+        let target = |title: &str, body: &str| {
+            json!({
+                "updated_at": "2026-07-12T10:00:00Z", "state": "open", "title": title,
+                "body": body, "labels": [],
+            })
+            .to_string()
+        };
+        let present = json!([{ "number": 12, "id": 222 }]).to_string();
+        let edge = |target_check| DependencyEdge {
+            owner: "o",
+            repo: "r",
+            client_issue: 5,
+            blocker_id: 222,
+            expected_updated_at: None,
+            target_check,
+        };
+        for check in [
+            DependencyTargetCheck::Enforce,
+            DependencyTargetCheck::SkipKeywordTriage,
+        ] {
+            // The stub serves no write, so a request past the check would fail.
+            let (service, server) = stub_service(vec![
+                (200, String::from("[]")),
+                (200, target("[IMPLEMENTING] X", "")),
+                (200, present.clone()),
+                (200, target("[IMPLEMENTING] X", "")),
+            ]);
+            let (cancellation, authorized) = (Cancellation::new(), operator_request());
+            assert_eq!(
+                service
+                    .add_blocked_by(&cancellation, &authorized, edge(check))
+                    .await
+                    .expect_err("a protected target gains no blocker"),
+                GitHubOperationError::ProtectedDependencyTarget
+            );
+            assert_eq!(
+                service
+                    .remove_blocked_by(&cancellation, &authorized, edge(check))
+                    .await
+                    .expect_err("a protected target loses no blocker"),
+                GitHubOperationError::ProtectedDependencyTarget
+            );
+            server.join().expect("stub completed");
+        }
+
+        let (service, server) = stub_service(vec![
+            (200, String::from("[]")),
+            (200, target("Regular", "This leaks an API key")),
+            (200, String::from("[]")),
+        ]);
+        assert_eq!(
+            service
+                .add_blocked_by(
+                    &Cancellation::new(),
+                    &operator_request(),
+                    edge(DependencyTargetCheck::Enforce)
+                )
+                .await
+                .expect_err("a security report gains no blocker"),
+            GitHubOperationError::SecuritySensitiveDependencyTarget
+        );
+        server.join().expect("stub completed");
+
+        let (service, server) = stub_service(vec![
+            (200, String::from("[]")),
+            (200, target("Regular", "")),
+            (200, String::from("[]")),
+            (201, String::from("{}")),
+            (200, present),
+        ]);
+        let receipt = service
+            .add_blocked_by(
+                &Cancellation::new(),
+                &operator_request(),
+                edge(DependencyTargetCheck::Enforce),
+            )
+            .await
+            .expect("an ordinary target gains the blocker");
+        assert_eq!(receipt.outcome(), DependencyMutation::Applied);
+        assert_eq!(receipt.updated_at(), None);
+        server.join().expect("stub completed");
     }
 
     #[tokio::test]

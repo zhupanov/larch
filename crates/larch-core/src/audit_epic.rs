@@ -2970,12 +2970,15 @@ mod tests {
             Err(INVALID_AUDIT_PROPOSAL)
         );
 
-        let mut protected_marker = valid.clone();
-        protected_marker.body.push_str("\n<!-- larch:plan v1 -->\n");
-        assert_eq!(
-            validate_leaf_draft(&protected_marker, snapshot.epic.number),
-            Err(INVALID_AUDIT_PROPOSAL)
-        );
+        for marker in ["<!-- larch:plan v1 -->", "<!--  larch:plan:start -->"] {
+            let mut protected_marker = valid.clone();
+            protected_marker.body = format!("{}\n{marker}\n", valid.body);
+            assert_eq!(
+                validate_leaf_draft(&protected_marker, snapshot.epic.number),
+                Err(INVALID_AUDIT_PROPOSAL),
+                "{marker}"
+            );
+        }
 
         let mut duplicate_gaps = valid.clone();
         duplicate_gaps

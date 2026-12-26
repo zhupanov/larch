@@ -280,7 +280,7 @@ pub fn insert_tag_after_bug_prefix(title: &str, tag: &str) -> String {
     )
 }
 
-pub(crate) fn strip_prefix_ignore_ascii_case<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
+pub fn strip_prefix_ignore_ascii_case<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
     if text.len() < prefix.len() || !text.is_char_boundary(prefix.len()) {
         return None;
     }

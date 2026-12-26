@@ -83,6 +83,10 @@ impl<'a> GitLabEpicForge<'a> {
             .client
             .work_item(project.as_namespace(), iid, cancellation)
             .await?;
+        let status = item.status.as_ref().map_or("", |status| status.name.trim());
+        if item.has_status_widget && status.is_empty() {
+            return refuse("has no readable status");
+        }
         let Ok(state) = lifecycle.lifecycle_of(&item) else {
             return refuse("carries both lifecycle labels");
         };

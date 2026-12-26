@@ -2320,6 +2320,23 @@ mod tests {
     }
 
     #[test]
+    fn a_split_rechecks_every_target_but_the_issue_it_is_splitting() {
+        let graph = GithubGraph {
+            repo: GitHubRepositoryRef::new("o", "r").expect("repository"),
+            original_issue: 99,
+            pieces: vec![101],
+        };
+        assert_eq!(
+            [99, 101, 10].map(|blocked| graph.target_check(blocked)),
+            [
+                DependencyTargetCheck::OwnTarget,
+                DependencyTargetCheck::SkipKeywordTriage,
+                DependencyTargetCheck::Enforce,
+            ]
+        );
+    }
+
+    #[test]
     fn github_mutation_and_closer_request_paths_execute() {
         use crate::github_service::with_test_github_service;
         use larch_adapters::github::OctocrabGitHubService;

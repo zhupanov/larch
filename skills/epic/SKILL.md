@@ -104,7 +104,7 @@ Outside prepared-partition mode, draft only the generic leaf batch at `$EPIC_TMP
   --deps-output "$EPIC_TMPDIR/persisted-deps.tsv"
 ```
 
-Require `PROPOSAL_PERSISTED=true` and `LEAF_COUNT` between 2 and 100. On `approvals-lift-section`, a drafted leaf carries an approvals-lift section: take it out and ask for approval again. The composer parses the batch once, adds the exact leaf title prefix and opening, computes content identities, normalizes body bytes to the `/issue` parser contract, validates and copies the edge file, and writes the durable proposal. A caller-drafted compatibility record that uses `--proposal` now names repairable contract failures as `identity-mismatch`, `missing-leaf-prefix`, `missing-leaf-opening`, or `bad-state`.
+Require `PROPOSAL_PERSISTED=true` and `LEAF_COUNT` between 2 and 100. On `approvals-lift-section`, a drafted leaf carries an approvals-lift section: take it out and ask for approval again. On `blocked-leaf-holds-larch-marker`, a leaf that another leaf blocks quotes a `<!-- larch:` marker, which would refuse its edge after filing: reword the quote and ask for approval again. The composer parses the batch once, adds the exact leaf title prefix and opening, computes content identities, normalizes body bytes to the `/issue` parser contract, validates and copies the edge file, and writes the durable proposal. A caller-drafted compatibility record that uses `--proposal` now names repairable contract failures as `identity-mismatch`, `missing-leaf-prefix`, `missing-leaf-opening`, or `bad-state`.
 
 ## Step 2 — Approval
 

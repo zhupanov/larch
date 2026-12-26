@@ -50,6 +50,8 @@ mod gitlab_epic_forge_tests {
         /// Accept every write but change nothing, so read-backs fail.
         drop_writes: bool,
         no_epic_type: bool,
+        /// The status by item, for an item that has the status widget.
+        statuses: BTreeMap<u64, Option<&'static str>>,
         /// Answer like GitLab 18.1, whose schema lacks `availableFeatures`.
         old_version: bool,
     }
@@ -112,7 +114,7 @@ mod gitlab_epic_forge_tests {
 
         fn work_item(&self, id: u64) -> Value {
             let item = &self.items[&id];
-            json!({
+            let mut value = json!({
                 "id": gid(id),
                 "iid": item.iid.to_string(),
                 "title": item.title,
@@ -125,7 +127,16 @@ mod gitlab_epic_forge_tests {
                     { "type": "HIERARCHY", "parent": item.parent.map(|parent| json!({ "id": gid(parent) })) },
                     { "type": "NOTES" },
                 ],
-            })
+            });
+            if let Some(name) = self.statuses.get(&id) {
+                let status =
+                    name.map(|name| json!({ "id": "gid://gitlab/Status/1", "name": name }));
+                value["widgets"]
+                    .as_array_mut()
+                    .expect("widgets")
+                    .push(json!({ "type": "STATUS", "status": status }));
+            }
+            value
         }
 
         fn connection(nodes: &[Value]) -> Value {
@@ -479,6 +490,50 @@ mod gitlab_epic_forge_tests {
             created.reference,
             EpicRef::GitLab { group: ref home, .. } if home == group
         ));
+        stub.finish().expect("stub");
+    }
+
+    #[tokio::test]
+    async fn a_blocker_write_reads_the_configured_status_of_its_target() {
+        let (model, stub, client) = start(Model::seeded()).await;
+        let lifecycle = larch_core::gitlab::GitLabLifecycleConfig::from_lookup(|name| {
+            (name == "LARCH_GITLAB_STATUS_DONE").then(|| "Released".to_owned())
+        })
+        .expect("lifecycle");
+        let unbound = GitLabEpicForge::new(&client);
+        let forge = GitLabEpicForge::new(&client).with_lifecycle(lifecycle);
+        let cancel = &NeverCancelled;
+        let project = larch_core::gitlab::GitLabProjectPath::parse("g/p").expect("project");
+        let item = |iid| EpicChildRef::GitLab {
+            project: project.clone(),
+            iid,
+        };
+        assert_eq!(
+            kind(unbound.add_leaf_blocker(&item(2), &item(3), cancel).await),
+            EpicForgeErrorKind::Conflict,
+            "without the configured names the lifecycle is unread"
+        );
+        for status in [Some("In progress"), Some("released"), Some(" "), None] {
+            model.lock().expect("model").statuses.insert(202, status);
+            assert_eq!(
+                kind(forge.add_leaf_blocker(&item(2), &item(3), cancel).await),
+                EpicForgeErrorKind::Conflict,
+                "{status:?}"
+            );
+        }
+        assert!(model.lock().expect("model").blocked_by.is_empty());
+        model
+            .lock()
+            .expect("model")
+            .statuses
+            .insert(202, Some("To do"));
+        assert_eq!(
+            forge
+                .add_leaf_blocker(&item(2), &item(3), cancel)
+                .await
+                .expect("an open target gains the blocker"),
+            larch_core::epic_forge::EpicMutation::Applied
+        );
         stub.finish().expect("stub");
     }
 
