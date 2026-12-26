@@ -49,6 +49,17 @@ struct Form {
     rest: Vec<Chosen>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     landing: Option<LandingEffects>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    shown: Option<Shown>,
+}
+
+/// What the forge showed of a `merged` hand-back (#9788), which its file does
+/// not have; [`Unfinished::verdict`] is then what became of its verdict.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Shown {
+    pub heads: Vec<String>,
+    pub commits: Vec<String>,
+    pub landing: Option<String>,
 }
 
 /// What the recording of a landing's result (#9787) does besides its rows,
@@ -98,6 +109,8 @@ pub struct Unfinished {
     pub rest: Vec<Chosen>,
     /// Set for a landing's result, unset for a hand-back.
     pub landing: Option<LandingEffects>,
+    /// Set for a `merged` hand-back held to the forge.
+    pub shown: Option<Shown>,
 }
 
 /// Put the cells a recording sets from `from` into `to`; the plan's cells and
@@ -143,6 +156,7 @@ impl Unfinished {
             question: self.question.clone(),
             rest: self.rest.clone(),
             landing: self.landing.clone(),
+            shown: self.shown.clone(),
         };
         // Strings, a number and a flag always serialize.
         serde_json::to_string_pretty(&form).unwrap_or_default() + "\n"
@@ -175,6 +189,7 @@ impl Unfinished {
             question: form.question,
             rest: form.rest,
             landing: form.landing,
+            shown: form.shown,
         })
     }
 
@@ -185,6 +200,19 @@ impl Unfinished {
         receipt
             .filter(|line| line.digest == self.digest)
             .is_some_and(|line| self.began <= line.when)
+    }
+
+    /// Give the `merged` hand-back it is of what the forge showed when it
+    /// began: a run again goes on from that, never from the file's own claim.
+    pub fn restore(&self, handback: &mut OwnerHandbackV2) {
+        let Some(shown) = &self.shown else { return };
+        let owner = &mut handback.owner;
+        if self.verdict == Verdict::Agreed.as_str() {
+            owner.verdict = Verdict::Agreed;
+        }
+        owner.head.clone_from(&shown.heads);
+        owner.merged.clone_from(&shown.commits);
+        owner.landing.clone_from(&shown.landing);
     }
 
     /// Whether `row` is one this recording leaves.

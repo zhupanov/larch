@@ -1191,9 +1191,20 @@ state can be deleted permanently when it passes those gates.
 `steps/<step>/clones/` directories in the run directories of the same epic
 beside the current run. Those entries are the directories `brief` makes for
 workers and the `<step>-<n>` clones `clone` makes. It follows no symlink,
-refuses a step that is neither recorded as merged nor has every PR merged on
-the forge, and keeps any clone a running process works in, or every clone when
-it cannot read the processes.
+needs every PR of the step merged on the forge at that moment, whatever the
+state table or a hand-back says, at the agreed head, at one that makes the same
+change, or at one the operator settled. It takes `--prs` only when they are the
+recorded set or, with none recorded, are shown to be the step's and no other
+step's (#9788). It keeps any clone a running process works in, or every clone
+when it cannot read the processes, and any clone with uncommitted changes or
+commits not pushed, those only a tag of its own names included, or whose git
+state it cannot read, a directory of files with no `.git` among them.
+
+A `merged` hand-back is a claim, not evidence: `record` completes the step only
+when the forge shows each of its PRs merged and names the merge commit. `step
+close` of an agreed step asks for the same merges. A merge at another head than the
+agreed one is no review of that head. Unless it makes the same change, the step
+holds what waits for it until the operator's answer is recorded.
 
 While a step is open, `/implement-epic` deletes only the `target` directory at
 the top of an ended agent's clone, and only when cargo marked it and git tracks

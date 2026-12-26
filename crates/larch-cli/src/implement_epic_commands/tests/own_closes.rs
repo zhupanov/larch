@@ -142,6 +142,15 @@ mod own_closes_tests {
             .collect()
     }
 
+    /// PR 51 is shown to be s3's: its branch and description name the issue.
+    fn made_for_s3(world: &World, kind: ForgeKind) {
+        if let Some(change) = world.forge.state().changes.get_mut(&pr(kind, 51)) {
+            change.branch = "3-leaf".to_owned();
+            change.description = format!("Part of {}.", issue(kind, 3));
+            change.head = "abc1234abc1234abc1234abc1234abc1234abc12".to_owned();
+        }
+    }
+
     fn own_closes(kind: ForgeKind) {
         let (world, closers) = fixture(kind, 2);
         let synced = block_on(sync_children(world.dyn_forge(), &world.run)).expect("sync");
@@ -200,6 +209,7 @@ mod own_closes_tests {
 
         // s3's owner hands back merged; post-merge runs; the step closes
         // with no reopen.
+        made_for_s3(&world, kind);
         let dir = world.run.step_dir("s3").expect("dir");
         super::super::reviewed_at(&dir, "abc1234abc1234abc1234abc1234abc1234abc12");
         std::fs::write(

@@ -14,7 +14,7 @@ use super::{
     version::Identity,
 };
 use larch_core::implement_epic::{
-    answers, blocks, brief, caps, chore, draft,
+    answers, blocks, brief, caps, chore, draft, elsewhere,
     forge::{ChangeState, Failure, RunForge},
     found::{FoundKind, anomaly_entry, found_step, next_anomaly},
     handback::{
@@ -228,6 +228,10 @@ pub async fn step_op(forge: &dyn RunForge, run: &Run, name: &str, op: &Op) -> Ve
         return done_op(forge, run, name, why).await;
     }
     let table = run.table()?;
+    let agreed = table.get(name).map(|step| step.state) == Some(StepState::Agreed);
+    if (*op == Op::Merged || *op == Op::Close && agreed) && run.protocol()? == 2 {
+        merged_now(forge, table.get(name)).await?;
+    }
     let issue = table.get(name).and_then(|step| step.issue.clone());
     let comment = if let Op::AlreadyDone(pr) = op {
         let change = forge
@@ -256,6 +260,37 @@ pub async fn step_op(forge: &dyn RunForge, run: &Run, name: &str, op: &Op) -> Ve
     }
     lines.extend(step_status(forge, effect).await);
     Ok(Outcome::ok(lines))
+}
+
+/// Refuse `step merged`, and `step close` of an agreed step, unless the forge
+/// shows each PR of the step merged at its agreed head, or at one the operator
+/// settled (#9788).
+async fn merged_now(forge: &dyn RunForge, step: Option<&Step>) -> Result<(), String> {
+    let Some(step) = step else { return Ok(()) };
+    if step.mr.len() != step.head.len() {
+        return Err(format!(
+            "step {} has {} PRs and {} agreed heads: record a hand-back that names both",
+            step.name,
+            step.mr.len(),
+            step.head.len()
+        ));
+    }
+    for (pr, agreed) in step.mr.iter().zip(&step.head) {
+        let change = forge
+            .read_change(pr)
+            .await
+            .map_err(|error| error.to_string())?;
+        if change.state != ChangeState::Merged {
+            return Err(format!("{pr} is not merged"));
+        }
+        if change.head != *agreed && !elsewhere::settled(&step.note, pr, &change.head) {
+            return Err(format!(
+                "{}: run `land` on the step, which compares the two",
+                elsewhere::merged_at(pr, &change.head, agreed)
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The forge's part of a transition: the child's wanted status, and the
@@ -2283,6 +2318,9 @@ pub fn settle_two(
                 run.log(&log.step, &log.line)?;
             }
         }
+        if answer.is_some() {
+            settle_elsewhere(run, &row)?;
+        }
         keep_count(run, reference)?;
         super::waitlist::park_new(run, &mut parked, &row.holds)?;
         used()?;
@@ -2316,6 +2354,30 @@ pub fn settle_two(
         settle(None, &|| Ok(()))?
     };
     Ok(Outcome::ok(vec![format!("settled\t{}", settled.reference)]))
+}
+
+/// Keep that the operator's answer to `row` settled the merge at another head
+/// it asked about (#9788), before the row that holds the step leaves the list.
+fn settle_elsewhere(run: &Run, row: &WaitingRow) -> Result<(), String> {
+    let mut table = run.table()?;
+    let mut changed = false;
+    for step in &mut table.steps {
+        let asked = elsewhere::all(&step.note).find(|merge| {
+            merge.standing == elsewhere::Standing::Differs && merge.asked_by(&row.why)
+        });
+        if let Some(merge) = asked.filter(|_| row.holds.contains(&step.name)) {
+            let settled = elsewhere::Elsewhere {
+                standing: elsewhere::Standing::Settled(row.reference.clone()),
+                ..merge
+            };
+            step.note = settled.noted(&step.note);
+            changed = true;
+        }
+    }
+    if changed {
+        run.save_table(&table)?;
+    }
+    Ok(())
 }
 
 /// The steps parked so far.

@@ -806,6 +806,22 @@ fn named(name: &str) -> Option<(u32, Vec<&str>)> {
     (number == round.to_string()).then(|| (round, words.collect()))
 }
 
+/// Whether a file named `name` is a round's record, the one kind that names
+/// the step's PRs, and no addition to it.
+#[must_use]
+pub fn is_record(name: &str) -> bool {
+    named(name).is_some_and(|(_, words)| words.is_empty())
+}
+
+/// Whether `text`, a record of any step or form, has a line of the PR
+/// `reference`.
+#[must_use]
+pub fn mentions(text: &str, reference: &str) -> bool {
+    text.lines()
+        .filter_map(|line| line.strip_prefix("pr: "))
+        .any(|line| line.split('\t').next() == Some(reference))
+}
+
 /// Whether `text` is in the form of the addition named with `words`.
 fn addition_in_form(words: &[&str], text: &str) -> bool {
     let is = |key: &str, word: &str| value(text, key) == Some(word);

@@ -24,6 +24,7 @@ mod continuation_v2;
 mod cost_table;
 mod deadlines;
 mod dry_run;
+mod elsewhere;
 mod epic_homes;
 mod epic_locks;
 mod fixer_limit;
@@ -106,7 +107,7 @@ use super::{
 };
 use larch_core::implement_epic::{
     ci::{Check, CheckState, Conclusion, Optional, Producer},
-    forge::{ForgeKind, RunForge},
+    forge::{ChangeState, ForgeKind, RunForge},
     reformat::Command,
 };
 use larch_test_support::FakeRunForge;
@@ -277,6 +278,16 @@ impl World {
         self.run
             .write("run.tsv", &format!("loop\t{}\n", looped.display()))
             .expect("run.tsv");
+    }
+
+    /// A PR the forge shows merged at `head` as `commit`.
+    pub fn add_merged(&self, pr: &str, branch: &str, head: &str, commit: &str) {
+        self.forge.add_change(pr, branch, head);
+        let mut state = self.forge.state();
+        let change = state.changes.get_mut(pr).expect("change");
+        change.state = ChangeState::Merged;
+        change.merge_commit = Some(commit.to_owned());
+        drop(state);
     }
 
     pub fn dyn_forge(&self) -> &dyn RunForge {

@@ -16,7 +16,7 @@ use larch_core::implement_epic::{
     handback::{
         recording::{Move, RecordLine, digest, last_record, moves},
         remainder::Chosen,
-        unfinished::{Asked, Earlier, LandingEffects, Unfinished, earlier, rows},
+        unfinished::{Asked, Earlier, LandingEffects, Shown, Unfinished, earlier, rows},
         v2::{OwnerHandbackV2, parse_owner_v2, prepare},
     },
     ops::RunLists,
@@ -173,6 +173,7 @@ fn partial(run: &Run, row: &Step) -> Result<Option<Partial>, String> {
         whole,
         rows: vec![*start, row.clone()],
         landing: None,
+        shown: None,
         unclear,
         question: None,
         rest: Vec::new(),
@@ -241,6 +242,8 @@ pub(super) fn keep(
 pub(super) struct Identity<'a> {
     pub digest: &'a str,
     pub text: &'a str,
+    /// It is a `merged` one, and the forge showed what is recorded of it.
+    pub shown: bool,
 }
 
 fn owner(dir: &Path, step: &str) -> String {
@@ -351,6 +354,11 @@ pub(super) fn begin(
         whole,
         rows,
         landing: None,
+        shown: identity.shown.then(|| Shown {
+            heads: handback.owner.head.clone(),
+            commits: handback.owner.merged.clone(),
+            landing: handback.owner.landing.clone(),
+        }),
         unclear: None,
         question: None,
         rest,
@@ -441,6 +449,7 @@ pub(super) fn begin_landing(
         whole: true,
         rows,
         landing: Some(effects.clone()),
+        shown: None,
         unclear: None,
         question: None,
         rest: Vec::new(),
@@ -513,12 +522,12 @@ pub(super) fn asked_since(
     }))
 }
 
-/// Ask `why` for the landing whose recording [`begin_landing`] keeps, once:
+/// Ask `why` for the step whose recording [`begin`] or [`begin_landing`] keeps, once:
 /// gone on with, it doesn't ask again what the operator settled meanwhile.
 ///
 /// # Errors
 /// As [`ask_once_locked`] and [`asked_since`].
-pub(super) fn ask_in_landing(
+pub(super) fn ask_in_recording(
     run: &Run,
     lock: &StateLock,
     step: &str,

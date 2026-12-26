@@ -46,6 +46,9 @@ pub enum FailureKind {
     /// The run lacks a right it needs: the run stops with `denied`.
     Denied,
     NotFound,
+    /// The item is there, and something it names, such as a PR's target
+    /// branch, is not found: no evidence that the item is gone (#9788).
+    RelatedNotFound,
     /// The forge refused the change as it stands.
     Rejected,
     /// The item changed since it was read.
@@ -81,13 +84,23 @@ impl Failure {
             detail: crate::redact(&detail.into()).text().to_owned(),
         }
     }
+
+    /// The failure of a read made for an item that was itself read.
+    #[must_use]
+    pub fn of_related(self) -> Self {
+        let kind = match self.kind {
+            FailureKind::NotFound => FailureKind::RelatedNotFound,
+            kind => kind,
+        };
+        Self { kind, ..self }
+    }
 }
 
 impl fmt::Display for Failure {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let kind = match self.kind {
             FailureKind::Denied => "denied",
-            FailureKind::NotFound => "not found",
+            FailureKind::NotFound | FailureKind::RelatedNotFound => "not found",
             FailureKind::Rejected => "rejected",
             FailureKind::Conflict => "conflict",
             FailureKind::Timeout => "timeout",

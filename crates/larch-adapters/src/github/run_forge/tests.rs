@@ -824,6 +824,14 @@ mod github_run_forge_tests {
         for unread in ["o/r#9", "o/r#10"] {
             assert!(forge.read_change(unread).await.is_err(), "{unread}");
         }
+        // Only a PR that isn't there reads as not found (#9788).
+        for (change, kind) in [
+            ("o/r#9", FailureKind::RelatedNotFound),
+            ("o/r#99", FailureKind::NotFound),
+        ] {
+            let error = forge.read_change(change).await.expect_err(change);
+            assert_eq!(error.kind, kind, "{change}");
+        }
         let merged = forge.read_change("o/r#11").await.expect("merged");
         assert_eq!(merged.state, ChangeState::Merged);
         assert_eq!(merged.merge_commit.as_deref(), Some("m11"));

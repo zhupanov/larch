@@ -1688,6 +1688,27 @@ pub(super) mod gitlab_run_forge_tests {
         );
     }
 
+    /// Only an MR that isn't there reads as not found: a target branch that
+    /// is gone tells nothing of the open MR (#9788).
+    #[tokio::test]
+    async fn a_missing_target_is_no_missing_mr() {
+        let case = approval_case("gone", serde_json::json!([]));
+        let stub = larch_test_support::IssueServiceStub::start_with_handler(move |request| {
+            approval_answer(&case, request)
+        })
+        .expect("GitLab stub");
+        let client = stub_client(stub.base_url()).await;
+        let cancellation = crate::runtime::Cancellation::new();
+        let forge = GitLabRunForge::new(&client, GitLabLifecycleConfig::default(), &cancellation);
+        for (change, kind) in [
+            ("g/p!12", FailureKind::RelatedNotFound),
+            ("g/p!99", FailureKind::NotFound),
+        ] {
+            let error = forge.read_change(change).await.expect_err(change);
+            assert_eq!(error.kind, kind, "{error}");
+        }
+    }
+
     #[tokio::test]
     async fn a_stacked_mr_reads_its_own_target_branch() {
         use serde_json::json;

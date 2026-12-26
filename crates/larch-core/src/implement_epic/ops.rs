@@ -6,6 +6,7 @@
 //! through the forge: several steps may share one issue, so the status is
 //! computed over every step on that issue.
 
+use super::elsewhere;
 use super::table::{Review, StateTable, Step, StepKind, StepState, is_sha, list};
 
 /// A step transition.
@@ -417,11 +418,8 @@ pub fn set_field(
         "head" => step.head = list(value),
         "review" => step.review = Review::parse(value).ok_or("unknown review")?,
         "note" => {
-            step.note = if value == "-" {
-                String::new()
-            } else {
-                value.to_owned()
-            }
+            let text = if value == "-" { "" } else { value };
+            step.note = elsewhere::rewritten(&step.note, text);
         }
         "blocking" | "other" => {
             let number = number()?;
@@ -813,6 +811,20 @@ mod tests {
         set_field(&mut table, "b", "blocking", "1", true).expect("forced");
         set_field(&mut table, "b", "note", "commits kept", false).expect("note");
         set_field(&mut table, "b", "note", "-", false).expect("clear note");
+        assert_eq!(table.get("b").expect("b").note, "");
+        // A merge at another head is no text of the session's to drop or settle.
+        let entry = "merged elsewhere o/r#3 jjj ccc not hhh";
+        table.get_mut("b").expect("b").note = format!("{entry} differs");
+        for (value, note) in [
+            ("-", format!("{entry} differs")),
+            (
+                &*format!("x; {entry} settled q1"),
+                format!("x; {entry} differs"),
+            ),
+        ] {
+            set_field(&mut table, "b", "note", value, false).expect("note");
+            assert_eq!(table.get("b").expect("b").note, note);
+        }
         assert!(set_field(&mut table, "b", "state", "done", false).is_err());
         assert!(set_field(&mut table, "b", "rounds", "x", false).is_err());
         table.get_mut("a").expect("a").state = StepState::Agreed;

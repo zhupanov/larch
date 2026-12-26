@@ -321,8 +321,11 @@ pub struct FakeState {
     pub merge_bases: BTreeMap<String, String>,
     /// Raw contents by `project:ref:path`; a missing one is no file.
     pub contents: BTreeMap<String, Vec<u8>>,
-    /// Operation names that fail as denied.
+    /// Operation names that fail as denied; `read_change <change>` for the
+    /// reads of one change.
     pub denied: BTreeSet<String>,
+    /// Changes that are there while their target or its compare is not found.
+    pub part_gone: BTreeSet<String>,
     /// Read names (`current_user`, `access_level`, `issue_editors`) that fail
     /// as a forge outage.
     pub failing: BTreeSet<String>,
@@ -1725,13 +1728,20 @@ impl RunForge for FakeRunForge {
             item.mergeable = status;
             item.checking = checking;
         }
-        boxed(
-            state
-                .changes
-                .get(change)
-                .map(|item| Self::change_view(change, item))
-                .ok_or_else(|| not_found(change)),
-        )
+        let read = state
+            .changes
+            .get(change)
+            .map(|item| Self::change_view(change, item))
+            .ok_or_else(|| not_found(change));
+        // Its target or its compare is gone, as a forge finds after the change.
+        let part_gone = state.part_gone.contains(change);
+        drop(state);
+        boxed(read.and_then(|view| {
+            if part_gone {
+                return Err(not_found(&view.base).of_related());
+            }
+            self.check(&format!("read_change {change}")).map(|()| view)
+        }))
     }
 
     fn find_change<'a>(

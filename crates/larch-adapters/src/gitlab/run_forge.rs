@@ -963,26 +963,38 @@ impl<'a> GitLabRunForge<'a> {
             .merge_request(&project, iid, self.cancellation)
             .await
             .map_err(|error| failure(&error))?;
-        let mut view = change_view(reference, &request);
+        self.change_of(reference, &project, &request)
+            .await
+            .map_err(Failure::of_related)
+    }
+
+    /// The merge request `request`, with what other reads tell of it.
+    async fn change_of(
+        &self,
+        reference: &str,
+        project: &GitLabProjectPath,
+        request: &GitLabMergeRequest,
+    ) -> Result<ChangeRequest, Failure> {
+        let mut view = change_view(reference, request);
         if let Mergeability::ReviewRequired(review) = &mut view.mergeable
             && review.kind == ReviewKind::Approval
         {
             // Only a 404 (no approvals endpoint) leaves the status alone to decide.
             review.approvals_left = self.approvals_state(reference).await?.left;
         }
-        view.source_project = self.source_project(&project, &request).await;
+        view.source_project = self.source_project(project, request).await;
         if view.state == ChangeState::Merged {
-            view.merge_commit = self.landed_revision(&project, &request).await;
+            view.merge_commit = self.landed_revision(project, request).await;
         }
         if view.state == ChangeState::Open {
-            view.behind = self.behind(&project, &request).await?;
+            view.behind = self.behind(project, request).await?;
             // Only a merge-commit project merges a head that lacks the target's
             // tip untested; larch reads no merged-results setting, so it treats
             // every merge-commit project as having none.
             view.stale_base = view.behind
                 && self
                     .client
-                    .project(&project, self.cancellation)
+                    .project(project, self.cancellation)
                     .await
                     .map_err(|error| failure(&error))?
                     .merge_method

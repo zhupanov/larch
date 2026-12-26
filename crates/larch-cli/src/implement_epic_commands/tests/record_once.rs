@@ -1,8 +1,8 @@
 //! The owner's hand-back recorded once, or not at all (#9173), on both fake
 //! forges with a named call set to fail: a replay changes nothing; a forge
 //! failure keeps what was made, exits 3, and a run again makes only the moves
-//! left; a refusal exits 1 with the deadline kept; moves to `agreed` and
-//! `merged` call no forge; and protocol 1 records as version 58 did.
+//! left; a refusal exits 1 with the deadline kept; a move to `agreed` calls no
+//! forge, and one to `merged` only reads the step's PRs; and protocol 1 records as version 58 did.
 #[cfg(test)]
 mod record_once_tests {
     use super::super::{World, block_on, lines, names, v58_fixtures::v58_fixture_tests};
@@ -12,7 +12,7 @@ mod record_once_tests {
     };
     use clap::Parser;
     use larch_core::implement_epic::{
-        forge::{ChangeState, FailureKind, ForgeKind},
+        forge::{FailureKind, ForgeKind},
         table::{StateTable, Step, StepKind, StepState},
         utc_now,
     };
@@ -246,7 +246,14 @@ mod record_once_tests {
         assert_eq!(world.forge.state().calls, [] as [String; 0]);
         replays(&world, "s3", "agreed");
 
-        // 2: a merged with red_after 1, then its replay.
+        // 2: a merged with red_after 1, which reads its PR alone, then its
+        // replay.
+        world.add_merged(&pr(kind, 51), "4-leaf", HEAD, COMMIT);
+        world
+            .forge
+            .state()
+            .denied
+            .retain(|call| call != "read_change");
         let merged = form(
             kind,
             "s4",
@@ -313,12 +320,7 @@ mod record_once_tests {
 
     fn merged_pr(world: &World, kind: ForgeKind) -> String {
         let done = pr(kind, 12);
-        world.forge.add_change(&done, "done-branch", HEAD);
-        let mut state = world.forge.state();
-        let change = state.changes.get_mut(&done).expect("change");
-        change.state = ChangeState::Merged;
-        change.merge_commit = Some(COMMIT.to_owned());
-        drop(state);
+        world.add_merged(&done, "done-branch", HEAD, COMMIT);
         done
     }
 
@@ -966,6 +968,7 @@ mod record_once_tests {
     fn an_earlier_larchs_merge_stopped_at_its_agreement_frees_nothing() {
         let world = world(ForgeKind::GitHub);
         add_s5(&world, 5, &["s4:agreed"]);
+        world.add_merged(&pr(ForgeKind::GitHub, 51), "4-leaf", HEAD, COMMIT);
         let merged = [
             ("mr", &*pr(ForgeKind::GitHub, 51)),
             ("merged", COMMIT),
@@ -1227,6 +1230,7 @@ mod record_once_tests {
     fn a_retry_notes_an_approval_and_a_remainder_once() {
         let world = world(ForgeKind::GitHub);
         let kind = ForgeKind::GitHub;
+        world.add_merged(&pr(kind, 51), "4-leaf", HEAD, COMMIT);
         add_s5(&world, 4, &[]);
         let text = form(
             kind,
@@ -1394,7 +1398,7 @@ mod record_once_tests {
         }
         assert_eq!(admitted(&world, &["step", "give-up", "s3"]), Ok(()));
         assert_eq!(admitted(&world, &["record", "--step", "s3"]), Ok(()));
-        let kept = block_on(clean_step(&world.run, "s3")).expect("clean");
+        let kept = block_on(clean_step(world.dyn_forge(), &world.run, "s3", &[])).expect("clean");
         assert!(
             kept.len() == 1 && kept[0].starts_with("kept s3 step s3 is held for its hand-back"),
             "{kept:?}"

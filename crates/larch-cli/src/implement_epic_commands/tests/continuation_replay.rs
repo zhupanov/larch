@@ -3,7 +3,7 @@
 //! session carries them, replays them, and reaches the state a session
 //! whose forge never failed reaches.
 #[cfg(test)]
-mod continuation_replay_tests {
+pub(super) mod continuation_replay_tests {
     use super::super::{
         block_on, lines,
         loop_ledger::loop_ledger_tests::{Loop, value},
@@ -70,7 +70,10 @@ mod continuation_replay_tests {
         run
     }
 
-    fn checkpoint(looped: &Loop, run: &Run) -> Result<Vec<String>, String> {
+    pub(in crate::implement_epic_commands::tests) fn checkpoint(
+        looped: &Loop,
+        run: &Run,
+    ) -> Result<Vec<String>, String> {
         let transcripts = looped.world.scratch().join("transcripts");
         fs::create_dir_all(transcripts.join("subagents")).expect("transcripts");
         block_on(checkpoint_with(
@@ -134,7 +137,12 @@ mod continuation_replay_tests {
 
     /// Check `text` as session 1's continuation and hand the session back
     /// with `verdict`; `loop-end`'s first line.
-    fn end(looped: &Loop, run: &Run, verdict: &str, text: &str) -> String {
+    pub(in crate::implement_epic_commands::tests) fn end(
+        looped: &Loop,
+        run: &Run,
+        verdict: &str,
+        text: &str,
+    ) -> String {
         let draft = run.dir.join("next.md");
         fs::write(&draft, text).expect("draft");
         lines(steps::continuation(&FileArgs {
@@ -147,7 +155,7 @@ mod continuation_replay_tests {
     }
 
     /// Session 2's run and the continuation `loop-start` gave it.
-    fn session_two(looped: &Loop) -> (Run, String) {
+    pub(in crate::implement_epic_commands::tests) fn session_two(looped: &Loop) -> (Run, String) {
         let started = looped.start();
         let run = Run {
             dir: looped.run(2, value(&started, "id")),
@@ -319,17 +327,17 @@ mod continuation_replay_tests {
     /// step does, is held and checked in the next session too.
     #[test]
     fn a_carried_recording_begun_on_a_merged_row_is_checked_and_held() {
-        let (_looped, _r1, run) = carried_after(ForgeKind::GitHub, |_, r1| {
+        let (_looped, _r1, run) = carried_after(ForgeKind::GitHub, |looped, r1| {
+            let commit = "c0ffee1".repeat(6)[..40].to_owned();
+            let pr = pr(ForgeKind::GitHub, 51);
+            looped.world.add_merged(&pr, "3-leaf", HEAD, &commit);
             let dir = r1.step_dir("s3").expect("dir");
             let handback = dir.join("handback.md");
             let text = fs::read_to_string(&handback)
                 .expect("text")
                 .replace("verdict: agreed", "verdict: merged");
             let text = text
-                .replace(
-                    "merged: -",
-                    &format!("merged: {}", "c0ffee1".repeat(6)[..40].to_owned()),
-                )
+                .replace("merged: -", &format!("merged: {commit}"))
                 .replace("landing: -", "landing: merged");
             fs::remove_file(dir.join("recording.json")).expect("given up");
             fs::write(&handback, &text).expect("merged");

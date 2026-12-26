@@ -76,7 +76,12 @@ impl<'a, P: AsyncFn(u64)> Asker<'a, P> {
             let answer = match read().await {
                 Ok(answer) => Some(answer),
                 Err(error)
-                    if matches!(error.kind, FailureKind::NotFound | FailureKind::Rejected) =>
+                    if matches!(
+                        error.kind,
+                        FailureKind::NotFound
+                            | FailureKind::RelatedNotFound
+                            | FailureKind::Rejected
+                    ) =>
                 {
                     None
                 }

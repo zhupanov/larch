@@ -34,7 +34,7 @@ pub struct Destination {
 /// The PRs each of the step's reservations `round-<n>` names, in its order. A
 /// reservation holds what its call was given, so it shows no PR to be the
 /// step's, and [`establish`] holds its order to the forge.
-fn reserved(dir: &Path) -> Result<Vec<Vec<String>>, String> {
+pub(super) fn reserved(dir: &Path) -> Result<Vec<Vec<String>>, String> {
     let names = all_file_names(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
     let mut reserved = Vec::new();
     for name in names {

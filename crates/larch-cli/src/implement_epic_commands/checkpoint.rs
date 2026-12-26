@@ -1655,7 +1655,7 @@ pub async fn checkpoint_with(
     for step in &run.table()?.steps {
         let cleaned = if step.state.is_landed() {
             // A clone a process still worked in at the step's `clean` is retried here.
-            super::cleaning::clean_step(run, &step.name).await?
+            super::cleaning::clean_step(forge, run, &step.name, &[]).await?
         } else if step.kind == StepKind::Issue {
             super::cleaning::free_ended(run, &step.name).await?
         } else {

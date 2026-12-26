@@ -14,17 +14,29 @@
 //! waits while a successor may go on in the clone: it goes only once the
 //! newest owner handed back anything but `more`.
 
-use super::{CleanArgs, Outcome, Run, Verb, binding::with_forge, fixing, replying};
-use larch_adapters::{
-    GixRepository, NoopProcessObserver, TokioProcessRunner, probe_working_directories,
-    runtime::Cancellation,
+use super::{
+    CleanArgs, Outcome, Run, Verb,
+    binding::with_forge,
+    clone::{Git, failed, git_ref},
+    fixing, replying, reviewing, round_inputs,
 };
-use larch_core::implement_epic::{
-    forge::ChangeState,
-    handback::{Verdict, v2::parse_owner_v2},
-    is_token,
+use larch_adapters::{
+    GitLsRemoteTarget, GitRemote, GixRepository, LsRemoteRequest, NoopProcessObserver,
+    TokioProcessRunner, probe_working_directories, runtime::Cancellation,
+};
+use larch_core::{
+    ObjectId, ReferenceTarget, RepositoryError, RepositoryRead as _, Revision, StatusOptions,
+    implement_epic::{
+        elsewhere,
+        forge::{ChangeRequest, ChangeState, RunForge},
+        handback::{Verdict, v2::parse_owner_v2},
+        identity::step_prs,
+        inputs, is_token,
+        table::{Step, StepState, is_sha},
+    },
 };
 use std::{
+    collections::BTreeSet,
     fs, io,
     path::{Path, PathBuf},
     sync::Arc,
@@ -153,16 +165,21 @@ fn find(run: &Run, step: &str) -> Found {
 /// The files cargo writes at the top of a `target` directory it builds in.
 const CARGO_MARKS: [&str; 2] = ["CACHEDIR.TAG", ".rustc_info.json"];
 
+/// Whether the directory at `target` has one of cargo's marks.
+fn cargo_marked(target: &Path) -> bool {
+    let kind = |path: &Path| fs::symlink_metadata(path).map(|meta| meta.file_type());
+    kind(target).is_ok_and(|kind| kind.is_dir())
+        && CARGO_MARKS
+            .iter()
+            .any(|mark| kind(&target.join(mark)).is_ok_and(|kind| kind.is_file()))
+}
+
 /// The clone's build output: its own `target` directory, when cargo marked it
 /// and git tracks nothing in it. A symlink is none, nor is a `target` that
 /// something else made, nor one in a clone git cannot read.
 fn build_output(clone: PathBuf) -> Option<Entry> {
-    let kind = |path: &Path| fs::symlink_metadata(path).map(|meta| meta.file_type());
-    let is_dir = |path: &Path| kind(path).is_ok_and(|kind| kind.is_dir());
+    let is_dir = fs::symlink_metadata(&clone).is_ok_and(|meta| meta.file_type().is_dir());
     let path = clone.join("target");
-    let marked = CARGO_MARKS
-        .iter()
-        .any(|mark| kind(&path.join(mark)).is_ok_and(|kind| kind.is_file()));
     let untracked = || {
         GixRepository::open(&clone)
             .and_then(|repository| repository.tracked_paths())
@@ -176,7 +193,7 @@ fn build_output(clone: PathBuf) -> Option<Entry> {
                 })
             })
     };
-    (is_dir(&clone) && is_dir(&path) && marked && untracked()).then_some(Entry { clone, path })
+    (is_dir && cargo_marked(&path) && untracked()).then_some(Entry { clone, path })
 }
 
 /// The build output of an open step's clones whose agent has ended, in this
@@ -266,6 +283,206 @@ fn tree_bytes(path: &Path) -> u64 {
     })
 }
 
+/// Why a directory with no `.git` that can be read is kept: it holds anything
+/// but build output cargo marked. `None` for one that doesn't.
+fn unknown_work(clone: &Path) -> Option<String> {
+    let names: Result<Vec<_>, _> = fs::read_dir(clone).and_then(|entries| {
+        entries
+            .map(|entry| entry.map(|entry| entry.file_name()))
+            .collect()
+    });
+    match names {
+        Ok(names) if names.iter().all(|name| name == "target") => (!names.is_empty()
+            && !cargo_marked(&clone.join("target")))
+        .then(|| "a `target` cargo did not mark, and no `.git`".to_owned()),
+        Ok(_) => Some("files and no `.git` that can be read".to_owned()),
+        Err(error) => Some(format!("it can't be read: {error}")),
+    }
+}
+
+/// Whether one of `saved` holds the commit `tip`.
+fn held(
+    repository: &GixRepository,
+    tip: &ObjectId,
+    saved: &[ObjectId],
+) -> Result<bool, RepositoryError> {
+    if saved.contains(tip) {
+        return Ok(true);
+    }
+    for other in saved {
+        if repository.is_ancestor(tip, other)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// What a clone names that none of its saved tips holds yet: HEAD and its
+/// branches, and the tags whose commit is no saved tip, each with its own
+/// object, which an annotated tag has beside its commit's.
+#[derive(Default)]
+struct OpenTips {
+    saved: Vec<ObjectId>,
+    /// Name and commit.
+    tips: Vec<(String, ObjectId)>,
+    /// Name, object and commit.
+    tags: Vec<(String, ObjectId, ObjectId)>,
+}
+
+/// The first look at the clone at `clone` for work found nowhere else (#9788):
+/// a change not committed. It leaves the commits on none of the remote branches
+/// as last fetched nor under a head in `pushed`, which a tag of the remote's
+/// may hold. An entry that is no directory, a symlink among them, is no clone,
+/// and what it leads to is not looked at.
+///
+/// # Errors
+/// Why the clone is kept: what it holds, or that git can't tell.
+fn unsaved(clone: &Path, pushed: &[String]) -> Result<OpenTips, String> {
+    if !fs::symlink_metadata(clone).is_ok_and(|meta| meta.file_type().is_dir()) {
+        return Ok(OpenTips::default());
+    }
+    if fs::symlink_metadata(clone.join(".git")).is_err() {
+        return unknown_work(clone).map_or_else(|| Ok(OpenTips::default()), Err);
+    }
+    let read = || -> Result<Result<OpenTips, String>, RepositoryError> {
+        let repository = GixRepository::open(clone)?;
+        let status = repository.status(&StatusOptions::default())?;
+        if !(status.tree_to_index.is_empty()
+            && status.index_to_worktree.is_empty()
+            && status.untracked.is_empty()
+            && status.unmerged.is_empty())
+        {
+            return Ok(Err("uncommitted changes".to_owned()));
+        }
+        let references = repository.references()?;
+        let resolve = |name: &[u8]| repository.resolve_revision(&Revision::new(name));
+        let commit = |name: &[u8]| resolve(&[name, b"^{commit}"].concat());
+        // A remote's HEAD can name a branch that is gone; a head the clone
+        // never fetched shows nothing.
+        let mut saved: Vec<ObjectId> = references
+            .iter()
+            .map(|reference| reference.name.as_bytes())
+            .filter(|name| name.starts_with(b"refs/remotes/"))
+            .filter_map(|name| resolve(name).ok())
+            .collect();
+        saved.extend(
+            pushed
+                .iter()
+                .filter_map(|head| commit(head.as_bytes()).ok()),
+        );
+        let (mut tips, mut tags) = (Vec::new(), Vec::new());
+        for reference in &references {
+            let name = reference.name.as_bytes();
+            let shown = String::from_utf8_lossy(name).into_owned();
+            if name.starts_with(b"refs/tags/") {
+                let object = match &reference.target {
+                    ReferenceTarget::Object(id) => id.clone(),
+                    ReferenceTarget::Symbolic(_) => resolve(name)?,
+                };
+                match commit(name) {
+                    Ok(tip) if saved.contains(&tip) => {}
+                    Ok(tip) => tags.push((shown, object, tip)),
+                    // One of a tree or a file holds no commit.
+                    Err(_) if repository.object(&object)?.is_some() => {}
+                    Err(error) => return Err(error),
+                }
+            } else if !name.starts_with(b"refs/remotes/") {
+                tips.push((shown, resolve(name)?));
+            }
+        }
+        // An empty repository has a HEAD that names no commit.
+        match resolve(b"HEAD") {
+            Ok(head) => tips.push(("HEAD".to_owned(), head)),
+            Err(_) if references.is_empty() => {}
+            Err(error) => return Err(error),
+        }
+        let mut open = Vec::new();
+        for (name, tip) in tips {
+            if !held(&repository, &tip, &saved)? {
+                open.push((name, tip));
+            }
+        }
+        Ok(Ok(OpenTips {
+            saved,
+            tips: open,
+            tags,
+        }))
+    };
+    read().unwrap_or_else(|error| Err(unread(&error)))
+}
+
+fn unread(error: &RepositoryError) -> String {
+    format!("its git state can't be read: {error}")
+}
+
+/// Every `<object>\t<tag>` of the clone's remotes as they are now: a clone
+/// takes the remote's tags off its branches too, and nothing in it tells them
+/// from its own.
+async fn remote_tags(clone: &Path) -> Result<BTreeSet<String>, String> {
+    let remotes = GixRepository::open(clone)
+        .and_then(|repository| repository.remotes())
+        .map_err(|error| error.to_string())?;
+    let git = Git::new(clone);
+    let mut tags = BTreeSet::new();
+    for remote in remotes {
+        let name = String::from_utf8_lossy(&remote.name).into_owned();
+        let request = LsRemoteRequest {
+            remote: GitLsRemoteTarget::Configured(
+                GitRemote::new(&name).map_err(|error| error.to_string())?,
+            ),
+            patterns: vec![git_ref("refs/tags/*")?],
+            heads: false,
+            exit_code: false,
+        };
+        let listed = git
+            .cli()?
+            .ls_remote(request, &git.cancellation)
+            .await
+            .map_err(|error| failed(&format!("list the tags of {name}"), &error))?;
+        let listed = String::from_utf8_lossy(listed.output().stdout()).into_owned();
+        tags.extend(listed.lines().map(str::to_owned));
+    }
+    Ok(tags)
+}
+
+/// Why the clone at `clone` is kept: work found nowhere else ([`unsaved`]). A
+/// commit under a tag that a remote has too is not the clone's own.
+async fn own_work(clone: &Path, pushed: &[String]) -> Option<String> {
+    let mut open = match unsaved(clone, pushed) {
+        Ok(open) if open.tags.is_empty() => {
+            let (name, _) = open.tips.first()?;
+            return Some(format!("commits not pushed on {name}"));
+        }
+        Ok(open) => open,
+        Err(why) => return Some(why),
+    };
+    let unlisted = match remote_tags(clone).await {
+        Ok(there) => {
+            let (theirs, own): (Vec<_>, Vec<_>) = std::mem::take(&mut open.tags)
+                .into_iter()
+                .partition(|(name, object, _)| {
+                    there.contains(&format!("{}\t{name}", object.to_hex()))
+                });
+            open.tags = own;
+            open.saved.extend(theirs.into_iter().map(|(_, _, tip)| tip));
+            String::new()
+        }
+        Err(why) => format!(", and its remotes' tags can't be read: {why}"),
+    };
+    let first = || -> Result<Option<String>, RepositoryError> {
+        let repository = GixRepository::open(clone)?;
+        let tags = open.tags.iter().map(|(name, _, tip)| (name, tip));
+        let tips = open.tips.iter().map(|(name, tip)| (name, tip));
+        for (name, tip) in tips.chain(tags) {
+            if !held(&repository, tip, &open.saved)? {
+                return Ok(Some(format!("commits not pushed on {name}{unlisted}")));
+            }
+        }
+        Ok(None)
+    };
+    first().unwrap_or_else(|error| Some(unread(&error)))
+}
+
 /// Delete the entries, keeping each one whose clone a running process works
 /// in. With no list of working directories every entry counts as busy.
 fn remove(step: &str, entries: &[Entry], working: Option<&[PathBuf]>) -> Vec<String> {
@@ -305,11 +522,107 @@ fn remove(step: &str, entries: &[Entry], working: Option<&[PathBuf]>) -> Vec<Str
     lines
 }
 
-/// Delete one landed step's clones. The last line is `freed <step> <bytes>`.
+/// Why the merge of one of `changes` is not known to be of the change `row`
+/// agreed on, as a landing judges it: `None` when each merged at its agreed
+/// head, at one that makes the same change, or at one the operator settled. A
+/// PR the row has no head of was agreed on nowhere.
+async fn another_change(
+    forge: &dyn RunForge,
+    row: &Step,
+    changes: &[ChangeRequest],
+) -> Option<String> {
+    let step = step_prs(&row.mr, &row.head);
+    for (pr, agreed) in row.mr.iter().zip(&row.head).filter(|(_, at)| is_sha(at)) {
+        let Some(change) = changes.iter().find(|change| change.reference == *pr) else {
+            continue;
+        };
+        let merge = (pr.as_str(), agreed.as_str(), change.head.as_str());
+        let why = elsewhere::unresolved(forge, &step, &row.note, merge).await;
+        if why.is_some() {
+            return why;
+        }
+    }
+    None
+}
+
+/// The heads of the PRs of `row`, once the forge shows each of them merged now
+/// (#9788), as the change agreed on. The PRs are the step's complete set, else
+/// the `given` ones when each is shown to be the step's. A step done with no
+/// PR recorded or given has none.
+///
+/// # Errors
+/// Why its clones may not go.
+async fn merged_heads(
+    forge: &dyn RunForge,
+    run: &Run,
+    row: &Step,
+    given: &[String],
+) -> Result<Vec<String>, String> {
+    let name = &row.name;
+    if let Some(merge) = elsewhere::open(&row.note) {
+        return Err(format!(
+            "{} is still to be settled",
+            elsewhere::merged_at(&merge.pr, &merge.head, &merge.agreed)
+        ));
+    }
+    let dir = run.step_dir(name)?;
+    let files = round_inputs::verified(forge, run, name, &dir, given).await?;
+    let mut prs = round_inputs::complete(forge, run, name, &dir, &files).await?;
+    let recorded = !prs.is_empty();
+    let set: BTreeSet<&String> = given.iter().collect();
+    if set.len() != given.len() {
+        return Err(format!("--prs {} names a PR twice", given.join(",")));
+    }
+    if recorded && !given.is_empty() && set != prs.iter().collect() {
+        return Err(format!(
+            "--prs {} are not the step's PRs, {}",
+            given.join(","),
+            prs.join(",")
+        ));
+    }
+    if !recorded {
+        prs = given.to_vec();
+    }
+    if prs.is_empty() {
+        if row.state == StepState::Done && round_inputs::known(run, name, &files)?.is_empty() {
+            return Ok(Vec::new());
+        }
+        return Err(format!("`{name}` is {} with no PR", row.state));
+    }
+    let (changes, _) = reviewing::current(forge, &prs).await?;
+    for change in &changes {
+        if !recorded
+            && let Some(why) = round_inputs::foreign(forge, run, name, &dir, &files, change).await?
+        {
+            return Err(why);
+        }
+        if change.state != ChangeState::Merged {
+            return Err(format!(
+                "`{name}` is {}: {} is not merged",
+                row.state, change.reference
+            ));
+        }
+    }
+    if let Some(why) = another_change(forge, row, &changes).await {
+        return Err(why);
+    }
+    let reviewed = inputs::records(name, &files).flat_map(|record| record.heads());
+    let merged = changes.into_iter().map(|change| change.head);
+    Ok(merged.chain(row.head.clone()).chain(reviewed).collect())
+}
+
+/// Delete one landed step's clones, once the forge shows its PRs merged
+/// ([`merged_heads`]), which are the `given` ones if any; a clone with work of
+/// its own is kept ([`own_work`]). The last line is `freed <step> <bytes>`.
 ///
 /// # Errors
 /// Refuses an unsafe step name.
-pub async fn clean_step(run: &Run, step: &str) -> Result<Vec<String>, String> {
+pub async fn clean_step(
+    forge: &dyn RunForge,
+    run: &Run,
+    step: &str,
+    given: &[String],
+) -> Result<Vec<String>, String> {
     if !is_token(step) {
         return Err(format!("`{step}` is not a step name"));
     }
@@ -318,7 +631,33 @@ pub async fn clean_step(run: &Run, step: &str) -> Result<Vec<String>, String> {
     {
         return Ok(vec![format!("kept {step} {why}")]);
     }
-    Ok(delete(run, step, find(run, step)).await)
+    let found = find(run, step);
+    if found.entries.is_empty() {
+        return Ok(delete(run, step, found).await);
+    }
+    let table = run.table()?;
+    let row = table.get(step).ok_or_else(|| format!("no step `{step}`"))?;
+    match merged_heads(forge, run, row, given).await {
+        Ok(heads) => Ok(delete_saved(run, step, found, &heads).await),
+        Err(why) => Ok(vec![format!("kept {step} {why}")]),
+    }
+}
+
+/// [`delete`] what holds no work of its own.
+async fn delete_saved(run: &Run, step: &str, found: Found, heads: &[String]) -> Vec<String> {
+    let mut idle = Found {
+        kept: found.kept,
+        ..Found::default()
+    };
+    for entry in found.entries {
+        match own_work(&entry.clone, heads).await {
+            Some(why) => idle
+                .kept
+                .push(format!("kept {} {why}", entry.path.display())),
+            None => idle.entries.push(entry),
+        }
+    }
+    delete(run, step, idle).await
 }
 
 /// Free the build output of an open step's clones whose agent has ended
@@ -388,37 +727,22 @@ pub fn clean(args: &CleanArgs) -> Verb {
         .get(&args.step)
         .cloned()
         .ok_or_else(|| format!("no step `{}`", args.step))?;
-    if step.state.is_landed() {
-        let runtime =
-            larch_adapters::runtime::LarchRuntime::new().map_err(|error| error.to_string())?;
-        return runtime
-            .block_on(clean_step(&run, &step.name))
-            .map(Outcome::ok);
-    }
-    // An owner that lands its own step cleans before its hand-back moves the
-    // table: every PR of the step must read merged. A new step's PRs are its
-    // owner's `--prs` until the state records them.
-    let prs = if step.mr.is_empty() {
-        &args.prs
-    } else {
-        &step.mr
-    };
     with_forge(&run.epic(), async |forge, _| {
-        if prs.is_empty() {
-            return Err(format!("`{}` is {} with no PR", step.name, step.state));
-        }
-        for pr in prs {
-            let change = forge
-                .read_change(pr)
-                .await
-                .map_err(|error| error.to_string())?;
-            if change.state != ChangeState::Merged {
-                return Err(format!(
-                    "`{}` is {}: {pr} is not merged",
-                    step.name, step.state
-                ));
+        if !step.state.is_landed() {
+            // An owner that lands its own step cleans before its hand-back
+            // moves the table.
+            let heads = merged_heads(forge, &run, &step, &args.prs).await?;
+            if let Err(why) = super::recovering::refuse(&run, &step.name)
+                .and_then(|()| super::unfinished::refuse(&run, &step.name))
+            {
+                return Ok(Outcome::ok(vec![format!("kept {} {why}", step.name)]));
             }
+            let found = find(&run, &step.name);
+            let lines = delete_saved(&run, &step.name, found, &heads).await;
+            return Ok(Outcome::ok(lines));
         }
-        clean_step(&run, &step.name).await.map(Outcome::ok)
+        clean_step(forge, &run, &step.name, &args.prs)
+            .await
+            .map(Outcome::ok)
     })
 }

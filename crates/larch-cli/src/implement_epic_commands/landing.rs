@@ -19,6 +19,7 @@ use larch_core::hex_lower;
 use larch_core::implement_epic::{
     ci::{self, CiVerdict, Decision},
     ci_absence::Evidence,
+    elsewhere::{self, Elsewhere, Standing, merged_at},
     forge::{
         Approvals, Authorization, ChangeRequest, ChangeState, DefaultCi, Failure, FailureKind,
         ForgeKind, Gate, LiftMerge, LiftReport, LiftRequest, MergeResult, Mergeability, RebaseWait,
@@ -356,7 +357,11 @@ pub(super) async fn patient<'f, T>(
         let pause = u64::try_from(limit_at - pace.now())
             .unwrap_or(0)
             .min(limits::CI_POLL_SECONDS);
-        if error.kind == FailureKind::NotFound || tries >= limits::CI_READ_TRIES || pause == 0 {
+        let missing = matches!(
+            error.kind,
+            FailureKind::NotFound | FailureKind::RelatedNotFound
+        );
+        if missing || tries >= limits::CI_READ_TRIES || pause == 0 {
             return Err(error.to_string());
         }
         let line = format!(
@@ -1057,6 +1062,8 @@ enum Next {
     Again,
     /// The base was brought in and its CI settled: no try is used up.
     BroughtIn,
+    /// The PR merged at another head than this landing's: judge that one.
+    Elsewhere,
     Done(Option<Landing>),
 }
 
@@ -1446,7 +1453,7 @@ impl Lander<'_> {
                 .map_err(|error| error.to_string())?;
             match (change.state, &change.mergeable) {
                 (ChangeState::Merged, _) if change.head != attempt.expected => {
-                    return self.elsewhere(attempt, &change.head);
+                    return Ok(Next::Elsewhere);
                 }
                 // One that names no full commit id yet is read again.
                 (ChangeState::Merged, _) => {
@@ -1573,10 +1580,8 @@ impl Lander<'_> {
                 attempt.expected.clone_from(&sent.head);
                 Ok(Some(self.merged(attempt, Ok(result))?))
             }
-            MergeResult::Merged { .. } => end(merged_at(&sent.pr, &sent.head, &attempt.agreed)),
-            MergeResult::MergedElsewhere(at) if at != attempt.agreed => {
-                end(merged_at(&sent.pr, &at, &sent.head))
-            }
+            MergeResult::Merged { .. } => Ok(Some(Next::Elsewhere)),
+            MergeResult::MergedElsewhere(at) if at != attempt.agreed => Ok(Some(Next::Elsewhere)),
             MergeResult::Unknown(_)
                 if self.pace.now() - sent.at < SENT_SECONDS || !self.untaken(&sent).await =>
             {
@@ -1603,17 +1608,61 @@ impl Lander<'_> {
             && (!sent.queue || self.forge.queued(&sent.pr).await == Ok(false))
     }
 
-    /// The end for a PR merged at another head than this landing's. The sent
-    /// merge is kept, so the next landing doesn't take that head for agreed.
-    fn elsewhere(&self, attempt: &mut Attempt, head: &str) -> Result<Next, String> {
+    /// A PR this landing sent a merge for, or meant to, merged at another
+    /// head: taken for landed when that head makes the reviewed change or the
+    /// operator settled it. Else the landing ends, and the sent merge is kept.
+    async fn elsewhere(&self, attempt: &mut Attempt) -> Result<Option<Landing>, String> {
+        let change = self
+            .forge
+            .read_change(&attempt.pr)
+            .await
+            .map_err(|error| error.to_string())?;
+        if change.state != ChangeState::Merged {
+            return Ok(Some(Landing::Blocked(format!(
+                "merge outcome unknown {}",
+                attempt.pr
+            ))));
+        }
         if !self.sent_file()?.exists() {
             self.sending(attempt, false)?;
         }
-        Ok(Next::Done(Some(Landing::Blocked(merged_at(
-            &attempt.pr,
-            head,
-            &attempt.expected,
-        )))))
+        if let Some(end) = self.judge_merged(attempt, &change).await {
+            return Ok(Some(end));
+        }
+        let Some(commit) = attempt.merge_commit.clone() else {
+            return Ok(match self.unrevised(attempt, false)? {
+                Next::Done(end) => end,
+                _ => None,
+            });
+        };
+        self.sent_known()?;
+        self.log_merged(&attempt.pr, &commit)?;
+        Ok(None)
+    }
+
+    /// Take the head and commit `change` merged at for the attempt's, and
+    /// judge that head. `None` when it makes the reviewed change, or the
+    /// operator settled what becomes of another one (#9788).
+    async fn judge_merged(&self, attempt: &mut Attempt, change: &ChangeRequest) -> Option<Landing> {
+        let (pr, head) = (attempt.pr.clone(), change.head.clone());
+        attempt.merge_commit = change
+            .merge_commit
+            .clone()
+            .filter(|sha| timeline::is_full_sha(sha));
+        let settled = self.protocol == 2 && elsewhere::settled(&self.row.note, &pr, &head);
+        let end = if settled || head == attempt.agreed {
+            None
+        } else {
+            let project = project_of(&pr).unwrap_or_default().to_owned();
+            self.unexpected(attempt, &project, change).await
+        };
+        attempt.expected.clone_from(&head);
+        let why = match end? {
+            Landing::Conflict { .. } => merged_at(&pr, &head, &attempt.agreed),
+            Landing::Blocked(why) => elsewhere::uncompared(&pr, &head, &attempt.agreed, &why),
+            end => return Some(end),
+        };
+        Some(Landing::Blocked(why))
     }
 
     /// Act on a settled merge answer.
@@ -1650,7 +1699,7 @@ impl Lander<'_> {
                 self.log("note", &format!("merge refused {}: {why}", attempt.pr))?;
                 return Ok(Next::Again);
             }
-            MergeResult::MergedElsewhere(head) => return self.elsewhere(attempt, &head),
+            MergeResult::MergedElsewhere(_) => return Ok(Next::Elsewhere),
             MergeResult::Unknown(why) => {
                 self.log(
                     "note",
@@ -2289,8 +2338,10 @@ impl Lander<'_> {
     /// Land one PR: up to `TRIES` attempts. A pass that brought the base in
     /// is none of them: `bring_up` bounds those.
     async fn land_one(&mut self, attempt: &mut Attempt) -> Result<Option<Landing>, String> {
-        if let Some(Next::Done(end)) = self.recheck_sent(attempt).await? {
-            return Ok(end);
+        match self.recheck_sent(attempt).await? {
+            Some(Next::Done(end)) => return Ok(end),
+            Some(Next::Elsewhere) => return self.elsewhere(attempt).await,
+            _ => {}
         }
         let mut tries = 0;
         while tries < limits::LANDING_TRIES {
@@ -2301,6 +2352,7 @@ impl Lander<'_> {
                     attempt.stale_start = Some(false);
                 }
                 Next::BroughtIn => attempt.advances += 1,
+                Next::Elsewhere => return self.elsewhere(attempt).await,
                 Next::Done(end) => return Ok(end),
             }
         }
@@ -2351,15 +2403,7 @@ impl Lander<'_> {
         if change.state != ChangeState::Merged || attempt.sent || change.head == attempt.expected {
             return None;
         }
-        let project = project_of(&attempt.pr).unwrap_or_default().to_owned();
-        match self.unexpected(attempt, &project, change).await? {
-            Landing::Conflict { .. } => Some(Landing::Blocked(merged_at(
-                &attempt.pr,
-                &change.head,
-                &attempt.expected,
-            ))),
-            end => Some(end),
-        }
+        self.judge_merged(attempt, change).await
     }
 
     /// A reformat's recheck is its only review, and stands only for the merge
@@ -2425,14 +2469,15 @@ impl Lander<'_> {
         }
         match change.state {
             ChangeState::Merged if attempt.sent && change.head != attempt.expected => {
-                return self.elsewhere(attempt, &change.head);
+                return Ok(Next::Elsewhere);
             }
-            // A merge of this step's, or one whose shown id is no full commit
-            // id, is not landed until the forge names its revision.
+            // Under protocol 2 no merge is landed until the forge names its
+            // revision; under protocol 1 one of this step's isn't, nor one
+            // whose shown id is no full commit id.
             ChangeState::Merged => {
                 let named = change.merge_commit.is_some();
                 attempt.merge_commit = change.merge_commit.filter(|sha| timeline::is_full_sha(sha));
-                if attempt.merge_commit.is_none() && (attempt.sent || named) {
+                if attempt.merge_commit.is_none() && (self.protocol == 2 || attempt.sent || named) {
                     return self.unrevised(attempt, false);
                 }
                 return Ok(Next::Done(None));
@@ -2519,10 +2564,6 @@ impl Lander<'_> {
 
 /// The landing's end when the forge refused every merge method.
 const NO_METHOD: &str = "no merge method was allowed";
-
-fn merged_at(pr: &str, at: &str, not: &str) -> String {
-    format!("{pr} merged at {at}, not at {not}")
-}
 
 fn conflict(attempt: &Attempt, why: &str) -> Landing {
     Landing::Conflict {
@@ -2916,18 +2957,30 @@ fn hold_for_approval(
 /// The `head` lines of a landing's output whose head differs from the
 /// step's agreed head for that PR but makes the same change, under protocol 2
 /// as the landing judged it (`stack_change`): each as `(pr, head)`.
-pub(super) async fn same_change_heads(
+async fn same_change_heads(
     forge: &dyn RunForge,
     protocol: u8,
     step: &Step,
     output: &str,
 ) -> Result<Vec<(String, String)>, String> {
+    // A merge at another head was judged by the landing or the operator: its
+    // agreed head stays.
+    let elsewhere = match Landing::parse(last_line(output)) {
+        Some(Landing::Blocked(why)) if protocol == 2 => Elsewhere::blocked(&why, output),
+        _ => None,
+    };
     let mut heads = Vec::new();
     for line in output.lines().filter_map(|line| line.strip_prefix("head ")) {
         let words: Vec<&str> = line.split(' ').collect();
         let (Some(pr), Some(head)) = (words.first(), words.get(1)) else {
             continue;
         };
+        if protocol == 2
+            && (elsewhere.as_ref().is_some_and(|merge| merge.pr == *pr)
+                || elsewhere::settled(&step.note, pr, head))
+        {
+            continue;
+        }
         let index = step.mr.iter().position(|item| item == pr);
         let agreed = index.and_then(|index| step.head.get(index));
         if let (Some(agreed), Some(project)) = (agreed, project_of(pr)) {
@@ -3042,6 +3095,54 @@ pub(super) fn note_lifts(step: &mut Step, output: &str) {
     }
 }
 
+/// Keep in the step's note what the landing says of its lifts and of a merge
+/// at another head, which it gives while that is not settled (#9788).
+fn note_landing(step: &mut Step, landing: &Landing, output: &str) -> Option<Elsewhere> {
+    note_lifts(step, output);
+    match landing {
+        Landing::Blocked(why) => {
+            let merge = Elsewhere::blocked(why, output)?;
+            step.note = merge.noted(&step.note);
+            Some(merge)
+        }
+        Landing::Merged | Landing::AlreadyMerged => {
+            step.note = elsewhere::landed(&step.note);
+            None
+        }
+        _ => None,
+    }
+}
+
+/// Where the landing moves the step, its reds and note changed to match.
+fn landing_op(
+    step: &mut Step,
+    landing: &Landing,
+    effects: &LandingEffects,
+    unstarted: Option<&str>,
+) -> Option<Op> {
+    match &landing {
+        Landing::Merged | Landing::AlreadyMerged => Some(Op::Merged),
+        Landing::ReviewRequired { .. } => None,
+        Landing::Conflict { .. } | Landing::Red { .. } => {
+            if matches!(landing, Landing::Red { .. }) && !effects.counted {
+                step.red_after += 1;
+            }
+            if step.kind == StepKind::Reformat {
+                step.kind = StepKind::Issue;
+                step.note =
+                    larch_core::implement_epic::reformat::failed_note("conflict or red at landing");
+            }
+            Some(Op::Review)
+        }
+        // A review owner once for each head, target and evidence, whose
+        // digest the note keeps, then the operator (#9771).
+        Landing::Blocked(_) => unstarted.filter(|_| !effects.asked).map(|digest| {
+            step.note = lift::with_note(&step.note, &asked_note(digest));
+            Op::Review
+        }),
+    }
+}
+
 /// Record a landing's output (section 6, The landing's course): the heads it
 /// tested, then what its last line asks for.
 ///
@@ -3063,7 +3164,9 @@ pub async fn record_landing_checked(
     let (name, output) = (checked.step.name.as_str(), checked.output);
     let v2 = run.protocol()? == 2;
     // The approval row is written after the heads.
-    if matches!(landing, Landing::ReviewRequired { .. }) {
+    if matches!(landing, Landing::ReviewRequired { .. })
+        || matches!(&landing, Landing::Blocked(why) if Elsewhere::blocked(why, "").is_some())
+    {
         question_reads(run)?;
     }
     let (lock, mut table) = checked.take(run)?;
@@ -3071,31 +3174,13 @@ pub async fn record_landing_checked(
     let step = table.get_mut(name)?;
     let start = step.clone();
     write_heads(step, &effects.heads)?;
-    if v2 {
-        note_lifts(step, output);
-    }
-    let unstarted = unstarted(output).filter(|_| v2);
-    let op = match &landing {
-        Landing::Merged | Landing::AlreadyMerged => Some(Op::Merged),
-        Landing::ReviewRequired { .. } => None,
-        Landing::Conflict { .. } | Landing::Red { .. } => {
-            if matches!(landing, Landing::Red { .. }) && !effects.counted {
-                step.red_after += 1;
-            }
-            if step.kind == StepKind::Reformat {
-                step.kind = StepKind::Issue;
-                step.note =
-                    larch_core::implement_epic::reformat::failed_note("conflict or red at landing");
-            }
-            Some(Op::Review)
-        }
-        // A review owner once for each head, target and evidence, whose
-        // digest the note keeps, then the operator (#9771).
-        Landing::Blocked(_) => unstarted.as_ref().filter(|_| !effects.asked).map(|digest| {
-            step.note = lift::with_note(&step.note, &asked_note(digest));
-            Op::Review
-        }),
+    let elsewhere = if v2 {
+        note_landing(step, &landing, output)
+    } else {
+        None
     };
+    let unstarted = unstarted(output).filter(|_| v2);
+    let op = landing_op(step, &landing, &effects, unstarted.as_deref());
     let effect = match &op {
         Some(op) => apply(&mut table, &mut lists, name, op)?,
         None => Effect::default(),
@@ -3129,11 +3214,16 @@ pub async fn record_landing_checked(
         effects.round = Some(round);
     }
     let question = match &landing {
-        Landing::Blocked(why) if unstarted.is_some() && effects.asked => Some(
-            unfinished::ask_in_landing(run, &lock, name, &unchanged_since_asked(why))?,
-        ),
-        _ => None,
-    };
+        Landing::Blocked(why) if unstarted.is_some() && effects.asked => {
+            Some(unchanged_since_asked(why))
+        }
+        // Asked in the same words again, a listed question stays one.
+        _ => elsewhere
+            .filter(|merge| merge.standing == Standing::Differs)
+            .map(|merge| merge.question()),
+    }
+    .map(|text| unfinished::ask_in_recording(run, &lock, name, &text))
+    .transpose()?;
     if v2 {
         unfinished::end_landing(&run.step_dir(name)?, &effects.attempt, output, verdict)?;
     }

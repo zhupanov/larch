@@ -8,8 +8,9 @@
 //! leaves a record line, and the same file not written since is a replay.
 
 use super::super::{
+    elsewhere::Elsewhere,
     ops::{Effect, Op, RunLists, apply, remove},
-    table::{StateTable, StepState, WaitingRow},
+    table::{StateTable, Step, StepState, WaitingRow},
 };
 use super::{Verdict, approval_row, record_lines, set_kept_fields, v2::OwnerHandbackV2};
 use sha2::{Digest, Sha256};
@@ -107,6 +108,51 @@ pub fn moves(handback: &OwnerHandbackV2) -> Vec<Move> {
     moves
 }
 
+/// The merge at another head that ended the owner's landing, or that the
+/// forge showed of a `merged` hand-back, whose `merged` then has its commit
+/// (#9788).
+#[must_use]
+pub fn merged_elsewhere(handback: &OwnerHandbackV2) -> Option<Elsewhere> {
+    let owner = &handback.owner;
+    let landing = owner.landing.as_deref()?;
+    let mut merge = Elsewhere::blocked(landing.strip_prefix("blocked ")?, "")?;
+    let mut merged = owner.mr.iter().zip(&owner.merged);
+    if let Some((_, commit)) = merged.find(|(pr, _)| **pr == merge.pr) {
+        merge.commit.clone_from(commit);
+    }
+    Some(merge)
+}
+
+/// Why a hand-back may not change the PRs or heads of its `row`: they are
+/// agreed, and new ones pass the gate only from `review`.
+///
+/// # Errors
+/// The refusal, naming both and the way on.
+pub fn refuse_unreviewed(row: &Step, handback: &OwnerHandbackV2) -> Result<(), String> {
+    let owner = &handback.owner;
+    let changed = !owner.mr.is_empty() && (owner.mr != row.mr || owner.head != row.head);
+    if !matches!(row.state, StepState::Agreed | StepState::Merged) || !changed {
+        return Ok(());
+    }
+    let way = if row.state == StepState::Agreed {
+        format!(
+            "return it with `step review {}` and record this hand-back again, so its gate judges them",
+            row.name
+        )
+    } else {
+        "its merge is recorded, and nothing was changed".to_owned()
+    };
+    Err(format!(
+        "step {} is {} at [{}] {}, and the hand-back names [{}] {}: {way}",
+        row.name,
+        row.state,
+        row.mr.join(","),
+        row.head.join(","),
+        owner.mr.join(","),
+        owner.head.join(",")
+    ))
+}
+
 /// A state move's place on the way to `merged`.
 const fn rank(state: StepState) -> u8 {
     match state {
@@ -156,6 +202,9 @@ pub fn make(
                     .or_else(|| super::super::lift::left::restored_note(line))
             }) {
                 row.note = super::super::lift::with_note(&row.note, &added);
+            }
+            if let Some(merge) = merged_elsewhere(handback) {
+                row.note = merge.noted(&row.note);
             }
             copy.validate()?;
             *table = copy;

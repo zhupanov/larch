@@ -1569,7 +1569,10 @@ impl<'a> GitHubRunForge<'a> {
         let variables = json!({"o": repository.owner(), "r": repository.name(), "n": number});
         // A failed read fails the call: the merge queue and the review
         // decision are never guessed.
-        let extra = self.graphql(query, variables).await?;
+        let extra = self
+            .graphql(query, variables)
+            .await
+            .map_err(Failure::of_related)?;
         let review = extra
             .pointer("/repository/pullRequest/reviewDecision")
             .and_then(Value::as_str)
@@ -1596,7 +1599,8 @@ impl<'a> GitHubRunForge<'a> {
         let (behind, merge_base) = if state == ChangeState::Open {
             let compare = self
                 .get(&route(&repository, &compare_path(&base, &head)))
-                .await?;
+                .await
+                .map_err(Failure::of_related)?;
             let behind = compare
                 .get("behind_by")
                 .and_then(Value::as_u64)
