@@ -47,6 +47,30 @@ struct Form {
     question: Option<Asked>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     rest: Vec<Chosen>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    landing: Option<LandingEffects>,
+}
+
+/// What the recording of a landing's result (#9787) does besides its rows,
+/// all of it read from the forge before the first effect.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct LandingEffects {
+    /// The attempt whose result it is, or the job of an older larch.
+    pub attempt: String,
+    /// The head it adopts for each PR that moved: the one it tested.
+    pub heads: Vec<(String, String)>,
+    /// The text of its repair round's findings file.
+    pub findings: Option<String>,
+    /// That round, kept before it is reserved.
+    pub round: Option<u32>,
+    /// The digest of the findings an older larch wrote there, their `heads:`
+    /// line stale: the one text there that these may replace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stale: Option<String>,
+    /// An older larch counted the red and took the step back to `review`.
+    pub counted: bool,
+    /// An owner was already asked about this very missing CI.
+    pub asked: bool,
 }
 
 /// One unfinished recording.
@@ -72,6 +96,8 @@ pub struct Unfinished {
     pub question: Option<Asked>,
     /// The steps the recording leaves the rest of the issue to, once chosen.
     pub rest: Vec<Chosen>,
+    /// Set for a landing's result, unset for a hand-back.
+    pub landing: Option<LandingEffects>,
 }
 
 /// Put the cells a recording sets from `from` into `to`; the plan's cells and
@@ -116,6 +142,7 @@ impl Unfinished {
             unclear: self.unclear.clone(),
             question: self.question.clone(),
             rest: self.rest.clone(),
+            landing: self.landing.clone(),
         };
         // Strings, a number and a flag always serialize.
         serde_json::to_string_pretty(&form).unwrap_or_default() + "\n"
@@ -147,6 +174,7 @@ impl Unfinished {
             unclear: form.unclear,
             question: form.question,
             rest: form.rest,
+            landing: form.landing,
         })
     }
 

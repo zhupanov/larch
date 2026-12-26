@@ -670,11 +670,15 @@ impl Walk<'_> {
 /// # Errors
 /// Names the file when it can't be written.
 pub(super) fn keep_line(dir: &Path, record: &RecordLine) -> Result<(), String> {
-    let path = dir.join(RECORDED);
+    keep_line_in(&dir.join(RECORDED), record)
+}
+
+/// Add `record` to the file `path`.
+pub(super) fn keep_line_in(path: &Path, record: &RecordLine) -> Result<(), String> {
     fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(&path)
+        .open(path)
         .and_then(|mut file| file.write_all(record.render().as_bytes()))
         .map_err(|error| format!("{}: {error}", path.display()))
 }
@@ -728,7 +732,8 @@ async fn note_on(forge: &dyn RunForge, issue: &str, step: &str, text: &str) -> R
 }
 
 /// Under protocol 2, one `unrecorded <step>` line for each step a forge
-/// failure or a crash stopped `record` on, for the checkpoint to print.
+/// failure or a crash stopped `record` on, for the checkpoint to print. A
+/// landing's is not for `record`: `next` names its command.
 #[must_use]
 pub fn unrecorded_lines(run: &Run, table: &StateTable) -> Vec<String> {
     table
@@ -738,7 +743,8 @@ pub fn unrecorded_lines(run: &Run, table: &StateTable) -> Vec<String> {
             let dir = run.dir.join("steps").join(&step.name);
             // One that can't be read is still to be looked at.
             dir.join(UNRECORDED).exists()
-                || unfinished::own(run, &step.name).map_or(true, |kept| kept.is_some())
+                || unfinished::own(run, &step.name)
+                    .map_or(true, |kept| kept.is_some_and(|kept| kept.landing.is_none()))
         })
         .map(|step| format!("unrecorded {}", step.name))
         .collect()

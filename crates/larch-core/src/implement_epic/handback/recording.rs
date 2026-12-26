@@ -217,6 +217,13 @@ pub fn approval(handback: &OwnerHandbackV2, since: &str) -> WaitingRow {
     approval_row(&handback.owner, since)
 }
 
+/// The session's `approval <PR>` line for a review owed for `why`. A withdrawn
+/// lift keeps its approval row and asks no lift question.
+#[must_use]
+pub fn approval_line(pr: &str, why: &str) -> Option<String> {
+    (!why.starts_with("lift withdrawn:")).then(|| format!("approval {pr}"))
+}
+
 /// Once every move is made: `red_after` added, and the session's lines.
 ///
 /// The step goes off the running list. The lines: `landed` per PR for `merged`,
@@ -244,9 +251,8 @@ pub fn finish(
     }
     if owner.verdict == Verdict::ReviewRequired {
         let row = approval_row(owner, "");
-        // A withdrawn lift keeps its approval row and asks no lift question.
-        if !row.why.starts_with("lift withdrawn:") {
-            lines.insert(0, format!("approval {}", row.reference));
+        if let Some(line) = approval_line(&row.reference, &row.why) {
+            lines.insert(0, line);
         }
     }
     Ok(lines)

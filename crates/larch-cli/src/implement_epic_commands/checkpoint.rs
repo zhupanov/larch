@@ -1938,7 +1938,7 @@ async fn own_change(forge: &dyn RunForge, step: &Step, closer: &str) -> bool {
 /// Whether `step`'s owner or a landing of it is under way: the step is on
 /// the run's `running` list, or a live process holds the step's
 /// `landing.lock` or a project's landing lock naming the step of this epic.
-fn under_way(run: &Run, step: &str) -> Result<bool, String> {
+pub(super) fn under_way(run: &Run, step: &str) -> Result<bool, String> {
     if run.lists().running.iter().any(|name| name == step) {
         return Ok(true);
     }

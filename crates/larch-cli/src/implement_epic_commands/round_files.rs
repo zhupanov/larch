@@ -14,13 +14,13 @@ use super::{
     posting::{self, Confirmed, UNCONFIRMED_EXIT, Unposted},
     publishing::{Destination, establish, hold_prs},
     round_inputs::drop_foreign,
-    write_atomic,
+    unfinished, write_atomic,
 };
 use larch_adapters::atomic_write_in_with;
 use larch_core::implement_epic::{
-    caps::REVIEW_CAP, checks::Files, forge::RunForge, holder, inputs, publishing::Kind,
-    read_evidence, read_optional, reviewed, rounds, settings::round_lock_seconds_setting,
-    table::reference_parts, utc_now,
+    caps::REVIEW_CAP, checks::Files, forge::RunForge, handback::recording::digest, holder, inputs,
+    publishing::Kind, read_evidence, read_optional, reviewed, rounds,
+    settings::round_lock_seconds_setting, table::reference_parts, utc_now,
 };
 use larch_core::redact_issue_text_outbound;
 use std::{
@@ -439,34 +439,47 @@ pub(super) async fn fetch_step(
     fetch(forge, run, &context).await
 }
 
-/// Reserve the next round by creating `round-<n>` exclusively, under the
-/// round lock; a number already taken gives the next.
+/// Every name in the step's directory `dir`: a round's owner is told by all.
+fn listed(dir: &Path) -> Result<Vec<String>, String> {
+    all_file_names(dir).map_err(|error| format!("{}: {error}", dir.display()))
+}
+
+/// The step's next round number.
+fn next_number(context: &Context) -> Result<u32, String> {
+    let names = listed(&context.dir)?;
+    Ok(rounds::next_round_any(names.iter().map(String::as_str)))
+}
+
+/// Create `round-<n>` exclusively, under the round lock; `false` when it is
+/// there already.
+fn place(context: &Context, number: u32) -> Result<bool, String> {
+    let path = context.dir.join(format!("round-{number}"));
+    let failed = |error: std::io::Error| format!("{}: {error}", path.display());
+    let mut file = match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => return Ok(false),
+        Err(error) => return Err(failed(error)),
+    };
+    let prs = if context.prs.is_empty() {
+        "-".to_owned()
+    } else {
+        context.prs.join(",")
+    };
+    writeln!(file, "{}\t{prs}", utc_now()).map_err(failed)?;
+    Ok(true)
+}
+
+/// Reserve the next round; a number already taken gives the next.
 fn reserve(context: &Context) -> Result<u32, String> {
-    let names = file_names(&context.dir);
-    let mut number = rounds::next_round_any(names.iter().map(String::as_str));
-    loop {
-        let path = context.dir.join(format!("round-{number}"));
-        match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-        {
-            Ok(mut file) => {
-                let prs = if context.prs.is_empty() {
-                    "-".to_owned()
-                } else {
-                    context.prs.join(",")
-                };
-                writeln!(file, "{}\t{prs}", utc_now())
-                    .map_err(|error| format!("{}: {error}", path.display()))?;
-                return Ok(number);
-            }
-            Err(error) if error.kind() == ErrorKind::AlreadyExists => {
-                number = number.saturating_add(1);
-            }
-            Err(error) => return Err(format!("{}: {error}", path.display())),
-        }
+    let mut number = next_number(context)?;
+    while !place(context, number)? {
+        number = number.saturating_add(1);
     }
+    Ok(number)
 }
 
 /// The review rounds that count toward the step's cap, from the step
@@ -644,21 +657,63 @@ pub fn round(args: &RoundArgs) -> Verb {
     let lock = RoundLock::take(&context.dir, &format!("round of {step}"), seconds)?;
     // Under the lock an answer is linked under, so none is linked in between.
     hold_unconfirmed(&context)?;
+    hold_unrecorded(&opened, step)?;
     let number = reserve(&context)?;
     drop(lock);
     lines.push(format!("round {number}"));
     Ok(Outcome::ok(lines))
 }
 
-/// Reserve a step's next round under its round lock, as `round` does under
-/// protocol 2, with no fetch: `land-record`'s round after agreement (#9195).
+/// Reserve a step's next round under its round lock, as `round` does, with no
+/// fetch: `land-record`'s round after agreement (#9195). `keep` has the number
+/// before it is taken, and a run again gives it as `kept`, so an interrupted
+/// reservation is completed and never made twice (#9787). `own` are the digests
+/// a findings file of the round may have: any other is not written over.
 ///
 /// # Errors
-/// Names an unknown step, a lock not taken, or a reservation not written.
-pub(super) fn reserve_round(run: &Run, step: &str) -> Result<u32, String> {
+/// Names an unknown step, a lock not taken, a reservation not written, a file
+/// of the `kept` round that is another's, or a directory that can't be listed.
+pub(super) fn reserve_kept(
+    run: &Run,
+    step: &str,
+    kept: Option<u32>,
+    own: &[String],
+    keep: impl FnOnce(u32) -> Result<(), String>,
+) -> Result<u32, String> {
     let context = Context::new(run, step, &[])?;
     let _lock = RoundLock::take(&context.dir, &format!("round of {step}"), lock_seconds()?)?;
-    reserve(&context)
+    let number = kept.map_or_else(|| next_number(&context), Ok)?;
+    if kept.is_none() {
+        keep(number)?;
+    } else if let Some(file) = another_of(&context.dir, number, own)? {
+        return Err(format!(
+            "round {number}, which this recording kept for its findings, has {file}, not of it: move that file aside, then run land-record again"
+        ));
+    }
+    place(&context, number)?;
+    Ok(number)
+}
+
+/// A file of round `number` that is neither its reservation nor a findings
+/// file with one of the digests `own`.
+fn another_of(dir: &Path, number: u32, own: &[String]) -> Result<Option<String>, String> {
+    let findings = format!("findings-{number}.md");
+    for file in listed(dir)? {
+        if rounds::round_of_any(&file) != Some(number) || file.starts_with("round-") {
+            continue;
+        }
+        let there = read_evidence(&dir.join(&file))?.map(|text| digest(text.as_bytes()));
+        if file != findings || there.is_none_or(|there| !own.contains(&there)) {
+            return Ok(Some(file));
+        }
+    }
+    Ok(None)
+}
+
+/// Refuse a further round while a landing's recording is unfinished: the
+/// number it kept is its own (#9787). The caller holds the round lock.
+fn hold_unrecorded(run: &Run, step: &str) -> Result<(), String> {
+    unfinished::refuse_landing(run, step).map_err(|why| format!("no round was reserved: {why}"))
 }
 
 /// Refuse a further round while a post of the step's is not confirmed (#9525).
@@ -802,6 +857,7 @@ pub fn round_review(args: &RoundFetchArgs) -> Verb {
         return Ok(Outcome::with_code(lines, 3));
     }
     hold_unconfirmed(&context)?;
+    hold_unrecorded(&run, &args.step)?;
     let number = reserve(&context)?;
     drop(lock);
     lines.push(format!("review {} of {REVIEW_CAP}", ran.len() + 1));

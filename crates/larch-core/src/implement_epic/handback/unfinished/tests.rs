@@ -72,6 +72,7 @@ mod unfinished_tests {
             unclear: None,
             question: None,
             rest: Vec::new(),
+            landing: None,
         }
     }
 

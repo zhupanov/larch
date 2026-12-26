@@ -93,6 +93,7 @@ Run directory {{run}}; step directory {{step_dir}}. Helpers are `"${CLAUDE_PLUGI
    - `review-required <PR> <why>`: `review-required`.
    - `blocked CI never started <PR>`, or a `ci-wait` that fails so: checks that should run at the head never came. Correct the cause where the PR can (a commit pushed again, the workflow's own file) and go on at the new head. Else `escalate: stuck CI never started <PR>: <cause>`. Don't wait again at the same head.
    - `blocked <why>`: `agreed`, the line in `landing:`.
+   - No such last line, or the job failed or is lost: you write no state, so there is nothing to record. Wait until the job has ended, then run `land` again. Before it changes anything it checks what the last one left (a landing still running, approvals still lifted, a merge sent, what merged), and it sends no merge twice.
    - `conflict`: `n` from `round --run {{run}} --step {{step}} --prs <PRs>`, then `merge-target --run {{run}} --step {{step}} --round <n> --pr <PR> --clone <clone>`, a merge, never a rewrite of pushed history (it runs `rows` and writes the findings). `clean <head>`: push, and answer `fixed in <sha>: resolved by git|rows`. `conflicts <paths>`: resolve them in line, or past the fixer limit `git merge --abort` and a fixer runs `merge-target` again, saying what each side kept.
    - `red`: add 1 to `red_after`, and run a round of its failed lines.
    - After a conflict or a red, its one check after agreement (`checks same`, `checks after`, `checks exhausted`), agreement at the new head, then `land` again.

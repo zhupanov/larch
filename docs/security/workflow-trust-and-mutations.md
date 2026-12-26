@@ -1281,7 +1281,13 @@ completed landing or a reformat's PR must read the same on the forge, a
 reformat's from a branch of the step's own project. A file with no `attempt`
 line needs the step's own finished job that printed it, a success too. A
 refusal names the attempts and digests, and quotes a line of the file only
-once its digest or its job shows where it comes from.
+once its digest or its job shows where it comes from. A file with no landing
+line proves nothing (#9787): the step is then merged only when the forge shows
+every PR merged at a head the review covers, no job or lock of the landing is
+left, no approval is left lifted and no sent merge is unchecked. What a
+landing's recording is to change is kept before its first change, and the step
+is held until its receipt, so a cut-off recording is completed and not made
+twice.
 
 A protocol-2 landing first recovers its project (#9774). Holding the project's
 landing lock, and before it trusts or changes anything there, it restores each
