@@ -43,8 +43,8 @@ pub use log_publish::{
 pub use oos::{
     DesignOosAnnotation, DesignOosIssueOutput, design_oos_annotate, design_oos_has_filed_urls,
     design_oos_has_priority, design_oos_identity_signature, design_oos_priority_map,
-    design_oos_promote_pool, design_oos_recover_accepted, design_oos_unfiled,
-    parse_design_oos_issue_output,
+    design_oos_promote_pool, design_oos_publishable, design_oos_recover_accepted,
+    design_oos_split_private, design_oos_unfiled, parse_design_oos_issue_output,
 };
 pub use pause::{
     DESIGN_PAUSE_END, DESIGN_PAUSE_START, PauseMarker, determine_pause_step, parse_pause_marker,

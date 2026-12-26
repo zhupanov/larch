@@ -13,9 +13,8 @@ use larch_core::{
     CLAUDE_SONNET_4_6_MODEL, CURSOR_COMPOSER_BASE_RATES, CURSOR_GROK_4_6_HIGH_MODEL,
     CURSOR_GROK_MODELS, CURSOR_TEAMS_TOKEN_RATE_SURCHARGE_PER_M, CodexCounts, CodexLaneCounts,
     KvDocument, ParseOptions, RateRow, TokenVendor, claude_sub_default_model, codex_lane_rates,
-    ensure_ascii_json, exact_rate_row, is_opus_before_5_5,
+    ensure_ascii_json, exact_rate_row, is_opus_before_5_5, is_security_block_text,
 };
-use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -734,60 +733,7 @@ fn vote_column_index(value: &str) -> Option<&str> {
 }
 
 fn security_oos_block(round_dir: &Path, id: &str) -> bool {
-    oos_block(round_dir, id).is_some_and(|block| is_security_block(&block))
-}
-
-fn is_security_block(text: &str) -> bool {
-    static HEADER: OnceLock<Regex> = OnceLock::new();
-    static FIELD: OnceLock<Regex> = OnceLock::new();
-    let header = HEADER.get_or_init(|| {
-        Regex::new(
-            r"(?i-u)^###[ \t]+(?:OOS|FINDING)_\d+:\s*(?:\[(?:OUT_OF_SCOPE|OOS)\]\s*)?`?(?:\[security\]|<security>)`?(?:\s|$|[:-])",
-        )
-        .expect("security header regex is valid")
-    });
-    let field = FIELD.get_or_init(|| {
-        Regex::new(
-            r"(?i-u)^[ \t-]*focus[- ]area[ \t]*[:=][ \t]*security(?:[-a-z0-9 _]*)(?:[ \t]|$|\(|#|\.|,)",
-        )
-        .expect("security field regex is valid")
-    });
-    let visible = without_fenced_code(text);
-    let mut lines = visible.lines();
-    if lines.next().is_some_and(|line| header.is_match(line)) {
-        return true;
-    }
-    visible.lines().any(|line| {
-        let normalized = line.replace(['`', '*'], "");
-        field.is_match(normalized.trim())
-    })
-}
-
-fn without_fenced_code(text: &str) -> String {
-    let mut output = String::new();
-    let mut fence: Option<(char, usize)> = None;
-    let mut pending = String::new();
-    for raw_line in text.split_inclusive('\n') {
-        let line = raw_line.trim_end_matches(['\r', '\n']);
-        if let Some((marker, minimum)) = fence {
-            pending.push_str(raw_line);
-            if exact_fence_closes(line, marker, minimum) {
-                fence = None;
-                pending.clear();
-            }
-            continue;
-        }
-        if let Some(marker) = fence_marker(line) {
-            fence = Some(marker);
-            pending.push_str(raw_line);
-            continue;
-        }
-        output.push_str(raw_line);
-    }
-    // The Python regex removes only complete fences. An unclosed marker is
-    // ordinary visible text, including any security field that follows it.
-    output.push_str(&pending);
-    output
+    oos_block(round_dir, id).is_some_and(|block| is_security_block_text(&block))
 }
 
 fn fence_closes(line: &str, marker: char, minimum: usize) -> bool {
@@ -796,14 +742,6 @@ fn fence_closes(line: &str, marker: char, minimum: usize) -> bool {
     };
     let count = line.chars().take_while(|value| *value == marker).count();
     count >= minimum && line.chars().skip(count).all(char::is_whitespace)
-}
-
-fn exact_fence_closes(line: &str, marker: char, length: usize) -> bool {
-    let Some(line) = markdown_fence_tail(line) else {
-        return false;
-    };
-    let count = line.chars().take_while(|value| *value == marker).count();
-    count == length && line.chars().skip(count).all(char::is_whitespace)
 }
 
 fn fence_marker(line: &str) -> Option<(char, usize)> {

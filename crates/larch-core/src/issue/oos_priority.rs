@@ -7,7 +7,8 @@
 //! it is reviewer prose, so the reader accepts the spellings reviewers
 //! actually write — bulleted, bolded, `:` or `=` — and nothing else.
 
-use crate::text::{split_text_lines, trim_python_whitespace};
+use crate::issue::oos_record::unfenced_lines;
+use crate::text::trim_python_whitespace;
 use regex::Regex;
 use std::sync::LazyLock;
 
@@ -49,7 +50,7 @@ fn line_is_high_risk(line: &str) -> bool {
 /// Report whether an OOS block carries a high-risk focus area.
 #[must_use]
 pub fn is_high_risk_oos_block(text: &str) -> bool {
-    split_text_lines(text).into_iter().any(line_is_high_risk)
+    unfenced_lines(text).into_iter().any(line_is_high_risk)
 }
 
 /// Extract the issue number from a GitHub issue URL, or `""`.
@@ -100,6 +101,13 @@ mod tests {
                 "{line}"
             );
         }
+    }
+
+    #[test]
+    fn a_quoted_focus_area_is_not_high_risk() {
+        assert!(!is_high_risk_oos_block(
+            "### OOS_1: t\n```\n- focus-area: regression\n```\n"
+        ));
     }
 
     #[test]

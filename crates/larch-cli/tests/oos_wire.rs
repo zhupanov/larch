@@ -151,6 +151,43 @@ fn serialize_refuses_an_absent_findings_file() {
 }
 
 #[test]
+fn serialize_refuses_a_findings_file_with_an_unclosed_fence() {
+    let dir = tempdir().expect("tempdir");
+    let findings = dir.path().join("findings.md");
+    std::fs::write(
+        &findings,
+        concat!(
+            "### OOS_1: Rejected\n```\nopen\n",
+            "Vote tally: Result=rejected Fileable=false\n",
+            "### OOS_2: Quoted\n",
+            "Vote tally: Result=accepted Fileable=true\n",
+        ),
+    )
+    .expect("findings");
+    let output = dir.path().join("out.md");
+
+    let result = larch()
+        .args([
+            "oos",
+            "serialize",
+            "--findings-file",
+            findings.to_str().expect("findings path"),
+            "--output-file",
+            output.to_str().expect("output path"),
+        ])
+        .output()
+        .expect("run serialize");
+
+    assert_eq!(result.status.code(), Some(2));
+    assert!(
+        String::from_utf8(result.stderr)
+            .expect("UTF-8 stderr")
+            .contains("leaves a code fence unclosed")
+    );
+    assert!(!output.exists());
+}
+
+#[test]
 fn serialize_reports_a_missing_required_flag_at_the_argparse_exit_code() {
     let result = larch()
         .args(["oos", "serialize"])

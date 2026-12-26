@@ -25,7 +25,7 @@
 //! would count an accepted item as rejected — the one direction that lets an
 //! undisposed run look disposed.
 
-use crate::issue::oos_record::count_non_security_blocks;
+use crate::issue::oos_record::{count_non_security_blocks, filed_url_fields};
 use crate::text::{python_str, split_text_lines, trim_python_whitespace, universal_newlines};
 use regex::Regex;
 use serde_json::Value;
@@ -50,12 +50,6 @@ static REJECTED_MARKER_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"OOS_[0-9]+").expect("rejected marker expression"));
 static REJECTED_SECTION_END_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^##[^#]|^##$").expect("rejected section end expression"));
-static STRICT_FILED_URL_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"(?m)^[ \t]*-[ \t]+\*\*Filed[ \t]URL\*\*[ \t]*:[ \t]+(https://[^\s\x1c-\x1f]+/issues/[0-9]+)(?:[ \t].*)?$",
-    )
-    .expect("strict filed url expression")
-});
 static REJECTED_SECTION_START_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^##[\s\x1c-\x1f]*rejected").expect("rejected section start expression")
 });
@@ -236,7 +230,8 @@ pub fn count_filed_urls_union_files(paths: &[&Path], gh_host: &str) -> usize {
 ///
 /// This is the strict half of the gate's evidence. A URL pasted into prose is
 /// not disposition; only a URL written as this field is, because that is the
-/// field the filer writes and the audit reads back.
+/// field the filer writes and the audit reads back. The shared record owner
+/// reads it, so an indented or fenced copy is not evidence either.
 #[must_use]
 pub fn count_filed_urls_strict_files(paths: &[&Path]) -> usize {
     let mut urls: BTreeSet<String> = BTreeSet::new();
@@ -244,11 +239,7 @@ pub fn count_filed_urls_strict_files(paths: &[&Path]) -> usize {
         let Some(text) = read_universal_newlines(path) else {
             continue;
         };
-        urls.extend(
-            STRICT_FILED_URL_RE
-                .captures_iter(&text)
-                .map(|found| found[1].to_owned()),
-        );
+        urls.extend(filed_url_fields(&text));
     }
     urls.len()
 }
@@ -384,6 +375,21 @@ mod tests {
     use tempfile::tempdir;
 
     const URL: &str = "https://github.com/character-ai/larch/issues/8177";
+
+    #[test]
+    fn quoted_and_indented_receipts_are_not_disposition() {
+        let root = tempdir().expect("root");
+        let path = root.path().join("accepted.md");
+        let field = format!("- **Filed URL**: {URL}");
+        fs::write(
+            &path,
+            format!("### OOS_1: t\n```\n{field}\n```\n  {field}\n"),
+        )
+        .expect("write");
+        assert_eq!(count_filed_urls_strict_files(&[&path]), 0);
+        fs::write(&path, format!("### OOS_1: t\n{field}\n")).expect("write");
+        assert_eq!(count_filed_urls_strict_files(&[&path]), 1);
+    }
 
     #[test]
     fn an_unnamed_state_never_reads_as_cleared() {

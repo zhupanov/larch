@@ -19,10 +19,12 @@
 
 use crate::issue::input::{ParsedItem, parse_issue_input};
 use crate::issue::oos_record::{
-    BlockBoundary, OosItemKind, is_canonical_heading, parse_oos_blocks,
+    BlockBoundary, OosItemKind, field_text, has_unclosed_fence, is_security_block_text,
+    normalize_oos_block_header, oos_block_identity, parse_oos_blocks, private_records,
+    unfenced_lines,
 };
 use crate::redaction::redact;
-use crate::text::{balanced_fence_line_indices, split_text_lines, trim_python_whitespace};
+use crate::text::{fence_marker, split_text_lines, trim_python_whitespace};
 use regex::{NoExpand, Regex};
 use std::sync::LazyLock;
 
@@ -85,9 +87,6 @@ static FILE_REF_RE: LazyLock<Regex> = LazyLock::new(|| {
     )
     .expect("file reference expression")
 });
-static OOS_HEADING_PREFIX_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^### OOS_[0-9]+:").expect("oos heading prefix expression"));
-
 /// Redact exactly as the Python `redact` helper the OOS path calls does.
 ///
 /// The Python owner is line oriented and terminates a non-empty result with a
@@ -136,13 +135,17 @@ pub fn normalize_title(text: &str) -> String {
 /// Render a sanitized description as one `- **Description**:` field.
 ///
 /// Continuation lines are indented two columns so a multi-line description
-/// stays inside its own field instead of reading as a new one.
+/// stays inside its own field instead of reading as a new one. A description that
+/// opens with a code fence starts on the next line, where the fence still pairs.
 #[must_use]
 pub fn description_lines(description: &str) -> Vec<String> {
     let sanitized = sanitize_public_text(description);
     let mut lines = split_text_lines(&sanitized);
-    if lines.is_empty() {
-        lines.push("");
+    if lines
+        .first()
+        .is_none_or(|first| fence_marker(trim_python_whitespace(first)).is_some())
+    {
+        lines.insert(0, "");
     }
     lines
         .into_iter()
@@ -160,8 +163,9 @@ pub fn description_lines(description: &str) -> Vec<String> {
 /// Report whether one manifest observation must route to the private sidecar.
 ///
 /// A declared focus area decides on its own. Otherwise the description is read
-/// for the same dedicated field line, with Markdown emphasis stripped first so
-/// `- **focus-area**: security` and `- focus-area: security` route alike.
+/// for the same dedicated field line outside code fences, through the markup rule
+/// every record uses, so `- **focus-area**: security` and `- focus-area: security`
+/// route alike and a field quoted whole in inline code does not route.
 #[must_use]
 pub fn observation_is_security(description: &str, focus_area: &str) -> bool {
     if !focus_area.is_empty()
@@ -169,7 +173,13 @@ pub fn observation_is_security(description: &str, focus_area: &str) -> bool {
     {
         return true;
     }
-    FOCUS_AREA_LINE_RE.is_match(&description.replace(['`', '*'], ""))
+    FOCUS_AREA_LINE_RE.is_match(
+        &unfenced_lines(description)
+            .into_iter()
+            .map(field_text)
+            .collect::<Vec<String>>()
+            .join("\n"),
+    )
 }
 
 /// One manifest observation, already sanitized into publishable fields.
@@ -186,6 +196,21 @@ pub struct ManifestObservation {
 }
 
 impl ManifestObservation {
+    /// Report whether this observation must stay out of public filing.
+    ///
+    /// `raw_title` is the title before redaction. The rendered block is judged
+    /// by the predicate every later stage uses, so a record written publicly is
+    /// never withheld downstream. A description that leaves a fence open is
+    /// undecidable and stays private.
+    #[must_use]
+    pub fn is_private(&self, raw_title: &str) -> bool {
+        let flat = WHITESPACE_RUN_RE.replace_all(raw_title, NoExpand(" "));
+        observation_is_security(&self.description, &self.focus_area)
+            || has_unclosed_fence(&self.description)
+            || is_security_block_text(&format!("### OOS_1: {flat}\n{}", self.description))
+            || !private_records(&self.render_public_block(1)).is_empty()
+    }
+
     /// Render this observation as one public `### OOS_<seq>:` block.
     #[must_use]
     pub fn render_public_block(&self, seq: u64) -> String {
@@ -221,21 +246,22 @@ impl ManifestObservation {
         );
         lines.join("\n") + "\n"
     }
-
-    /// The heading one sidecar entry claims, used to keep reruns idempotent.
-    #[must_use]
-    pub fn security_heading(&self) -> String {
-        format!("### Security OOS: {}", self.title)
-    }
 }
 
-/// Return the lowercased normalized titles of every OOS record in `text`.
+/// Return the title and description identity of every OOS record in `text`.
+///
+/// The other fields are left out, so an observation another writer already
+/// recorded without them is still the same one.
 #[must_use]
-pub fn existing_oos_titles(text: &str) -> Vec<String> {
+pub fn existing_oos_identities(text: &str) -> Vec<String> {
     parse_oos_blocks(text, BlockBoundary::OosHeading)
         .into_iter()
         .filter(|block| block.kind == OosItemKind::Oos)
-        .map(|block| normalize_title(&block.title).to_lowercase())
+        .map(|block| {
+            let items = parse_issue_input(&block.block).items;
+            let body = items.first().map_or("", |item| item.body.as_str());
+            oos_block_identity(&format!("### OOS_1: {}\n{body}", block.title))
+        })
         .collect()
 }
 
@@ -257,12 +283,19 @@ pub fn next_oos_number(text: &str) -> u64 {
 pub enum IssueCapError {
     /// The file parsed as items but carries no canonical OOS heading.
     NotOosShaped,
+    /// A code fence never closes, so the record boundaries are undecidable.
+    UnclosedFence,
     /// The item count and the raw heading count disagree.
     HeadingCountMismatch {
         /// How many items the batch parser produced.
         items: usize,
         /// How many unfenced canonical OOS headings the file carries.
         headings: usize,
+    },
+    /// The counts agree, but an item is not the record at its position.
+    ItemMismatch {
+        /// The one-based position of the first item that is not its record.
+        position: usize,
     },
 }
 
@@ -272,8 +305,12 @@ impl IssueCapError {
     pub fn message(&self) -> String {
         match *self {
             Self::NotOosShaped => "input is not OOS-shaped (no '### OOS_<N>:' headings)".to_owned(),
+            Self::UnclosedFence => "input has an unclosed code fence".to_owned(),
             Self::HeadingCountMismatch { items, headings } => {
                 format!("ITEMS_TOTAL ({items}) != raw '### OOS_<N>:' heading count ({headings})")
+            }
+            Self::ItemMismatch { position } => {
+                format!("item {position} is not the '### OOS_<N>:' record at that position")
             }
         }
     }
@@ -281,28 +318,29 @@ impl IssueCapError {
 
 /// Check that a cap input parses as the OOS batch it claims to be.
 ///
-/// The two counts must agree: a file whose parser sees fewer items than it has
-/// headings is silently losing records, and capping it would file a batch that
-/// does not match what a reviewer wrote.
+/// Every item the publisher reads must be the record at its position. A file
+/// whose parser sees other items than its headings open is losing or hiding
+/// records, and capping it would file a batch that does not match what a
+/// reviewer wrote.
 ///
 /// # Errors
 ///
-/// Returns [`IssueCapError`] when the file is not OOS shaped or the two counts
-/// disagree.
+/// Returns [`IssueCapError`] when the file is not OOS shaped, leaves a code
+/// fence open, or the items are not its records one by one.
 pub fn validate_issue_cap_input(text: &str) -> Result<Vec<ParsedItem>, IssueCapError> {
     if trim_python_whitespace(text).is_empty() {
         return Ok(Vec::new());
     }
+    if has_unclosed_fence(text) {
+        return Err(IssueCapError::UnclosedFence);
+    }
     let items = parse_issue_input(text).items;
-    let lines = split_text_lines(text);
-    let fenced = balanced_fence_line_indices(&lines);
-    let headings = lines
-        .iter()
-        .enumerate()
-        .filter(|(index, line)| {
-            !fenced.contains(index) && is_canonical_heading(line, Some(OosItemKind::Oos))
-        })
-        .count();
+    let titles: Vec<String> = parse_oos_blocks(text, BlockBoundary::ItemHeading)
+        .into_iter()
+        .filter(|block| block.kind == OosItemKind::Oos)
+        .map(|block| block.title)
+        .collect();
+    let headings = titles.len();
     if !items.is_empty() && headings == 0 {
         return Err(IssueCapError::NotOosShaped);
     }
@@ -312,7 +350,29 @@ pub fn validate_issue_cap_input(text: &str) -> Result<Vec<ParsedItem>, IssueCapE
             headings,
         });
     }
+    if let Some(index) = items
+        .iter()
+        .zip(&titles)
+        .position(|(item, title)| trim_python_whitespace(&item.title) != title)
+    {
+        return Err(IssueCapError::ItemMismatch {
+            position: index + 1,
+        });
+    }
     Ok(items)
+}
+
+/// Report whether the publisher would read a private item out of `text`.
+///
+/// The batch parser also opens an item at a plain `### ` heading, which the
+/// record parser leaves inside the record above it. Every item is judged as the
+/// issue it would become.
+#[must_use]
+pub fn has_private_item(text: &str) -> bool {
+    parse_issue_input(text)
+        .items
+        .iter()
+        .any(|item| is_security_block_text(&format!("### OOS_1: {}\n{}", item.title, item.body)))
 }
 
 /// Collapse untrusted rollup prose to one inert single-line summary.
@@ -378,6 +438,9 @@ fn aggregate_block(seq: usize, items: &[CapRecord], cap: usize) -> String {
             let normalized = normalize_rollup_text(&item.title);
             if normalized.is_empty() {
                 "(no title)".to_owned()
+            } else if is_security_block_text(&normalized) {
+                // Dropping the backticks turned a quoted routing token live.
+                "(title quotes a routing token; see the heading below)".to_owned()
             } else {
                 normalized
             }
@@ -405,31 +468,6 @@ fn aggregate_block(seq: usize, items: &[CapRecord], cap: usize) -> String {
     lines.join("\n")
 }
 
-/// Renumber every canonical OOS heading from one, leaving all other bytes.
-fn renumber_oos_headings(text: &str) -> String {
-    let mut index = 0_u64;
-    let rendered = split_text_lines(text)
-        .into_iter()
-        .map(|line| {
-            if is_canonical_heading(line, Some(OosItemKind::Oos)) {
-                index = index.saturating_add(1);
-                let replacement = format!("### OOS_{index}:");
-                OOS_HEADING_PREFIX_RE
-                    .replacen(line, 1, NoExpand(&replacement))
-                    .into_owned()
-            } else {
-                line.to_owned()
-            }
-        })
-        .collect::<Vec<String>>()
-        .join("\n");
-    if text.ends_with('\n') {
-        rendered + "\n"
-    } else {
-        rendered
-    }
-}
-
 /// Apply the per-run issue cap to one batch.
 ///
 /// Returns `None` when the batch already fits, so the caller can copy the
@@ -441,7 +479,7 @@ fn renumber_oos_headings(text: &str) -> String {
 ///
 /// Returns [`IssueCapError`] when the input does not validate as an OOS batch.
 pub fn apply_issue_cap(text: &str, cap: usize) -> Result<Option<String>, IssueCapError> {
-    let parsed = validate_issue_cap_input(text)?;
+    let _items = validate_issue_cap_input(text)?;
     let raw: Vec<CapRecord> = parse_oos_blocks(text, BlockBoundary::ItemHeading)
         .into_iter()
         .filter(|block| block.kind == OosItemKind::Oos)
@@ -453,32 +491,22 @@ pub fn apply_issue_cap(text: &str, cap: usize) -> Result<Option<String>, IssueCa
     if raw.is_empty() || raw.len() <= cap {
         return Ok(None);
     }
-    let keep_count = cap.saturating_sub(1);
-    let rolled: Vec<CapRecord> = raw[keep_count..]
+    let (kept, rolled) = raw.split_at(cap.saturating_sub(1));
+    let mut blocks: Vec<String> = kept
         .iter()
-        .enumerate()
-        .map(|(offset, record)| CapRecord {
-            title: parsed
-                .get(keep_count + offset)
-                .map_or_else(|| record.title.clone(), |item| item.title.clone()),
-            body: record.body.clone(),
-        })
+        .zip(1..)
+        .map(|(record, seq)| normalize_oos_block_header(seq, &record.body))
         .collect();
-    let mut blocks: Vec<String> = raw[..keep_count]
-        .iter()
-        .map(|record| record.body.clone())
-        .collect();
-    blocks.push(aggregate_block(blocks.len() + 1, &rolled, cap));
-    let joined = blocks.join("\n\n").trim_end().to_owned() + "\n";
-    Ok(Some(renumber_oos_headings(&joined)))
+    blocks.push(aggregate_block(blocks.len() + 1, rolled, cap));
+    Ok(Some(blocks.join("\n\n").trim_end().to_owned() + "\n"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
         IssueCapError, ManifestObservation, apply_issue_cap, description_lines,
-        existing_oos_titles, next_oos_number, normalize_title, observation_is_security,
-        sanitize_public_text, validate_issue_cap_input,
+        existing_oos_identities, has_private_item, next_oos_number, normalize_title,
+        observation_is_security, sanitize_public_text, validate_issue_cap_input,
     };
 
     fn observation(title: &str, description: &str) -> ManifestObservation {
@@ -488,6 +516,43 @@ mod tests {
             phase: "implement".to_owned(),
             focus_area: String::new(),
         }
+    }
+
+    #[test]
+    fn the_cap_rewrites_only_opening_lines_and_pairs_titles_with_bodies() {
+        let text = concat!(
+            "### OOS_4: A\n- **Description**: d\n    ```\n### OOS_9: example\n    ```\n",
+            "### OOS_5: B\n- **Description**: e\n### OOS_6: C\n- **Description**: f\n",
+        );
+        let capped = apply_issue_cap(text, 2).expect("cap").expect("rendered");
+        assert!(capped.starts_with("### OOS_1: A\n"), "{capped}");
+        assert!(capped.contains("\n### OOS_9: example\n"), "{capped}");
+        assert!(capped.contains("\n### OOS_2: Aggregated"), "{capped}");
+        assert!(
+            capped.contains("  - **B**:\n    ### OOS_5: B\n"),
+            "{capped}"
+        );
+        assert_eq!(validate_issue_cap_input(&capped).expect("items").len(), 2);
+    }
+
+    #[test]
+    fn an_unclosed_fence_is_refused_even_under_the_cap() {
+        let text = "### OOS_1: A\n- **Description**: d\n```\n### OOS_2: [security] B\nx\n";
+        assert_eq!(apply_issue_cap(text, 9), Err(IssueCapError::UnclosedFence));
+    }
+
+    #[test]
+    fn a_manifest_observation_is_judged_as_the_record_it_becomes() {
+        assert!(observation("[security] Token leak", "d").is_private("[security] Token leak"));
+        assert!(observation("t", "a focus-area=security leak").is_private("t"));
+        assert!(observation("t", "```\nopen").is_private("t"));
+        let quoted = observation("t", "```\nfocus-area: security\n```\nprose");
+        assert!(!quoted.is_private("t"));
+        assert!(
+            quoted
+                .render_public_block(1)
+                .starts_with("### OOS_1: t\n- **Description**: \n  ```\n")
+        );
     }
 
     #[test]
@@ -536,6 +601,15 @@ mod tests {
         assert!(observation_is_security("", "security-hardening"));
         assert!(observation_is_security("- **focus-area**: security\n", ""));
         assert!(observation_is_security("- focus-area: security\n", ""));
+        assert!(observation_is_security("`focus-area`: `security`", ""));
+        assert!(!observation_is_security("`focus-area=security`", ""));
+        assert!(!observation_is_security("``focus-area: `security` ``", ""));
+        assert!(!observation_is_security(
+            "``**focus-area**: \\`security` ``",
+            ""
+        ));
+        assert!(!observation("t", "`focus-area=security`").is_private("t"));
+        assert!(observation("t", "See \\`focus-area=security\\` here").is_private("t"));
         assert!(!observation_is_security("this is a security problem", ""));
         assert!(!observation_is_security("", "correctness"));
     }
@@ -573,16 +647,15 @@ mod tests {
             item.render_security_entry(false)
                 .starts_with("### Security OOS:")
         );
-        assert_eq!(item.security_heading(), "### Security OOS: Leaky token");
     }
 
     #[test]
     fn existing_records_seed_the_title_set_and_the_next_ordinal() {
         let text = "### OOS_2: Alpha\n### OOS_7: Beta\n";
-        assert_eq!(existing_oos_titles(text), ["alpha", "beta"]);
+        assert_eq!(existing_oos_identities(text).len(), 2);
         assert_eq!(next_oos_number(text), 8);
         assert_eq!(next_oos_number(""), 1);
-        assert_eq!(existing_oos_titles(""), [] as [std::string::String; 0]);
+        assert_eq!(existing_oos_identities(""), [] as [std::string::String; 0]);
     }
 
     #[test]
@@ -607,6 +680,24 @@ mod tests {
             .message(),
             "ITEMS_TOTAL (1) != raw '### OOS_<N>:' heading count (2)"
         );
+    }
+
+    #[test]
+    fn an_item_that_is_not_its_record_is_refused_at_equal_counts() {
+        let text = concat!(
+            "### OOS_1: First\n- **Description**: d\n- **Reviewer**: r\n",
+            "### [security] Private\nsecret\n",
+            "### OOS_2: Second\n- **Description**: e\n",
+        );
+        let refused = IssueCapError::ItemMismatch { position: 2 };
+        assert_eq!(validate_issue_cap_input(text), Err(refused.clone()));
+        assert_eq!(apply_issue_cap(text, 1), Err(refused.clone()));
+        assert_eq!(
+            refused.message(),
+            "item 2 is not the '### OOS_<N>:' record at that position"
+        );
+        assert!(has_private_item(text));
+        assert!(!has_private_item(&text.replace("[security] ", "")));
     }
 
     #[test]

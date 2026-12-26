@@ -6,6 +6,9 @@
     },
     "design/oos-accepted-design.md": {
       "text": "### OOS_4: private\n- **Focus area**: security-hardening\n"
+    },
+    "design/security-oos-observations.md": {
+      "text": "### OOS_4: private\n- **Focus area**: security-hardening\n"
     }
   },
   "side_effects": {},

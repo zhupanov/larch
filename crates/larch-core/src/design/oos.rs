@@ -6,25 +6,12 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use crate::{
-    BlockBoundary, OosItemKind, is_high_risk_oos_block, is_security_block_text,
-    issue::combined_oos_blocks, next_oos_number, parse_oos_blocks, universal_newlines,
+    BlockBoundary, OosItemKind, has_filed_url_field, has_private_item, has_unclosed_fence,
+    is_accepted_fileable_block, is_high_risk_oos_block, is_security_block_text,
+    issue::combined_oos_blocks, next_oos_number, normalize_oos_block_header, oos_block_identity,
+    parse_oos_blocks, private_records, universal_newlines, validate_issue_cap_input,
 };
 
-static FILED_URL_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?m)^\s*-\s*\*\*Filed[ \t]*URL\*\*[ \t]*:").expect("filed URL line")
-});
-static FILED_URL_VALUE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?m)^[ \t]*-[ \t]+\*\*Filed[ \t]*URL\*\*:[^\n]*(?:\n|$)").expect("filed URL value")
-});
-static VOTE_ACCEPTED_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?mi)^Vote tally:.*\bResult=accepted\b").expect("accepted vote"));
-static VOTE_FILEABLE_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?mi)^Vote tally:.*\bFileable=true\b").expect("fileable vote"));
-static ITEM_HEADING_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^###\s+(?:OOS|FINDING)_\d+:").expect("item heading"));
-static VOTE_TALLY_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?m)^Vote tally:.*(?:\n|$)").expect("vote tally"));
-static WHITESPACE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+").expect("whitespace"));
 static ISSUE_URL_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^https://github\.com/[^/\s]+/[^/\s]+/issues/\d+$").expect("issue URL")
 });
@@ -58,7 +45,7 @@ pub struct DesignOosAnnotation {
 pub fn design_oos_unfiled(text: &str) -> String {
     let blocks = parse_oos_blocks(text, BlockBoundary::OosHeading)
         .into_iter()
-        .filter(|block| block.kind == OosItemKind::Oos && !FILED_URL_LINE_RE.is_match(&block.block))
+        .filter(|block| block.kind == OosItemKind::Oos && !has_filed_url_field(&block.block))
         .map(|block| block.block.trim_end_matches('\n').to_owned())
         .collect::<Vec<_>>();
     if blocks.is_empty() {
@@ -77,10 +64,45 @@ fn aggregate_blocks(text: &str) -> Vec<String> {
 }
 
 fn block_identity(block: &str) -> String {
-    let body = FILED_URL_VALUE_RE.replace_all(block, "");
-    let body = VOTE_TALLY_RE.replace_all(&body, "");
-    let body = ITEM_HEADING_RE.replacen(body.trim(), 1, "### ITEM:");
-    WHITESPACE_RE.replace_all(body.trim(), " ").to_lowercase()
+    oos_block_identity(block).to_lowercase()
+}
+
+/// Split unfiled records into the publishable batch and the private records.
+///
+/// A record is private when any record heading inside it opens a flagged block,
+/// or when the publisher would read a private item out of it.
+#[must_use]
+pub fn design_oos_split_private(unfiled: &str) -> (String, Vec<String>) {
+    let (private, public): (Vec<String>, Vec<String>) =
+        parse_oos_blocks(unfiled, BlockBoundary::OosHeading)
+            .into_iter()
+            .filter(|block| block.kind == OosItemKind::Oos)
+            .map(|block| block.block.trim_end_matches('\n').to_owned())
+            .partition(|block| !private_records(block).is_empty() || has_private_item(block));
+    let text = if public.is_empty() {
+        String::new()
+    } else {
+        format!("{}\n", public.join("\n\n"))
+    };
+    (text, private)
+}
+
+/// Return the records of an accepted file that a published run log may carry.
+///
+/// A file that leaves a code fence unclosed is undecidable, so nothing of it is
+/// publishable. Neither is anything of a batch whose items are not its records,
+/// which preparation refuses too.
+#[must_use]
+pub fn design_oos_publishable(accepted: &str) -> String {
+    let text = universal_newlines(accepted);
+    if has_unclosed_fence(&text) {
+        return String::new();
+    }
+    let (public, _private) = design_oos_split_private(&text);
+    if validate_issue_cap_input(&public).is_err() {
+        return String::new();
+    }
+    public
 }
 
 /// Return the identity prefix used to validate a cross-session cache.
@@ -104,18 +126,14 @@ pub fn design_oos_promote_pool(accepted: &str, pool: &str) -> String {
     let mut number = next_oos_number(accepted);
     let mut has_promoted = false;
     for block in aggregate_blocks(pool) {
-        if is_security_block_text(&block)
-            || !VOTE_ACCEPTED_RE.is_match(&block)
-            || !VOTE_FILEABLE_RE.is_match(&block)
-        {
+        if is_security_block_text(&block) || !is_accepted_fileable_block(&block) {
             continue;
         }
         let identity = block_identity(&block);
         if identity.is_empty() || !seen.insert(identity) {
             continue;
         }
-        let replacement = format!("### OOS_{number}:");
-        let renumbered = ITEM_HEADING_RE.replacen(&block, 1, replacement.as_str());
+        let renumbered = normalize_oos_block_header(number, &block);
         if !output.is_empty() && !output.ends_with('\n') {
             output.push('\n');
         }
@@ -141,7 +159,7 @@ fn block_range(text: &str, number: &str) -> Option<(usize, usize)> {
 fn add_filed_url(text: &str, number: &str, url: &str) -> Option<(String, bool)> {
     let (start, end) = block_range(text, number)?;
     let block = &text[start..end];
-    if FILED_URL_LINE_RE.is_match(block) {
+    if has_filed_url_field(block) {
         return Some((text.to_owned(), false));
     }
     let replacement = format!("{}\n- **Filed URL**: {url}\n", block.trim_end_matches('\n'));
@@ -180,14 +198,14 @@ pub fn design_oos_recover_accepted(accepted: &str, sentinel: &str) -> Option<Str
     }
     let unfiled = parse_oos_blocks(accepted, BlockBoundary::ItemHeading)
         .iter()
-        .filter(|block| block.kind == OosItemKind::Oos && !FILED_URL_LINE_RE.is_match(&block.block))
+        .filter(|block| block.kind == OosItemKind::Oos && !has_filed_url_field(&block.block))
         .count();
     if plain.len() > 1 || unfiled > 1 {
         return None;
     }
     let number = parse_oos_blocks(accepted, BlockBoundary::ItemHeading)
         .into_iter()
-        .find(|block| block.kind == OosItemKind::Oos && !FILED_URL_LINE_RE.is_match(&block.block))
+        .find(|block| block.kind == OosItemKind::Oos && !has_filed_url_field(&block.block))
         .and_then(|block| block.item_id.strip_prefix("OOS_").map(str::to_owned));
     match (plain.first(), number) {
         (Some(url), Some(number)) => add_filed_url(&output, &number, url).map(|value| value.0),
@@ -756,5 +774,22 @@ mod tests {
                 ("https://github.com/o/r/issues/2".into(), true),
             ]
         );
+    }
+
+    #[test]
+    fn a_quoted_receipt_leaves_the_design_record_unfiled() {
+        let quoted = "### OOS_1: a\n- **Description**: d\n```\n- **Filed URL**: https://github.com/o/r/issues/1\n```\n";
+        assert_eq!(super::design_oos_unfiled(quoted), quoted);
+        let filed = "### OOS_1: a\n- **Filed URL**: https://github.com/o/r/issues/1\n";
+        assert_eq!(super::design_oos_unfiled(filed), "");
+    }
+
+    #[test]
+    fn a_quoted_tally_never_promotes_a_rejected_pool_record() {
+        let pool = "### OOS_1: a\nVote tally: Result=accepted Fileable=true\n\
+                    Vote tally: Result=rejected Fileable=false\n";
+        assert_eq!(super::design_oos_promote_pool("", pool), "");
+        let accepted = "### OOS_1: a\nVote tally: Result=accepted Fileable=true\n";
+        assert_eq!(super::design_oos_promote_pool("", accepted), accepted);
     }
 }
