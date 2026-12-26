@@ -685,7 +685,7 @@ For `/implement`, rejected and logged-only OOS rows stay in round artifacts and 
 
 **Mode**: append (NDJSON records). **Written**: Step 9a.1, after out-of-scope disposition evidence is materialized.
 
-Two sub-blocks per record: accepted OOS observations that were filed as GitHub issues (each entry includes the filed issue URL), and rejected / out-of-scope observations that were voted down or not filed (each entry includes the rejection reason). Step 9a.1 appends rows for newly filed issues and keeps every earlier row. Security findings are never filed via this path. `oos-issues.ndjson` is disposition evidence, not the Step 9a.1 completion signal. A provisional `oos-issues.ndjson` written before a failed disposition checkpoint must not mark Step 9a.1 complete.
+Two sub-blocks per record: accepted OOS observations that were filed as GitHub issues (each entry includes the filed issue URL), and rejected / out-of-scope observations that were voted down or not filed (each entry includes the rejection reason). Step 9a.1 appends rows for newly filed issues and newly found source IDs, and keeps every earlier row. The final report counts distinct filed URLs, so rejection rows and repeated URLs add nothing. Security findings are never filed via this path. `oos-issues.ndjson` is disposition evidence, not the Step 9a.1 completion signal. A provisional `oos-issues.ndjson` written before a failed disposition checkpoint must not mark Step 9a.1 complete.
 
 ### run-statistics.md
 

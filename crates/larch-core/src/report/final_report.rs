@@ -438,7 +438,7 @@ pub fn derive_review_line(run_dir: &Path, filename: &str) -> String {
     "0 findings".to_owned()
 }
 
-/// Count filed out-of-scope issues and collect their sorted unique URLs.
+/// Count the distinct filed out-of-scope issues and collect their sorted unique URLs.
 #[must_use]
 pub fn derive_oos_fields(run_dir: &Path) -> (String, String) {
     let ndjson = run_dir.join("oos-issues.ndjson");
@@ -448,12 +448,8 @@ pub fn derive_oos_fields(run_dir: &Path) -> (String, String) {
     let Ok(text) = fs::read_to_string(&ndjson) else {
         return ("0".to_owned(), String::new());
     };
-    let lines: Vec<&str> = text
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .collect();
     let mut urls: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-    for line in &lines {
+    for line in text.lines() {
         let Ok(Value::Object(record)) = serde_json::from_str::<Value>(line) else {
             continue;
         };
@@ -463,7 +459,7 @@ pub fn derive_oos_fields(run_dir: &Path) -> (String, String) {
         urls.extend(filed_url_lines(body));
     }
     (
-        lines.len().to_string(),
+        urls.len().to_string(),
         urls.into_iter().collect::<Vec<String>>().join(","),
     )
 }
@@ -975,6 +971,25 @@ mod tests {
                 "https://github.com/o/r/issues/12".to_owned(),
                 "https://github.com/o/r/issues/12".to_owned(),
             ]
+        );
+    }
+
+    #[test]
+    fn a_rejection_row_is_no_filed_issue() {
+        let run = tempfile::tempdir().expect("run directory");
+        let filed = r#"{"body":"- **Filed URL**: https://github.com/o/r/issues/12\n"}"#;
+        let rejected = r###"{"body":"## Rejected / Out-of-Scope\n- OOS_2"}"###;
+        fs::write(
+            run.path().join("oos-issues.ndjson"),
+            format!("{rejected}\n{filed}\n{filed}\n"),
+        )
+        .expect("batch");
+        assert_eq!(
+            derive_oos_fields(run.path()),
+            (
+                "1".to_owned(),
+                "https://github.com/o/r/issues/12".to_owned()
+            )
         );
     }
 
