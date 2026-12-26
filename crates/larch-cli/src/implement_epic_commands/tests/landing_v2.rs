@@ -14,7 +14,7 @@ mod landing_v2_tests {
         bindings::set_test_env,
         landing::{land, record_landing, set_test_endless_queue, set_test_pid},
         locks::{lock_dir, set_test_locks},
-        scripted::{LocalFuture, MergedTarget, Workspace},
+        scripted::{Compared, LocalFuture, MergedTarget, Workspace},
     };
     use larch_core::implement_epic::{
         ci::Conclusion,
@@ -248,7 +248,7 @@ mod landing_v2_tests {
             _: &'a str,
             _: &'a str,
             _: &'a [Command],
-        ) -> LocalFuture<'a, Vec<String>> {
+        ) -> LocalFuture<'a, Compared> {
             Box::pin(std::future::ready(Err("unused".to_owned())))
         }
     }

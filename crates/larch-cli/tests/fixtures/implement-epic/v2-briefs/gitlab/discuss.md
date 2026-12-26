@@ -8,10 +8,9 @@
 
 You vote in discussion round 1-1 of step s1 of epic g&1. The PRs implement issue g/app#5 of g/app (<https://forge.test/g/app#5>):
 
-- g/app!10: branch `s1-lower` into `main` at -, merged
 - g/app!11: branch `s1-upper` into `s1-lower` at 2222222222222222222222222222222222222222
 
-**The step's note**: reformat: check differs / src/a.rs
+**The step's note**: reformat paths: src/a.rs
 
 ## What you read
 

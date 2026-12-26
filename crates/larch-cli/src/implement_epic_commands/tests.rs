@@ -67,6 +67,7 @@ mod real_trees;
 mod record_once;
 mod record_session;
 mod recovering;
+mod reformat_proof;
 mod reply_left;
 mod resume;
 mod review_cli;
@@ -101,7 +102,7 @@ use super::{
     Outcome, Run,
     binding::{Pace, set_test_forge},
     bindings::{set_test_env, set_test_var},
-    scripted::{Formatted, LocalFuture, MergedTarget, Workspace, reformat_recheck},
+    scripted::{Compared, Formatted, LocalFuture, MergedTarget, Workspace, reformat_recheck},
 };
 use larch_core::implement_epic::{
     ci::{Check, CheckState, Conclusion, Optional, Producer},
@@ -120,6 +121,8 @@ pub struct FakeWorkspace {
     pub merge_clean: bool,
     pub formatted: Formatted,
     pub differs: Vec<String>,
+    /// Why the formatters fail on the merge base.
+    pub recheck_fails: Option<String>,
     pub merged_target: Option<MergedTarget>,
     /// How often a branch was formatted and pushed.
     pub pushed: std::sync::atomic::AtomicU32,
@@ -163,8 +166,14 @@ impl Workspace for FakeWorkspace {
         _: &'a str,
         _: &'a str,
         _: &'a [Command],
-    ) -> LocalFuture<'a, Vec<String>> {
-        Box::pin(std::future::ready(Ok(self.differs.clone())))
+    ) -> LocalFuture<'a, Compared> {
+        let made = Compared {
+            paths: self.differs.clone(),
+            rest: "rest".to_owned(),
+        };
+        Box::pin(std::future::ready(
+            self.recheck_fails.clone().map_or(Ok(made), Err),
+        ))
     }
 }
 

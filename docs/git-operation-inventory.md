@@ -75,6 +75,7 @@ crates/larch-cli/src/implement_epic_commands/fixing.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/implement_epic_commands/lift_carry.rs	git-cli	#7671	typed-cli,typed-read
 crates/larch-cli/src/implement_epic_commands/merge_target.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/implement_epic_commands/migrating.rs	gix-read	#7671	typed-read
+crates/larch-cli/src/implement_epic_commands/restricting.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/implement_epic_commands/review_cli.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/implement_epic_commands/rows.rs	git-cli	#7671	typed-cli,typed-read
 crates/larch-cli/src/implement_epic_commands/same.rs	git-cli	#7671	typed-cli,typed-read

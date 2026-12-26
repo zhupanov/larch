@@ -135,7 +135,12 @@ pub fn live_loaded(harness: &Harness, kind: ForgeKind) {
         );
         git(&work, &["checkout", "--quiet", "-b", branch]);
         let base = git(&work, &["rev-parse", "HEAD"]);
-        commit(&work, &format!("{step}.txt"), &format!("{step}\n"));
+        if step == "r1" {
+            // What its issue's `make fmt` leaves.
+            commit(&work, "README.md", "Formatted.\n");
+        } else {
+            commit(&work, &format!("{step}.txt"), &format!("{step}\n"));
+        }
         let head = push(harness, &work, &pr);
         harness
             .world

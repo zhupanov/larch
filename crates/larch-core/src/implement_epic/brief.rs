@@ -4,6 +4,7 @@
 //! A brief is passed by file: the Agent call's whole prompt is one line that
 //! points at it, so the starter never carries the brief's text.
 
+use super::reformat::may_limit;
 use std::collections::BTreeMap;
 
 /// The sentence every brief, the skill, and the session brief carry (section 3, Waiting without turns).
@@ -1608,24 +1609,28 @@ pub fn pr_line(pr: &str, branch: &str, target: &str, head: Option<&str>) -> Stri
     format!("- {pr}: branch `{branch}` into `{target}` at {at}")
 }
 
-/// What a review's or a check's brief says under a `reformat:` note.
-pub const REFORMAT_PANEL: &str = "**Reformat**: the step's note starts `reformat:`, so the PR is a formatter's output plus the paths the note names. Where `diff-<i>.stat` is staged, the diffs and fix patches hold those paths alone (staged with `--paths`), the rest only as counts in it: judge those paths, and no one reads the rest. With no such file they are whole, since nothing shows that the rest is the formatter's at this head: judge the whole change.";
+/// What a review's or a check's brief says of a proved path limit.
+pub const REFORMAT_PANEL: &str = "**Reformat**: a recheck showed that the PR is its issue's formatters' output but for the paths below. Where `diff-<i>.stat` is staged, `diff-<i>.patch` holds those paths alone, and the rest, proved to be the formatters' at this head, only as counts in it: judge those paths, and no one reads the rest. A fix patch is always whole: judge all of it. With no such file the diffs are whole: judge the whole change.";
 
-/// What the fixer's brief says under a `reformat:` note.
-pub const REFORMAT_FIX: &str = "**Reformat**: the step's note starts `reformat:`, so the PR is a formatter's output plus the paths the note names. Beyond the formatters, read and change only those paths. A conflict in any other path takes the default branch's side (`git checkout --theirs -- <path>`); then run the formatters the issue's `reformat` block names, as they are, and commit their output unread, apart from your own change. Never run `git diff` or `git show` on the rest, and never read it.";
+/// What the fixer's brief says of a proved path limit.
+pub const REFORMAT_FIX: &str = "**Reformat**: a recheck showed that the PR is its issue's formatters' output but for the paths below. Beyond the formatters, read and change only those paths: a change elsewhere ends the limit, and the panel then reads the whole PR. A conflict in any other path takes the default branch's side (`git checkout --theirs -- <path>`); then run the formatters the issue's `reformat` block names, as they are, and commit their output unread, apart from your own change. Never run `git diff` or `git show` on the rest, and never read it.";
 
-/// `{{reformat_line}}`: a new paragraph saying the paths rule when the step's
-/// note starts `reformat:`, else nothing.
+/// `{{reformat_line}}`: a new paragraph of the paths rule and its `paths`.
+///
+/// They are what the step's rechecks found beyond the formatters. Nothing when the note
+/// says another fallback or there are none: the step's own instructions are
+/// then an ordinary issue's.
 #[must_use]
-pub fn reformat_line(role: Role, note: &str) -> String {
-    if !note.trim_start().starts_with("reformat:") {
+pub fn reformat_line(role: Role, note: &str, paths: &[String]) -> String {
+    let text = match role {
+        Role::Reviewer | Role::Checker => REFORMAT_PANEL,
+        Role::Fixer => REFORMAT_FIX,
+        _ => return String::new(),
+    };
+    if paths.is_empty() || !may_limit(note) {
         return String::new();
     }
-    match role {
-        Role::Reviewer | Role::Checker => format!("\n\n{REFORMAT_PANEL}"),
-        Role::Fixer => format!("\n\n{REFORMAT_FIX}"),
-        _ => String::new(),
-    }
+    format!("\n\n{text} The paths: `{}`.", paths.join("`, `"))
 }
 
 #[cfg(test)]
@@ -2976,16 +2981,28 @@ mod tests {
             pr_line("g/p!5", "b", "main", None),
             "- g/p!5: branch `b` into `main` at -, merged"
         );
-        assert_eq!(reformat_line(Role::Reviewer, "left: x"), "");
+        let paths = ["a".to_owned(), "b".to_owned()];
+        assert_eq!(reformat_line(Role::Reviewer, "left: x", &paths), "");
         assert_eq!(
-            reformat_line(Role::Checker, "reformat: check differs / a"),
-            format!("\n\n{REFORMAT_PANEL}")
+            reformat_line(Role::Reviewer, "reformat failed: red CI", &paths),
+            ""
         );
         assert_eq!(
-            reformat_line(Role::Fixer, "reformat: red CI"),
-            format!("\n\n{REFORMAT_FIX}")
+            reformat_line(Role::Reviewer, "reformat: check differs in a", &[]),
+            ""
         );
-        assert_eq!(reformat_line(Role::Discuss, "reformat: red CI"), "");
+        assert_eq!(
+            reformat_line(Role::Checker, "reformat paths: a, b", &paths),
+            format!("\n\n{REFORMAT_PANEL} The paths: `a`, `b`.")
+        );
+        assert_eq!(
+            reformat_line(Role::Fixer, "reformat: check differs in a, b", &paths),
+            format!("\n\n{REFORMAT_FIX} The paths: `a`, `b`.")
+        );
+        assert_eq!(
+            reformat_line(Role::Discuss, "reformat paths: a, b", &paths),
+            ""
+        );
         assert_eq!(
             panel_description("s4", Role::Discuss, "codex"),
             "s4 discuss codex"

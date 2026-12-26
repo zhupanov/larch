@@ -23,6 +23,7 @@ use super::identity::{StackResult, StepPr, first_same, same_change, stack_change
 use super::inputs::{self, Inputs};
 use super::panel_pins::{Cli, Role};
 use super::panel_sessions::generation;
+use super::reformat::{Recheck, instructions, parse_block, rechecks};
 use super::rounds::{after_of, cap_rounds, finding_heading, is_check, review_rounds};
 use super::staging::is_full_id;
 use super::table::{StepKind, project_of};
@@ -51,6 +52,8 @@ pub struct Step<'a> {
     pub migrated: bool,
     /// The step's [`super::agreement::RECHECK_FILE`], when it has one.
     pub recheck: Option<&'a str>,
+    /// The step's issue, whose block a reformat's recheck ran.
+    pub issue: Option<&'a str>,
 }
 
 impl Step<'_> {
@@ -93,6 +96,9 @@ impl Verdict {
 pub async fn judge<F: RunForge + ?Sized>(forge: &F, step: &Step<'_>) -> Result<Verdict, Failure> {
     if let Some(verdict) = kind_verdict(step.kind) {
         return Ok(verdict);
+    }
+    if step.kind == StepKind::Reformat {
+        return rechecked(forge, step).await;
     }
     let heads = landing_heads(forge, step).await?;
     let local = match stage(step, &heads) {
@@ -305,7 +311,7 @@ pub fn judge_local(step: &Step<'_>) -> Option<Verdict> {
     if let Some(verdict) = kind_verdict(step.kind) {
         return Some(verdict);
     }
-    if step.heads.iter().any(|head| head == "-") {
+    if step.kind == StepKind::Reformat || step.heads.iter().any(|head| head == "-") {
         return None;
     }
     match stage(step, step.heads) {
@@ -317,15 +323,105 @@ pub fn judge_local(step: &Step<'_>) -> Option<Verdict> {
 /// Rule 3: a step of another kind asks no review.
 fn kind_verdict(kind: StepKind) -> Option<Verdict> {
     match kind {
-        StepKind::Issue => None,
-        StepKind::Reformat => Some(Verdict::Reviewed(
-            "a reformat step: its own recheck is its gate".to_owned(),
-        )),
+        StepKind::Issue | StepKind::Reformat => None,
         kind => Some(Verdict::Reviewed(format!(
             "a {} step, which asks no review",
             kind.as_str()
         ))),
     }
+}
+
+/// A reformat step lands on its recheck alone (#9789): one that found its one
+/// PR's head to be the formatters' tree, by the block the issue holds now,
+/// from the PR's merge base and onto its target. A head a base update made
+/// passes when it makes that head's change, from that merge base or a later
+/// one. A PR already merged at the agreed head passes as it is: a block keeps
+/// nothing out, and the landing only records it.
+async fn rechecked<F: RunForge + ?Sized>(forge: &F, step: &Step<'_>) -> Result<Verdict, Failure> {
+    let ([pr], [given], Some(issue)) = (step.prs, step.heads, step.issue) else {
+        return Ok(Verdict::Blocked {
+            head: step.heads.join(","),
+            why: "a reformat step has one issue and one PR".to_owned(),
+        });
+    };
+    let change = forge.read_change(pr).await?;
+    if change.state == ChangeState::Merged && change.head.eq_ignore_ascii_case(given) {
+        return Ok(Verdict::Reviewed(
+            "a reformat step: its PR is merged at the agreed head".to_owned(),
+        ));
+    }
+    let head = if given == "-" { &change.head } else { given };
+    let blocked = |why: &str| {
+        Ok(Verdict::Blocked {
+            head: head.clone(),
+            why: format!("{why}: run `reformat-check` and `reformat-record` on the step again"),
+        })
+    };
+    let record = step.recheck.unwrap_or("");
+    let matches: Vec<_> = rechecks(record, step.name, pr)
+        .filter(|recheck| recheck.paths.is_empty())
+        .collect();
+    let same = |recheck: &&Recheck| recheck.head.eq_ignore_ascii_case(head);
+    let Some(recheck) = matches.iter().find(same).or_else(|| matches.first()) else {
+        return blocked("no recheck shows that it is the formatters' output");
+    };
+    let body = forge.read_issue(issue).await?.body;
+    if parse_block(&body).map(|commands| instructions(&commands)) != Ok(recheck.commands.clone()) {
+        return blocked("the issue's `reformat` block is not the one its recheck ran");
+    }
+    if change.base != recheck.target {
+        return blocked("the PR's target is not the one its recheck read");
+    }
+    // A merged PR's merge base says nothing any more.
+    if change.state != ChangeState::Merged && !based(forge, pr, &change, recheck).await? {
+        return blocked("the PR's merge base is not the one its recheck started from");
+    }
+    if same(&recheck) {
+        return Ok(Verdict::Reviewed(
+            "a reformat step: its own recheck is its gate".to_owned(),
+        ));
+    }
+    if same_change(forge, pr, &recheck.head, head).await? {
+        return Ok(Verdict::Reviewed(format!(
+            "a reformat step: its head makes the change its recheck found at {}",
+            recheck.head
+        )));
+    }
+    blocked(&format!(
+        "its recheck was at {}, whose change this head doesn't make",
+        recheck.head
+    ))
+}
+
+/// Whether the merge base of the PR's own head is the one `recheck` started
+/// from or, at another head than the recheck's, one that descends from it, as
+/// a base update leaves: a target taken back past it brings its commits into
+/// the change.
+async fn based<F: RunForge + ?Sized>(
+    forge: &F,
+    pr: &str,
+    change: &ChangeRequest,
+    recheck: &Recheck,
+) -> Result<bool, Failure> {
+    let project = project_of(pr).unwrap_or_default();
+    let base = if change.merge_base_head.as_ref() == Some(&change.head) {
+        change.merge_base.clone()
+    } else {
+        forge
+            .merge_base(project, &change.base, &change.head)
+            .await?
+    };
+    let Some(base) = base else {
+        return Ok(false);
+    };
+    if base.eq_ignore_ascii_case(&recheck.base) {
+        return Ok(true);
+    }
+    if change.head.eq_ignore_ascii_case(&recheck.head) {
+        return Ok(false);
+    }
+    let common = forge.merge_base(project, &recheck.base, &base).await?;
+    Ok(common.is_some_and(|common| common.eq_ignore_ascii_case(&recheck.base)))
 }
 
 /// Where the files leave the gate.

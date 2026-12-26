@@ -7,6 +7,13 @@
 //! from an issue whose author and last editor have write access (open
 //! question 4: commands from issue text stay behind that guard).
 
+use super::attempt::digest;
+use super::staging::parse_paths;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
+};
+
 /// Formatters a runner (`npx`, `uvx`, `uv run`, `npm exec`) may start, and
 /// that may run directly.
 pub const FORMATTERS: [&str; 12] = [
@@ -285,13 +292,161 @@ pub fn check_output(recheck: bool, output: &str) -> Result<Option<MrLine<'_>>, S
     }
 }
 
-/// The note a reformat step takes when it falls back to the full path.
+/// The note of a step that fell back with no proof of what its PR holds
+/// beyond the formatters: an ordinary issue step from then on.
 #[must_use]
-pub fn fallback_note(why: &str) -> String {
-    format!(
-        "reformat: {}",
-        super::table::one_line(why).replace('|', "/")
-    )
+pub fn failed_note(why: &str) -> String {
+    format!("reformat failed: {}", note_text(why))
+}
+
+/// The note of a step whose formatters ran again and made another tree than
+/// its PR's head, on `paths` alone.
+#[must_use]
+pub fn paths_note(paths: &[String]) -> String {
+    format!("reformat paths: {}", note_text(&paths.join(", ")))
+}
+
+fn note_text(text: &str) -> String {
+    super::table::one_line(text).replace('|', "/")
+}
+
+/// Whether `note` can stand for a review limited to the paths a recheck
+/// found: one of [`paths_note`], or an older larch's `reformat: <why>`, which
+/// both fallbacks had. The recheck's record alone shows the paths.
+#[must_use]
+pub fn may_limit(note: &str) -> bool {
+    let note = note.trim_start();
+    note.starts_with("reformat paths:") || note.starts_with("reformat:")
+}
+
+/// What two trees made of one base changed: each path's new mode and object,
+/// or mode 0 and `-` for a path removed.
+pub type Changed = BTreeMap<Vec<u8>, (u32, String)>;
+
+/// The paths whose mode or content differs between two trees of one base, a
+/// rename's old and new path both.
+#[must_use]
+pub fn differing<'a>(one: &'a Changed, other: &'a Changed) -> BTreeSet<&'a [u8]> {
+    let paths = one.keys().chain(other.keys());
+    paths
+        .filter(|path| one.get(*path) != other.get(*path))
+        .map(Vec::as_slice)
+        .collect()
+}
+
+/// The digest of what `changed` holds outside `paths`.
+#[must_use]
+pub fn rest(changed: &Changed, paths: &[String]) -> String {
+    let mut text = String::new();
+    for (path, (mode, id)) in changed {
+        if !paths.iter().any(|named| named.as_bytes() == path) {
+            let _ = writeln!(text, "{mode:o} {id} {}", path.escape_ascii());
+        }
+    }
+    digest(&text)
+}
+
+/// The digest of the formatter commands, in order: what the issue's block
+/// told the script to run.
+#[must_use]
+pub fn instructions(commands: &[Command]) -> String {
+    let lines: Vec<String> = commands.iter().map(Command::line).collect();
+    digest(&lines.join("\n"))
+}
+
+/// One line of the step's record of its rechecks (#9789): the formatters of
+/// `commands`, run on `base`, made the tree of the PR's head, but for `paths`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Recheck {
+    pub step: String,
+    pub pr: String,
+    pub head: String,
+    /// The PR's target branch.
+    pub target: String,
+    /// The merge base the formatters started from.
+    pub base: String,
+    /// [`instructions`] of the commands run.
+    pub commands: String,
+    /// [`rest`] of the formatters' tree without `paths`.
+    pub rest: String,
+    /// Where the head differs from the formatters' tree: none for a match.
+    pub paths: Vec<String>,
+}
+
+impl Recheck {
+    /// Its line, which ends with the digest of the rest of it, so one cut
+    /// short shows nothing.
+    #[must_use]
+    pub fn line(&self) -> String {
+        let line = format!(
+            "recheck {} {} {} {} {} {} {} {}",
+            self.step,
+            self.pr,
+            self.head,
+            self.target,
+            self.base,
+            self.commands,
+            self.rest,
+            if self.paths.is_empty() {
+                "-".to_owned()
+            } else {
+                self.paths.join(",")
+            }
+        );
+        format!("{line} {}", digest(&line))
+    }
+
+    /// Parse a whole line; any other shows nothing.
+    #[must_use]
+    pub fn parse(line: &str) -> Option<Self> {
+        let (line, end) = line.rsplit_once(' ')?;
+        if digest(line) != end {
+            return None;
+        }
+        let words: Vec<&str> = line.split(' ').collect();
+        let ["recheck", fields @ .., paths] = words.as_slice() else {
+            return None;
+        };
+        let [step, pr, head, target, base, commands, rest] = fields else {
+            return None;
+        };
+        // Only `-` says that no path differs.
+        if paths.split(',').any(|path| path.trim().is_empty()) {
+            return None;
+        }
+        Some(Self {
+            step: (*step).to_owned(),
+            pr: (*pr).to_owned(),
+            head: (*head).to_owned(),
+            target: (*target).to_owned(),
+            base: (*base).to_owned(),
+            commands: (*commands).to_owned(),
+            rest: (*rest).to_owned(),
+            paths: super::table::list(paths),
+        })
+    }
+}
+
+/// `step`'s rechecks of `pr` in its record's text, the newest first.
+pub fn rechecks<'a>(
+    record: &'a str,
+    step: &'a str,
+    pr: &'a str,
+) -> impl Iterator<Item = Recheck> + 'a {
+    let lines = record.lines().rev().filter_map(Recheck::parse);
+    lines.filter(move |recheck| recheck.step == step && recheck.pr == pr)
+}
+
+/// Whether `paths` can be listed in a verdict and given to `--paths` as they
+/// are: none that a comma, a space or git's own quoting would change.
+#[must_use]
+pub fn listable(paths: &[String]) -> bool {
+    let plain = |path: &String| {
+        path != "-"
+            && !path.contains(|c: char| c.is_whitespace() || c.is_control() || c == ',')
+            && parse_paths(path).is_ok_and(|parsed| parsed == [path.as_str()])
+    };
+    paths.iter().all(plain)
 }
 
 #[cfg(test)]
@@ -402,9 +557,84 @@ mod tests {
             assert_eq!(Verdict::parse(&verdict.line()), Some(verdict));
         }
         assert_eq!(Verdict::parse("odd x y"), None);
-        assert_eq!(
-            fallback_note("check\tdiffers | x"),
-            "reformat: check differs / x"
-        );
+    }
+
+    #[test]
+    fn two_fallback_notes_and_an_older_one() {
+        let failed = failed_note("a command\tfailed | x");
+        assert_eq!(failed, "reformat failed: a command failed / x");
+        let paths = paths_note(&["a".to_owned(), "b/c".to_owned()]);
+        assert_eq!(paths, "reformat paths: a, b/c");
+        assert!(may_limit(&paths) && may_limit("reformat: check differs in a"));
+        assert!(!may_limit(&failed) && !may_limit("left: x"));
+    }
+
+    #[test]
+    fn a_recheck_holds_everything_outside_its_paths() {
+        let changed = |items: &[(&str, u32, &str)]| -> Changed {
+            let item = |(path, mode, id): &(&str, u32, &str)| {
+                (path.as_bytes().to_vec(), (*mode, (*id).to_owned()))
+            };
+            items.iter().map(item).collect()
+        };
+        let made = changed(&[("a", 0o100_644, "1"), ("b", 0o100_644, "2")]);
+        let moved = changed(&[("a", 0o100_644, "1"), ("b", 0, "-"), ("c", 0o100_644, "2")]);
+        let differ: Vec<&[u8]> = differing(&made, &moved).into_iter().collect();
+        assert_eq!(differ, [b"b", b"c"], "a rename shows both its paths");
+        let paths = ["b".to_owned(), "c".to_owned()];
+        assert_eq!(rest(&made, &paths), rest(&moved, &paths));
+        assert_ne!(rest(&made, &paths[..1]), rest(&moved, &paths[..1]));
+        let run = changed(&[("a", 0o100_755, "1")]);
+        assert_ne!(rest(&made, &paths), rest(&run, &paths), "a mode counts");
+
+        let mut recheck = Recheck {
+            step: "s1".into(),
+            pr: "o/r#1".into(),
+            head: "aa".into(),
+            target: "main".into(),
+            base: "bb".into(),
+            commands: instructions(&[parse_command("make fmt").expect("ok")]),
+            rest: rest(&made, &paths),
+            paths: paths.to_vec(),
+        };
+        assert_eq!(Recheck::parse(&recheck.line()), Some(recheck.clone()));
+        let older = recheck.line();
+        recheck.paths.clear();
+        assert_eq!(Recheck::parse(&recheck.line()), Some(recheck.clone()));
+        let record = format!("{older}\n{}\ndiffers o/r#1 aa b\n", recheck.line());
+        let found: Vec<Recheck> = rechecks(&record, "s1", "o/r#1").collect();
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0], recheck, "the newest first");
+        assert_eq!(rechecks(&record, "s2", "o/r#1").count(), 0);
+        assert_eq!(Recheck::parse(&format!("{older} c")), None);
+        // A write cut off before the first path, after one, or in the digest.
+        let first = older.find(" b,c ").expect("paths");
+        for cut in [first + 1, first + 2, first + 4, first + 5, older.len() - 1] {
+            assert_eq!(Recheck::parse(&older[..cut]), None, "{}", &older[..cut]);
+        }
+        // A whole line whose paths field is empty or blank, or lists such a path.
+        let (body, _) = older.rsplit_once(" b,c ").expect("paths");
+        for (paths, whole) in [
+            ("-", true),
+            ("b", true),
+            ("", false),
+            ("\t", false),
+            ("b,\t", false),
+            (",", false),
+            ("b,", false),
+        ] {
+            let line = format!("{body} {paths}");
+            let line = format!("{line} {}", digest(&line));
+            assert_eq!(Recheck::parse(&line).is_some(), whole, "{line}");
+        }
+    }
+
+    #[test]
+    fn a_path_a_list_would_change_is_not_listable() {
+        let one = |path: &str| listable(&[path.to_owned()]);
+        assert!(one("src/a.rs") && one("app/[id]/page.tsx"));
+        for path in ["a b", "a,b", "-", "-x", ":x", "a\nb"] {
+            assert!(!one(path), "{path}");
+        }
     }
 }

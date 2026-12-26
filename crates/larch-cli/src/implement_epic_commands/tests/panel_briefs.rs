@@ -1,8 +1,8 @@
 //! Protocol 2's reviewers' and fixer's briefs (#9192): `brief --role
 //! review|discuss|check --reviewer <cli>` and `brief --role fixer` filled from
 //! `references/v2/`, every placeholder resolved, the note line left out with
-//! no note, the paths rule under a `reformat:` note, and protocol 1's briefs
-//! unchanged. Golden files of each filled brief on both fake forges live in
+//! no note, the paths rule under a limit a recheck proved, and protocol 1's
+//! briefs unchanged. Golden files of each filled brief on both fake forges live in
 //! `tests/fixtures/implement-epic/v2-briefs/`; `LARCH_WRITE_V2_BRIEFS=1`
 //! writes them again.
 #[cfg(test)]
@@ -10,10 +10,14 @@ mod panel_brief_tests {
     use super::super::{World, lines, names};
     use crate::implement_epic_commands::{BriefArgs, steps};
     use larch_core::implement_epic::{
+        agreement::RECHECK_FILE,
         brief::{self, REFORMAT_FIX, REFORMAT_PANEL},
         forge::{ChangeState, ForgeKind},
-        table::{StateTable, Step, StepKind, StepState},
+        inputs::{Inputs, PrInput},
+        reformat::{Recheck, Verdict, instructions, parse_block},
+        table::{StateTable, Step, StepKind, StepState, list},
     };
+    use larch_test_support::FakeChange;
     use std::{
         fs,
         path::{Path, PathBuf},
@@ -22,6 +26,7 @@ mod panel_brief_tests {
     const ROOT: &str = "/plugins/larch/59.0.0";
     const LOWER: &str = "1111111111111111111111111111111111111111";
     const UPPER: &str = "2222222222222222222222222222222222222222";
+    const BLOCK: &str = "```reformat\nmake fmt\n```\n";
     const FINDINGS: &str =
         "heads: x\n## 1. blocking: a\nsrc/a.rs:3\nwrong\nFix 1a: do b\nsettled: accepted\n";
 
@@ -92,6 +97,72 @@ mod panel_brief_tests {
         world
     }
 
+    /// [`ready`] with the step a reformat that fell back with `note`: its one
+    /// PR the open one, and a recheck of it that found `src/a.rs`.
+    fn fell_back(kind: ForgeKind, note: &str) -> World {
+        let world = ready(kind, note);
+        let mut table = world.run.table().expect("table");
+        let step = table.get_mut("s1").expect("s1");
+        step.mr.remove(0);
+        step.head.remove(0);
+        let recheck = Recheck {
+            step: "s1".to_owned(),
+            pr: step.mr[0].clone(),
+            head: UPPER.to_owned(),
+            target: "s1-lower".to_owned(),
+            base: LOWER.to_owned(),
+            commands: instructions(&parse_block(BLOCK).expect("block")),
+            rest: "rest".to_owned(),
+            paths: vec!["src/a.rs".to_owned()],
+        };
+        world.run.save_table(&table).expect("table");
+        let base = |change: &mut FakeChange| change.merge_base = Some(LOWER.to_owned());
+        base(
+            world
+                .forge
+                .state()
+                .changes
+                .get_mut(&recheck.pr)
+                .expect("pr"),
+        );
+        block(&world, BLOCK);
+        limited_to(&world, "src/a.rs");
+        put(&world, RECHECK_FILE, &format!("{}\n", recheck.line()));
+        world
+    }
+
+    /// The step's issue with `block` in its text.
+    fn block(world: &World, block: &str) {
+        let issue = world.run.table().expect("table").steps[0].issue.clone();
+        let issue = issue.expect("issue");
+        let text = format!("Make X.\n\n{block}");
+        world.forge.add_issue(&issue, "Do it", &text);
+    }
+
+    /// Round 1's record: a review whose diffs held `paths` alone.
+    fn limited_to(world: &World, paths: &str) {
+        let pr = PrInput {
+            reference: world.run.table().expect("table").steps[0].mr[0].clone(),
+            merged: false,
+            head: UPPER.to_owned(),
+            base: LOWER.to_owned(),
+            source_project: "p".to_owned(),
+            source_branch: "s1-upper".to_owned(),
+            target: "s1-lower".to_owned(),
+            target_revision: "-".to_owned(),
+            merge_commit: "-".to_owned(),
+        };
+        let inputs = Inputs {
+            step: "s1".to_owned(),
+            round: 1,
+            role: "review".to_owned(),
+            paths: list(paths),
+            prs: vec![pr],
+            ..Inputs::default()
+        };
+        put(world, &Inputs::file(1), &inputs.text());
+    }
+
     struct Call<'a> {
         role: &'a str,
         template: &'a str,
@@ -156,12 +227,14 @@ mod panel_brief_tests {
     // Acceptance 1 and 4: each brief filled whole, against its golden file.
     fn golden(kind: ForgeKind) {
         // GitHub's step carries a note and the owner's context; GitLab's a
-        // `reformat:` note, so both forms are frozen.
-        let (note, context) = match kind {
-            ForgeKind::GitHub => ("commits kept", Some("main moved.\nThe job lint is slow.\n")),
-            ForgeKind::GitLab => ("reformat: check differs / src/a.rs", None),
+        // `reformat paths:` note with its recheck, so both forms are frozen.
+        let (world, context) = match kind {
+            ForgeKind::GitHub => (
+                ready(kind, "commits kept"),
+                Some("main moved.\nThe job lint is slow.\n"),
+            ),
+            ForgeKind::GitLab => (fell_back(kind, "reformat paths: src/a.rs"), None),
         };
-        let world = ready(kind, note);
         let golden_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/implement-epic/v2-briefs")
             .join(kind_name(kind));
@@ -263,27 +336,144 @@ mod panel_brief_tests {
                 !text.contains(&format!("{}{}10", n.app, n.change)),
                 "{kind:?}: {text}"
             );
+        }
+    }
 
-            let world = ready(kind, "reformat: no green CI");
-            for (role, template, reviewer, rule) in [
-                (
-                    "review",
-                    "v2/review.md",
-                    Some("codex"),
-                    Some(REFORMAT_PANEL),
-                ),
-                ("check", "v2/check.md", Some("codex"), Some(REFORMAT_PANEL)),
-                ("fixer", "v2/fix.md", None, Some(REFORMAT_FIX)),
-                ("discuss", "v2/discuss.md", Some("codex"), None),
+    /// #9789: the paths rule needs a note that can stand for it and the
+    /// recheck that found the paths; every other fallback, an older one's
+    /// `reformat:` note too, has an ordinary issue's brief.
+    #[test]
+    fn only_a_recheck_that_found_paths_gives_the_paths_rule() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            for (note, recorded, limited) in [
+                ("reformat paths: src/a.rs", true, true),
+                ("reformat: check differs in src/a.rs", true, true),
+                ("reformat: check differs in src/a.rs", false, false),
+                ("reformat paths: src/a.rs", false, false),
+                ("reformat failed: conflict or red at landing", true, false),
             ] {
-                let (_, text) = brief(&world, &Call::new(role, template, reviewer)).expect(role);
-                assert!(
-                    text.contains("**The step's note**: reformat: no green CI"),
-                    "{kind:?} {role}: {text}"
-                );
-                match rule {
-                    Some(rule) => assert!(text.contains(rule), "{kind:?} {role}: {text}"),
-                    None => assert!(!text.contains("**Reformat**"), "{kind:?} {role}"),
+                let world = fell_back(kind, note);
+                if !recorded {
+                    // What an older larch kept shows nothing of the rest.
+                    let older = Verdict::Differs {
+                        pr: world.run.table().expect("table").steps[0].mr[0].clone(),
+                        head: UPPER.to_owned(),
+                        paths: vec!["src/a.rs".to_owned()],
+                    };
+                    put(&world, RECHECK_FILE, &format!("{}\n", older.line()));
+                }
+                for (role, template, reviewer, rule) in [
+                    (
+                        "review",
+                        "v2/review.md",
+                        Some("codex"),
+                        Some(REFORMAT_PANEL),
+                    ),
+                    ("check", "v2/check.md", Some("codex"), Some(REFORMAT_PANEL)),
+                    ("fixer", "v2/fix.md", None, Some(REFORMAT_FIX)),
+                    ("discuss", "v2/discuss.md", Some("codex"), None),
+                ] {
+                    let call = Call::new(role, template, reviewer);
+                    let (_, text) = brief(&world, &call).expect(role);
+                    let noted = format!("**The step's note**: {note}");
+                    assert!(text.contains(&noted), "{kind:?} {role}: {text}");
+                    match rule.filter(|_| limited) {
+                        Some(rule) => {
+                            let rule = format!("{rule} The paths: `src/a.rs`.");
+                            assert!(text.contains(&rule), "{kind:?} {role}: {text}");
+                        }
+                        None => assert!(!text.contains("**Reformat**"), "{note} {role}: {text}"),
+                    }
+                }
+            }
+        }
+    }
+
+    /// #9789: once the limit no longer holds, a fixer has an ordinary
+    /// issue's brief: an edit past the recheck, another block, target or merge
+    /// base, or a round with no review of those paths alone. A reviewer's text needs
+    /// no head, since `review-cli --paths` proves the one it stages.
+    #[test]
+    fn a_limit_that_ended_gives_a_fixer_no_paths_rule() {
+        type Edit = fn(&World);
+        fn change(world: &World, edit: fn(&mut FakeChange)) {
+            let pr = world.run.table().expect("table").steps[0].mr[0].clone();
+            edit(world.forge.state().changes.get_mut(&pr).expect("pr"));
+        }
+        let conflict = "heads: x\n## 1. blocking: a conflict with main\nwhy\nFix: merge\n";
+        let cases: [(&str, Edit, bool, bool); 10] = [
+            ("as it was", |_| {}, true, true),
+            (
+                "a moved head",
+                |world| change(world, |change| change.head = LOWER.to_owned()),
+                false,
+                true,
+            ),
+            (
+                "another target",
+                |world| change(world, |change| change.base = "main".to_owned()),
+                false,
+                false,
+            ),
+            (
+                "another merge base",
+                |world| change(world, |change| change.merge_base = Some(UPPER.to_owned())),
+                false,
+                false,
+            ),
+            (
+                "another block",
+                |world| block(world, &BLOCK.replace("fmt", "format")),
+                false,
+                false,
+            ),
+            (
+                "a refused block",
+                |world| block(world, "```reformat\nrm -rf x\n```\n"),
+                false,
+                false,
+            ),
+            ("a full review", |world| limited_to(world, "-"), false, true),
+            (
+                "a review of other paths",
+                |world| limited_to(world, "src/a.rs,src/b.rs"),
+                false,
+                true,
+            ),
+            (
+                "a review of another PR",
+                |world| {
+                    let file = dir(world).join(Inputs::file(1));
+                    let text = fs::read_to_string(&file).expect("inputs");
+                    let mut inputs = Inputs::parse(&text).expect("inputs");
+                    inputs.prs[0].reference.push('9');
+                    fs::write(&file, inputs.text()).expect("inputs");
+                },
+                false,
+                true,
+            ),
+            (
+                "a red round",
+                |world| fs::remove_file(dir(world).join("inputs-1.md")).expect("inputs"),
+                false,
+                true,
+            ),
+        ];
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            for (what, edit, fixer, reviewer) in cases {
+                let world = fell_back(kind, "reformat paths: src/a.rs");
+                edit(&world);
+                let rule = |call: &Call<'_>| {
+                    let (_, text) = brief(&world, call).expect(what);
+                    text.contains("**Reformat**")
+                };
+                let fix = Call::new("fixer", "v2/fix.md", None);
+                let review = Call::new("review", "v2/review.md", Some("codex"));
+                assert_eq!((rule(&fix), rule(&review)), (fixer, reviewer), "{what}");
+                if what == "a red round" {
+                    // Nor does a conflict's list, which no review made.
+                    put(&world, "findings-1.md", conflict);
+                    assert!(!rule(&fix), "a conflict");
                 }
             }
         }
