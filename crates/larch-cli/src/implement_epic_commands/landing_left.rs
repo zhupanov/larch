@@ -4,8 +4,13 @@
 use super::{
     Run, bindings,
     checkpoint::under_way,
-    landing::{MERGE_SENT, landed_lines, reviewed_gate, same_change_heads, unstarted},
+    landing::{
+        MERGE_SENT, landed_lines, reviewed_gate, same_change_heads, unchanged_since_asked,
+        unstarted,
+    },
+    locks::lock_dir,
     recording::modified,
+    steps::parked,
     unfinished,
     waitlist::ask_once,
 };
@@ -14,17 +19,21 @@ use larch_core::implement_epic::{
     attempt::AttemptVerb,
     forge::{ChangeState, RunForge},
     handback::{recording::utc_nanos, unfinished::LandingEffects},
+    holder,
     landing::{Outcome as Landing, SentMerge},
     last_line,
     lift::{disk, lift_settings},
     read_dir_optional, read_optional,
-    table::{Step, StepState},
-    timeline::is_full_sha,
+    rounds::round_of_any,
+    table::{Step, StepState, WaitingRow},
+    timeline::{Holder, is_full_sha},
 };
 use std::{fmt::Write as _, path::Path};
 
 /// The lines of `land-record` for the landing `attempt` recorded whole:
-/// nothing is done again, and no owner or approval is asked for.
+/// nothing is done again, and no owner or approval is asked for. What it
+/// merged is named again, since a record that ended right after its receipt
+/// never said it.
 ///
 /// # Errors
 /// Names a file that can't be read or removed.
@@ -41,11 +50,15 @@ pub(super) fn replayed(
     if unfinished::read(&dir)?.is_none() {
         unfinished::end(&dir)?;
     }
-    Ok(Some(vec![format!(
-        "replay {step}: the landing of {attempt} was recorded whole at {} (next {}): nothing changed, no line for the session again",
+    let mut lines = vec![format!(
+        "replay {step}: the landing of {attempt} was recorded whole at {} (next {}): nothing changed, no owner or approval asked for again",
         utc_nanos(receipt.when),
         receipt.verdict
-    )]))
+    )];
+    if let Some(output) = unfinished::landed_output(&dir, &receipt)? {
+        lines.extend(landed_lines(&output));
+    }
+    Ok(Some(lines))
 }
 
 /// How far an earlier larch, which kept no recording, got.
@@ -56,13 +69,6 @@ pub(super) enum Left {
     Rest,
 }
 
-/// A round of the step an earlier larch may have made for the landing.
-struct Round {
-    number: u32,
-    /// Its findings are the landing's.
-    ours: bool,
-}
-
 /// A findings file from its first finding on: its record lines may differ.
 fn items(findings: &str) -> &str {
     findings
@@ -70,60 +76,55 @@ fn items(findings: &str) -> &str {
         .map_or(findings, |start| &findings[start..])
 }
 
-/// The newest round with the landing's `findings`, else each round reserved
-/// since `began` that has no other file.
-fn rounds(dir: &Path, findings: &str, began: jiff::Timestamp) -> Result<Vec<Round>, String> {
+/// The rounds reserved since `began` that may be the landing's: those with its
+/// `findings`, and `true`; else those with no file but their reservation. An
+/// earlier landing can have had the same findings.
+fn rounds(dir: &Path, findings: &str, began: jiff::Timestamp) -> Result<(Vec<u32>, bool), String> {
     let mut names = Vec::new();
     for entry in read_dir_optional(dir)?.into_iter().flatten() {
         let entry = entry.map_err(|error| format!("{}: {error}", dir.display()))?;
         names.push(entry.file_name().to_string_lossy().into_owned());
     }
     let reserved = |name: &String| name.strip_prefix("round-")?.parse::<u32>().ok();
-    let mut numbers: Vec<u32> = names.iter().filter_map(reserved).collect();
-    numbers.sort_unstable();
-    let mut bare = Vec::new();
-    for number in numbers.into_iter().rev() {
-        let file = dir.join(format!("findings-{number}.md"));
-        if let Some(text) = read_optional(&file)? {
-            if items(&text) == items(findings) {
-                return Ok(vec![Round { number, ours: true }]);
-            }
+    let (mut ours, mut bare) = (Vec::new(), Vec::new());
+    for number in names.iter().filter_map(reserved) {
+        if modified(&dir.join(format!("round-{number}")))? < began {
             continue;
         }
-        let used = names.iter().any(|name| {
-            name.split_once(&format!("-{number}"))
-                .is_some_and(|(kind, rest)| {
-                    kind != "round" && !rest.starts_with(|next: char| next.is_ascii_digit())
-                })
-        });
-        if !used && modified(&dir.join(format!("round-{number}")))? >= began {
-            bare.push(Round {
-                number,
-                ours: false,
-            });
+        let used =
+            |name: &String| !name.starts_with("round-") && round_of_any(name) == Some(number);
+        match read_optional(&dir.join(format!("findings-{number}.md")))? {
+            Some(text) if items(&text) == items(findings) => ours.push(number),
+            None if !names.iter().any(used) => bare.push(number),
+            _ => {}
         }
     }
-    Ok(bare)
+    let matched = !ours.is_empty();
+    let mut found = if matched { ours } else { bare };
+    found.sort_unstable();
+    Ok((found, matched))
 }
 
 /// Read what an earlier larch did of recording `output` for `step`, put it
 /// into `effects`, and say what is left. `ended` is the file of the step's
-/// directory last written before its first effect.
+/// directory last written before its first effect, and `accepted` says that it
+/// kept the result as taken.
 ///
 /// # Errors
 /// Asks the operator once, and changes nothing, when the state doesn't tell
-/// whether this landing's red is counted or which round is its own.
+/// whether this landing's red is counted, which round is its own, or whether
+/// its approval is settled.
 pub(super) fn begun_earlier(
     run: &Run,
     step: &Step,
     output: &str,
-    ended: &str,
+    (ended, accepted): (&str, bool),
     effects: &mut LandingEffects,
 ) -> Result<Left, String> {
     let name = &step.name;
     let whole = |more: Vec<String>| {
         let mut lines = vec![format!(
-            "replay {name}: an earlier larch recorded this landing whole: nothing changed, no line for the session again"
+            "replay {name}: an earlier larch recorded this landing whole: nothing changed, no owner or approval asked for again"
         )];
         lines.extend(more);
         Ok(Left::Whole(lines))
@@ -133,6 +134,8 @@ pub(super) fn begun_earlier(
         let question = ask_once(run, std::slice::from_ref(name), &text)?;
         Err(format!("question {question} holds the step: {text}"))
     };
+    let dir = run.step_dir(name)?;
+    let ended = modified(&dir.join(ended))?;
     let landing = Landing::parse(last_line(output));
     let red = matches!(landing, Some(Landing::Red { .. }));
     match &landing {
@@ -147,14 +150,37 @@ pub(super) fn begun_earlier(
         {
             return whole(Vec::new());
         }
+        // Its question was asked, and may be settled since.
+        Some(Landing::Blocked(why))
+            if unstarted(output).is_some()
+                && effects.asked
+                && unfinished::asked_since(run, name, &unchanged_since_asked(why), ended)?
+                    .is_some() =>
+        {
+            return whole(Vec::new());
+        }
+        // It saved the heads, then the row, which goes once it is settled.
+        Some(Landing::ReviewRequired { pr, .. }) => {
+            let owed = |row: &WaitingRow| row.reference == *pr && row.holds.contains(name);
+            if run.waiting()?.iter().any(owed) {
+                return whole(Vec::new());
+            }
+            if accepted || parked(run)?.contains(name) {
+                return unclear(
+                    &format!(
+                        "the approval of {pr} may be recorded and settled already, its waiting row gone"
+                    ),
+                    "Is it settled? If it is, record nothing more of this landing; if not, run `land` again and record that landing",
+                );
+            }
+        }
         _ => {}
     }
     let Some(findings) = &effects.findings else {
         return Ok(Left::Rest);
     };
-    let dir = run.step_dir(name)?;
-    let found = rounds(&dir, findings, modified(&dir.join(ended))?)?;
-    if let [Round { number, ours: true }] = found[..] {
+    let (found, matched) = rounds(&dir, findings, ended)?;
+    if let ([number], true) = (&found[..], matched) {
         let marked = read_optional(&dir.join("fix-round"))?;
         if marked.is_some_and(|text| text.trim() == number.to_string())
             || dir.join(format!("answers-{number}.md")).exists()
@@ -166,12 +192,13 @@ pub(super) fn begun_earlier(
         effects.counted = red && step.red_after > 0;
         effects.round = match found[..] {
             [] => None,
-            [Round { number, .. }] => Some(number),
+            [number] => Some(number),
             _ => {
-                let all: Vec<String> = found.iter().map(|one| one.number.to_string()).collect();
+                let all: Vec<String> = found.iter().map(u32::to_string).collect();
+                let has = if matched { "each has" } else { "none has" };
                 return unclear(
                     &format!(
-                        "rounds {} were reserved since, and none has its findings",
+                        "rounds {} were reserved since, and {has} its findings",
                         all.join(", ")
                     ),
                     "Which is its own? Move the `round-<n>` file of each other one out of the step's directory, then run land-record again",
@@ -188,6 +215,30 @@ pub(super) fn begun_earlier(
         );
     }
     Ok(Left::Rest)
+}
+
+/// Check that the landing locks tell who holds them, the step's own, in `dir`,
+/// and every project's. A lock that is not there holds nothing.
+///
+/// # Errors
+/// Names one that can't be read or names no holder, or their directory.
+fn locks_told(run: &Run, dir: &Path) -> Result<(), String> {
+    let mut locks = vec![dir.join("landing.lock")];
+    let projects = lock_dir(&Run::settings()?, &run.dir);
+    for entry in read_dir_optional(&projects)?.into_iter().flatten() {
+        let entry = entry.map_err(|error| format!("{}: {error}", projects.display()))?;
+        if entry.file_name().to_string_lossy().ends_with(".lock") {
+            locks.push(entry.path());
+        }
+    }
+    for path in locks {
+        if let Some(line) = read_optional(&path)?
+            && (holder::pid(&line).is_none() || Holder::of_lock_line(&line).is_none())
+        {
+            return Err(format!("{} names no holder", path.display()));
+        }
+    }
+    Ok(())
 }
 
 /// What the forge shows of the step's landing in `job`, which ended with no
@@ -208,6 +259,11 @@ pub(super) async fn reconciled(
         return Ok(Err(
             "a landing or the owner of the step still runs: wait for its end".to_owned(),
         ));
+    }
+    if let Err(why) = locks_told(run, &dir) {
+        return Ok(Err(format!(
+            "whether a landing of it still runs can't be told: {why}: once no landing runs, mend or remove that lock, then record it again"
+        )));
     }
     let (jobs, unread) = jobs_left_under(&dir, &bindings::bgjob_registry_root());
     let landing = |left: &str| left == job || AttemptVerb::of_job(left) == Some(AttemptVerb::Land);

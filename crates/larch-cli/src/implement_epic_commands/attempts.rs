@@ -55,6 +55,14 @@ async fn hold(pace: &Pace, run: &Run, name: &str) -> Result<ScriptClaim, String>
     ))
 }
 
+/// [`hold`] the attempts of a step to register one, unless a recording was
+/// left unfinished while this command waited: its hold was checked before.
+async fn hold_free(pace: &Pace, run: &Run, name: &str) -> Result<ScriptClaim, String> {
+    let held = hold(pace, run, name).await?;
+    unfinished::refuse(run, name)?;
+    Ok(held)
+}
+
 /// The run's name: its directory's.
 fn run_name(run: &Run) -> String {
     let name = run.dir.file_name().unwrap_or_default();
@@ -181,7 +189,7 @@ pub async fn land(
     name: &str,
     given: Given,
 ) -> Result<Vec<String>, String> {
-    let held = hold(pace, run, name).await?;
+    let held = hold_free(pace, run, name).await?;
     let step = step_of(run, name)?;
     let dir = run.step_dir(name)?;
     let (prs, heads) = given
@@ -210,7 +218,7 @@ pub async fn reformat_do(
     workspace: &dyn Workspace,
     name: &str,
 ) -> Result<Vec<String>, String> {
-    let held = hold(pace, run, name).await?;
+    let held = hold_free(pace, run, name).await?;
     let step = step_of(run, name)?;
     let dir = run.step_dir(name)?;
     let issue = step
@@ -246,7 +254,7 @@ pub async fn reformat_check(
     workspace: &dyn Workspace,
     name: &str,
 ) -> Result<Vec<String>, String> {
-    let held = hold(pace, run, name).await?;
+    let held = hold_free(pace, run, name).await?;
     let step = step_of(run, name)?;
     let dir = run.step_dir(name)?;
     let pr = step.mr.first().ok_or("the step has no PR")?;
@@ -392,8 +400,13 @@ fn current_landing(
         Some(Err(why)) => return Err(why.clone()),
         Some(Ok(attempt)) if attempt.verb == AttemptVerb::Land => {
             let own = format!("{} {}", attempt.step, attempt.id);
-            // One that has its result, and is named here, is given changed.
-            if given.is_none_or(|given| given == own && attempt.end.is_none()) {
+            // One cut off names it and has no landing line; one that has a
+            // line of a landing is its whole result, changed.
+            let cut = |given| {
+                let landing = |line| landing::Outcome::parse(line).is_some();
+                given == own && !output.lines().any(landing)
+            };
+            if given.is_none_or(cut) {
                 return Ok((Some(attempt.clone()), Some(attempt.job.clone())));
             }
             None
@@ -576,7 +589,8 @@ pub async fn record_landing(
         let ended_at = attempt
             .as_ref()
             .map_or_else(|| format!("bgjob/{job}.result.env"), record_file);
-        match begun_earlier(run, &step, output, &ended_at, &mut effects)? {
+        let accepted = !older;
+        match begun_earlier(run, &step, output, (&ended_at, accepted), &mut effects)? {
             Left::Whole(lines) => return Ok(lines),
             Left::Rest => {}
         }

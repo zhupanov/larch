@@ -1806,6 +1806,9 @@ impl RunForge for FakeRunForge {
         _base: &'a str,
         head: &'a str,
     ) -> RunFuture<'a, Change> {
+        if let Err(failure) = self.check("diff") {
+            return boxed(Err(failure));
+        }
         let diff = self.state().diffs.get(head).cloned().unwrap_or_default();
         boxed(Ok(diff))
     }
@@ -1815,6 +1818,9 @@ impl RunForge for FakeRunForge {
         source: &'a ObjectSource,
         pairs: &'a [(String, String)],
     ) -> RunFuture<'a, Option<usize>> {
+        if let Err(failure) = self.check("first_same") {
+            return boxed(Err(failure));
+        }
         let state = self.state();
         let judge = state.tree_judge;
         let trees = state.trees.clone();
@@ -1840,6 +1846,9 @@ impl RunForge for FakeRunForge {
         left: &'a str,
         right: &'a str,
     ) -> RunFuture<'a, Option<String>> {
+        if let Err(failure) = self.check("merge_base") {
+            return boxed(Err(failure));
+        }
         let state = self.state();
         boxed(Ok(state
             .merge_bases

@@ -2994,6 +2994,12 @@ pub(super) fn unstarted(output: &str) -> Option<String> {
         .map(|shown| hex_lower(&Sha256::digest(shown)))
 }
 
+/// What the operator is asked about CI that never started for `why`, once an
+/// owner was.
+pub(super) fn unchanged_since_asked(why: &str) -> String {
+    format!("{why}: nothing changed since an owner was asked to correct it")
+}
+
 fn asked_note(digest: &str) -> String {
     format!("owner asked: CI {digest}")
 }
@@ -3070,10 +3076,9 @@ pub async fn record_landing_checked(
     };
     let end = table.get(name).ok_or("no such step")?.clone();
     let state = end.state;
-    let kept = v2 && (op.is_some() || matches!(landing, Landing::ReviewRequired { .. }));
     let verdict = last.split(' ').next().unwrap_or_default();
     let rows = vec![start, end];
-    if kept {
+    if v2 {
         unfinished::begin_landing(run, output, verdict, rows.clone(), &effects)?;
     }
     if let Landing::ReviewRequired { pr, why } = &landing {
@@ -3085,7 +3090,7 @@ pub async fn record_landing_checked(
     }
     if let Some(text) = effects.findings.clone() {
         let round = if v2 {
-            super::round_files::reserve_kept(run, name, effects.round, |round| {
+            super::round_files::reserve_kept(run, name, effects.round, &text, |round| {
                 effects.round = Some(round);
                 unfinished::begin_landing(run, output, verdict, rows, &effects)
             })?
@@ -3095,7 +3100,13 @@ pub async fn record_landing_checked(
         write_round_findings(run, name, round, &text)?;
         effects.round = Some(round);
     }
-    if kept {
+    let question = match &landing {
+        Landing::Blocked(why) if unstarted.is_some() && effects.asked => Some(
+            unfinished::ask_in_landing(run, &lock, name, &unchanged_since_asked(why))?,
+        ),
+        _ => None,
+    };
+    if v2 {
         unfinished::end_landing(&run.step_dir(name)?, &effects.attempt, output, verdict)?;
     }
     let mut lines = Vec::new();
@@ -3106,12 +3117,7 @@ pub async fn record_landing_checked(
     }
     if let Landing::Blocked(why) = &landing {
         lines.push(format!("blocked {name} {why}"));
-        if unstarted.is_some() && effects.asked {
-            let why = format!("{why}: nothing changed since an owner was asked to correct it");
-            let question =
-                super::waitlist::ask_once_locked(run, &lock, &[name.to_owned()], &why)?.reference;
-            lines.push(format!("question {name} {question}"));
-        }
+        lines.extend(question.map(|question| format!("question {name} {question}")));
     }
     drop(lock);
     if op.is_some() {

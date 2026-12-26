@@ -14,7 +14,7 @@ use super::{
     posting::{self, Confirmed, UNCONFIRMED_EXIT, Unposted},
     publishing::{Destination, establish, hold_prs},
     round_inputs::drop_foreign,
-    write_atomic,
+    unfinished, write_atomic,
 };
 use larch_adapters::atomic_write_in_with;
 use larch_core::implement_epic::{
@@ -652,6 +652,7 @@ pub fn round(args: &RoundArgs) -> Verb {
     let lock = RoundLock::take(&context.dir, &format!("round of {step}"), seconds)?;
     // Under the lock an answer is linked under, so none is linked in between.
     hold_unconfirmed(&context)?;
+    hold_unrecorded(&opened, step)?;
     let number = reserve(&context)?;
     drop(lock);
     lines.push(format!("round {number}"));
@@ -661,14 +662,17 @@ pub fn round(args: &RoundArgs) -> Verb {
 /// Reserve a step's next round under its round lock, as `round` does, with no
 /// fetch: `land-record`'s round after agreement (#9195). `keep` has the number
 /// before it is taken, and a run again gives it as `kept`, so an interrupted
-/// reservation is completed and never made twice (#9787).
+/// reservation is completed and never made twice (#9787). `findings` is the
+/// text the round is for.
 ///
 /// # Errors
-/// Names an unknown step, a lock not taken, or a reservation not written.
+/// Names an unknown step, a lock not taken, a reservation not written, or a
+/// file of the `kept` round that is another's.
 pub(super) fn reserve_kept(
     run: &Run,
     step: &str,
     kept: Option<u32>,
+    findings: &str,
     keep: impl FnOnce(u32) -> Result<(), String>,
 ) -> Result<u32, String> {
     let context = Context::new(run, step, &[])?;
@@ -676,9 +680,33 @@ pub(super) fn reserve_kept(
     let number = kept.unwrap_or_else(|| next_number(&context));
     if kept.is_none() {
         keep(number)?;
+    } else if let Some(file) = another_of(&context.dir, number, findings)? {
+        return Err(format!(
+            "round {number}, which this recording kept for its findings, has {file}, not of it: move that file aside, then run land-record again"
+        ));
     }
     place(&context, number)?;
     Ok(number)
+}
+
+/// A file of round `number` that is neither its reservation nor `findings`.
+fn another_of(dir: &Path, number: u32, findings: &str) -> Result<Option<String>, String> {
+    let own = format!("findings-{number}.md");
+    for file in file_names(dir) {
+        if rounds::round_of_any(&file) != Some(number) || file.starts_with("round-") {
+            continue;
+        }
+        if file != own || read_evidence(&dir.join(&file))?.as_deref() != Some(findings) {
+            return Ok(Some(file));
+        }
+    }
+    Ok(None)
+}
+
+/// Refuse a further round while a landing's recording is unfinished: the
+/// number it kept is its own (#9787). The caller holds the round lock.
+fn hold_unrecorded(run: &Run, step: &str) -> Result<(), String> {
+    unfinished::refuse_landing(run, step).map_err(|why| format!("no round was reserved: {why}"))
 }
 
 /// Refuse a further round while a post of the step's is not confirmed (#9525).
@@ -822,6 +850,7 @@ pub fn round_review(args: &RoundFetchArgs) -> Verb {
         return Ok(Outcome::with_code(lines, 3));
     }
     hold_unconfirmed(&context)?;
+    hold_unrecorded(&run, &args.step)?;
     let number = reserve(&context)?;
     drop(lock);
     lines.push(format!("review {} of {REVIEW_CAP}", ran.len() + 1));

@@ -9,7 +9,7 @@ use super::{
     replying::newest_owner,
     round_files::CARRIED,
     steps::HANDBACK_RECORDED,
-    waitlist::{ask_once, log_text},
+    waitlist::{ask_once, ask_once_locked, log_text},
     write_atomic,
 };
 use larch_core::implement_epic::{
@@ -20,7 +20,7 @@ use larch_core::implement_epic::{
         v2::{OwnerHandbackV2, parse_owner_v2, prepare},
     },
     ops::RunLists,
-    read_optional_file,
+    read_optional, read_optional_file,
     table::{StateTable, Step, StepKind, WaitingKind, one_line},
     timeline::{Answer, Ask, Form as _},
     waiting::question_number,
@@ -418,13 +418,25 @@ pub(super) fn begin_landing(
     if effects.findings.is_some() {
         moves.push("its repair round".to_owned());
     }
+    if effects.asked {
+        moves.push("its question".to_owned());
+    }
     let dir = run.step_dir(&rows[0].name)?;
+    let digest = digest(output.as_bytes());
+    let same = |kept: &Unfinished| {
+        let landing = kept.landing.as_ref();
+        kept.digest == digest && landing.is_some_and(|one| one.attempt == effects.attempt)
+    };
+    // One gone on with began when it first did.
+    let began = read(&dir)?
+        .filter(same)
+        .map_or_else(jiff::Timestamp::now, |kept| kept.began);
     let kept = Unfinished {
         run: run.dir.display().to_string(),
-        digest: digest(output.as_bytes()),
+        digest,
         owner: owner(&dir, &rows[0].name),
         verdict: verdict.to_owned(),
-        began: jiff::Timestamp::now(),
+        began,
         moves,
         whole: true,
         rows,
@@ -446,7 +458,65 @@ pub(super) fn landed(dir: &Path, attempt: &str) -> Result<Option<RecordLine>, St
     Ok(receipts.rfind(|line| line.path == attempt))
 }
 
-/// Write that receipt, which ends the recording.
+/// The file that keeps the output of a merged landing past its receipt, by the
+/// output's `digest`: what merged is acted on once the receipt is there.
+fn landed_file(digest: &str) -> String {
+    let sha = digest.split('/').next().unwrap_or_default();
+    format!("landed-{sha}.md")
+}
+
+/// The output of the merged landing `receipt` is of; `None` for any other.
+///
+/// # Errors
+/// Names the file when it can't be read.
+pub(super) fn landed_output(dir: &Path, receipt: &RecordLine) -> Result<Option<String>, String> {
+    read_optional(&dir.join(landed_file(&receipt.digest)))
+}
+
+/// The number of the question that asked `why` for `step` since `since`,
+/// settled or not, from the step's timeline.
+///
+/// # Errors
+/// Names the timeline when it can't be read.
+pub(super) fn asked_since(
+    run: &Run,
+    step: &str,
+    why: &str,
+    since: jiff::Timestamp,
+) -> Result<Option<String>, String> {
+    let since = since.strftime("%Y-%m-%dT%H:%M:%SZ").to_string();
+    let why = one_line(why);
+    let log = log_text(run, step)?;
+    Ok(log.lines().rev().find_map(|line| {
+        let (time, entry) = line.strip_prefix("- ")?.split_once(' ')?;
+        let ask = Ask::parse(entry.strip_prefix("ask: ")?)?;
+        (time >= since.as_str() && ask.text == why).then(|| format!("q{}", ask.question))
+    }))
+}
+
+/// Ask `why` for the landing whose recording [`begin_landing`] keeps, once:
+/// gone on with, it doesn't ask again what the operator settled meanwhile.
+///
+/// # Errors
+/// As [`ask_once_locked`] and [`asked_since`].
+pub(super) fn ask_in_landing(
+    run: &Run,
+    lock: &StateLock,
+    step: &str,
+    why: &str,
+) -> Result<String, String> {
+    let asked = match own(run, step)? {
+        Some(kept) => asked_since(run, step, why, kept.began)?,
+        None => None,
+    };
+    if let Some(question) = asked {
+        return Ok(question);
+    }
+    ask_once_locked(run, lock, &[step.to_owned()], why).map(|added| added.reference)
+}
+
+/// Write that receipt, which ends the recording. A merged landing's `output`
+/// is kept first.
 ///
 /// # Errors
 /// Names a file that can't be written or removed.
@@ -462,6 +532,9 @@ pub(super) fn end_landing(
         verdict: verdict.to_owned(),
         when: jiff::Timestamp::now(),
     };
+    if matches!(verdict, "merged" | "already-merged") {
+        write_atomic(&dir.join(landed_file(&line.digest)), output)?;
+    }
     keep_line_in(&dir.join(LANDINGS), &line)?;
     end(dir)
 }
@@ -822,6 +895,14 @@ pub(super) fn held(run: &Run) -> Result<(Vec<String>, Vec<String>), String> {
 /// That refusal, or [`read`]'s.
 pub(super) fn refuse(run: &Run, step: &str) -> Result<(), String> {
     refuse_but(run, step, |_| false)
+}
+
+/// [`refuse`], for the recording of a landing only.
+///
+/// # Errors
+/// As [`refuse`].
+pub(super) fn refuse_landing(run: &Run, step: &str) -> Result<(), String> {
+    refuse_but(run, step, |hold| !hold.landing)
 }
 
 fn refuse_but(run: &Run, step: &str, free: impl Fn(&Hold) -> bool) -> Result<(), String> {

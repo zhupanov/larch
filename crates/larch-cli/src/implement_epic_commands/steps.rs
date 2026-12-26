@@ -670,10 +670,14 @@ fn fix_round(dir: &Path) -> Option<u32> {
 fn start_line(step: &Step, round: u32, fix_round: Option<u32>) -> String {
     let pr = step.mr.first().map_or("-", String::as_str);
     let head = step.head.first().map_or("-", String::as_str);
+    // Each PR at the head the landing tested.
+    let prs = step.mr.iter().zip(&step.head);
+    let landed: Vec<String> = prs.map(|(pr, head)| format!("{pr} at {head}")).collect();
+    let landed = landed.join(", ");
     // The owner makes each round's fixes itself.
     if let Some(fix) = fix_round {
         return format!(
-            "Agreed at {head}, then red or in conflict at landing: round {fix} is next, its fix on findings-{fix}.md first (on a conflict, merge-target merges the PR's target branch in)."
+            "Agreed on {landed}, then red or in conflict at landing: round {fix} is next, its fix on findings-{fix}.md first (on a conflict, merge-target merges the PR's target branch in)."
         );
     }
     match step.state {
@@ -687,7 +691,7 @@ fn start_line(step: &Step, round: u32, fix_round: Option<u32>) -> String {
         StepState::Doing if step.head.is_empty() => format!("PR {pr}: continue the implementation on its branch."),
         StepState::Doing => format!("PR {pr} ready at {head}: wait for CI, then the first review."),
         StepState::Agreed => format!(
-            "Agreed at {head}, then red or in conflict: round {round} is next, its fix on those findings first."
+            "Agreed on {landed}, then red or in conflict: round {round} is next, its fix on those findings first."
         ),
         _ => format!("In review at round {round}: continue at that round."),
     }
