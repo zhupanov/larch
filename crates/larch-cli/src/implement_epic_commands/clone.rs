@@ -15,9 +15,10 @@
 
 use super::{CloneArgs, Outcome, Run, Verb, binding::with_forge, cleaning::clones_dir, file_names};
 use larch_adapters::{
-    BranchMutationRequest, CheckoutRequest, CloneRequest, FetchMode, FetchRequest, GitCli,
-    GitCliError, GitCliPolicy, GitPath, GitRef, GitRefspec, GitRemote, GitUrl, GixRepository,
-    NoopProcessObserver, RemoteMutationRequest, TokioProcessRunner, runtime::Cancellation,
+    BranchMutationRequest, CheckoutRequest, CloneRequest, ExactDiffRequest, FetchMode,
+    FetchRequest, GitCli, GitCliError, GitCliPolicy, GitPath, GitRef, GitRefspec, GitRemote,
+    GitUrl, GixRepository, NoopProcessObserver, RemoteMutationRequest, TokioProcessRunner,
+    runtime::Cancellation,
 };
 use larch_core::{
     RepositoryRead as _, Revision,
@@ -363,4 +364,22 @@ impl Git {
 
 pub fn git_ref(name: &str) -> Result<GitRef, String> {
     GitRef::new(name).map_err(|error| format!("`{name}`: {error}"))
+}
+
+/// `git diff --name-only`: the tracked files whose content is not the index's.
+pub const fn changed_names() -> ExactDiffRequest {
+    ExactDiffRequest {
+        cached: false,
+        binary: false,
+        no_ext_diff: true,
+        numstat_z_rename_50: false,
+        unified_context: None,
+        name_only: true,
+        name_status: false,
+        quiet: false,
+        exit_code: false,
+        base: None,
+        head: None,
+        paths: Vec::new(),
+    }
 }

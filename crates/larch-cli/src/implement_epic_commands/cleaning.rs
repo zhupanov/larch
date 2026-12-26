@@ -16,8 +16,9 @@
 
 use super::{
     CleanArgs, Outcome, Run, Verb,
+    attempts::newest_landing,
     binding::with_forge,
-    clone::{Git, failed, git_ref},
+    clone::{Git, changed_names, failed, git_ref},
     fixing, replying, reviewing, round_inputs,
 };
 use larch_adapters::{
@@ -37,7 +38,9 @@ use larch_core::{
 };
 use std::{
     collections::BTreeSet,
+    ffi::OsStr,
     fs, io,
+    os::unix::ffi::OsStrExt as _,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -181,7 +184,7 @@ fn build_output(clone: PathBuf) -> Option<Entry> {
     let is_dir = fs::symlink_metadata(&clone).is_ok_and(|meta| meta.file_type().is_dir());
     let path = clone.join("target");
     let untracked = || {
-        GixRepository::open(&clone)
+        GixRepository::open_ignoring_environment(&clone)
             .and_then(|repository| repository.tracked_paths())
             .is_ok_and(|paths| {
                 // A file system may fold case: `Target/` is `target/` there.
@@ -329,6 +332,58 @@ struct OpenTips {
     tags: Vec<(String, ObjectId, ObjectId)>,
 }
 
+/// Whether something may be at `path`: only its absence, told for sure, is none.
+fn may_exist(path: &Path) -> bool {
+    fs::symlink_metadata(path).map_or_else(
+        |error| {
+            !matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            )
+        },
+        |_| true,
+    )
+}
+
+/// Whether the clone holds a change not committed. Git itself compares the
+/// tracked files with the index (#9973): the typed read refuses to where an
+/// attribute converts line endings, an encoding or a keyword, or a filter
+/// applies. No such conversion touches the staged and the untracked files,
+/// which that read tells. Both look at this clone alone, whatever the caller's
+/// `GIT_*` variables name.
+///
+/// # Errors
+/// That git can't tell, as for a file there that is marked assume-unchanged or
+/// skip-worktree: git compares none.
+async fn uncommitted(clone: &Path) -> Result<bool, String> {
+    let status = GixRepository::open_ignoring_environment(clone)
+        .and_then(|repository| repository.local_status(&StatusOptions::default()))
+        .map_err(|error| unread(&error))?;
+    if !(status.tree_to_index.is_empty()
+        && status.untracked.is_empty()
+        && status.unmerged.is_empty())
+    {
+        return Ok(true);
+    }
+    if let Some(entry) = status.tracked.iter().find(|entry| {
+        (entry.flags.assume_valid || entry.flags.skip_worktree)
+            && may_exist(&clone.join(OsStr::from_bytes(entry.path.as_bytes())))
+    }) {
+        // A file name may hold line breaks, and each printed line is read as one.
+        return Err(format!(
+            "a file marked assume-unchanged or skip-worktree, where git shows no change: {}",
+            String::from_utf8_lossy(entry.path.as_bytes()).escape_debug()
+        ));
+    }
+    let git = Git::new(clone);
+    let changed = git
+        .cli()?
+        .exact_diff(changed_names(), &git.cancellation)
+        .await
+        .map_err(|error| unread(&failed("compare its files with its index", &error)))?;
+    Ok(!changed.output().stdout().is_empty())
+}
+
 /// The first look at the clone at `clone` for work found nowhere else (#9788):
 /// a change not committed. It leaves the commits on none of the remote branches
 /// as last fetched nor under a head in `pushed`, which a tag of the remote's
@@ -337,23 +392,18 @@ struct OpenTips {
 ///
 /// # Errors
 /// Why the clone is kept: what it holds, or that git can't tell.
-fn unsaved(clone: &Path, pushed: &[String]) -> Result<OpenTips, String> {
+async fn unsaved(clone: &Path, pushed: &[String]) -> Result<OpenTips, String> {
     if !fs::symlink_metadata(clone).is_ok_and(|meta| meta.file_type().is_dir()) {
         return Ok(OpenTips::default());
     }
     if fs::symlink_metadata(clone.join(".git")).is_err() {
         return unknown_work(clone).map_or_else(|| Ok(OpenTips::default()), Err);
     }
-    let read = || -> Result<Result<OpenTips, String>, RepositoryError> {
-        let repository = GixRepository::open(clone)?;
-        let status = repository.status(&StatusOptions::default())?;
-        if !(status.tree_to_index.is_empty()
-            && status.index_to_worktree.is_empty()
-            && status.untracked.is_empty()
-            && status.unmerged.is_empty())
-        {
-            return Ok(Err("uncommitted changes".to_owned()));
-        }
+    if uncommitted(clone).await? {
+        return Err("uncommitted changes".to_owned());
+    }
+    let read = || -> Result<OpenTips, RepositoryError> {
+        let repository = GixRepository::open_ignoring_environment(clone)?;
         let references = repository.references()?;
         let resolve = |name: &[u8]| repository.resolve_revision(&Revision::new(name));
         let commit = |name: &[u8]| resolve(&[name, b"^{commit}"].concat());
@@ -402,16 +452,16 @@ fn unsaved(clone: &Path, pushed: &[String]) -> Result<OpenTips, String> {
                 open.push((name, tip));
             }
         }
-        Ok(Ok(OpenTips {
+        Ok(OpenTips {
             saved,
             tips: open,
             tags,
-        }))
+        })
     };
-    read().unwrap_or_else(|error| Err(unread(&error)))
+    read().map_err(|error| unread(&error))
 }
 
-fn unread(error: &RepositoryError) -> String {
+fn unread(error: &impl std::fmt::Display) -> String {
     format!("its git state can't be read: {error}")
 }
 
@@ -419,7 +469,7 @@ fn unread(error: &RepositoryError) -> String {
 /// takes the remote's tags off its branches too, and nothing in it tells them
 /// from its own.
 async fn remote_tags(clone: &Path) -> Result<BTreeSet<String>, String> {
-    let remotes = GixRepository::open(clone)
+    let remotes = GixRepository::open_ignoring_environment(clone)
         .and_then(|repository| repository.remotes())
         .map_err(|error| error.to_string())?;
     let git = Git::new(clone);
@@ -448,7 +498,7 @@ async fn remote_tags(clone: &Path) -> Result<BTreeSet<String>, String> {
 /// Why the clone at `clone` is kept: work found nowhere else ([`unsaved`]). A
 /// commit under a tag that a remote has too is not the clone's own.
 async fn own_work(clone: &Path, pushed: &[String]) -> Option<String> {
-    let mut open = match unsaved(clone, pushed) {
+    let mut open = match unsaved(clone, pushed).await {
         Ok(open) if open.tags.is_empty() => {
             let (name, _) = open.tips.first()?;
             return Some(format!("commits not pushed on {name}"));
@@ -470,7 +520,7 @@ async fn own_work(clone: &Path, pushed: &[String]) -> Option<String> {
         Err(why) => format!(", and its remotes' tags can't be read: {why}"),
     };
     let first = || -> Result<Option<String>, RepositoryError> {
-        let repository = GixRepository::open(clone)?;
+        let repository = GixRepository::open_ignoring_environment(clone)?;
         let tags = open.tags.iter().map(|(name, _, tip)| (name, tip));
         let tips = open.tips.iter().map(|(name, tip)| (name, tip));
         for (name, tip) in tips.chain(tags) {
@@ -522,27 +572,69 @@ fn remove(step: &str, entries: &[Entry], working: Option<&[PathBuf]>) -> Vec<Str
     lines
 }
 
-/// Why the merge of one of `changes` is not known to be of the change `row`
-/// agreed on, as a landing judges it: `None` when each merged at its agreed
-/// head, at one that makes the same change, or at one the operator settled. A
-/// PR the row has no head of was agreed on nowhere.
+/// Why the merge of one of `changes` is not known to be of the change agreed
+/// on at `heads`, those of `prs`, as a landing judges it: `None` when each
+/// merged at its agreed head, at one that makes the same change, or at one the
+/// operator settled in `note`. A PR with no head there was agreed on nowhere.
 async fn another_change(
     forge: &dyn RunForge,
-    row: &Step,
+    (prs, heads): (&[String], &[String]),
+    note: &str,
     changes: &[ChangeRequest],
 ) -> Option<String> {
-    let step = step_prs(&row.mr, &row.head);
-    for (pr, agreed) in row.mr.iter().zip(&row.head).filter(|(_, at)| is_sha(at)) {
+    let step = step_prs(prs, heads);
+    for (pr, agreed) in prs.iter().zip(heads).filter(|(_, at)| is_sha(at)) {
         let Some(change) = changes.iter().find(|change| change.reference == *pr) else {
             continue;
         };
         let merge = (pr.as_str(), agreed.as_str(), change.head.as_str());
-        let why = elsewhere::unresolved(forge, &step, &row.note, merge).await;
+        let why = elsewhere::unresolved(forge, &step, note, merge).await;
         if why.is_some() {
             return why;
         }
     }
     None
+}
+
+/// The merged PRs `changes` and the head each was agreed on at: the row's.
+/// Until a hand-back records what an owner landed, `row` may have a
+/// predecessor's heads, or none: those of the step's newest landing count in
+/// their place once it merged these very PRs (#9973).
+///
+/// # Errors
+/// Once a landing of this run was tried, names a PR with an agreed head in
+/// neither: nothing shows that what merged is what was agreed on.
+fn agreed_heads(
+    run: &Run,
+    row: &Step,
+    changes: &[ChangeRequest],
+) -> Result<(Vec<String>, Vec<String>), String> {
+    let recorded = (row.mr.clone(), row.head.clone());
+    if row.state.is_landed() {
+        return Ok(recorded);
+    }
+    let Some(landing) = newest_landing(run, &row.name)? else {
+        return Ok(recorded);
+    };
+    let merged: BTreeSet<&String> = changes.iter().map(|change| &change.reference).collect();
+    let agreed = if landing.end.as_ref().is_some_and(|end| end.merged)
+        && landing.prs.iter().collect::<BTreeSet<_>>() == merged
+    {
+        (landing.prs, landing.heads)
+    } else {
+        recorded
+    };
+    let has_head = |change: &&ChangeRequest| {
+        let mut pairs = agreed.0.iter().zip(&agreed.1);
+        pairs.any(|(pr, head)| *pr == change.reference && is_sha(head))
+    };
+    if let Some(change) = changes.iter().find(|change| !has_head(change)) {
+        return Err(format!(
+            "{} merged at {}, and neither the step's newest landing nor its row has an agreed head for it",
+            change.reference, change.head
+        ));
+    }
+    Ok(agreed)
 }
 
 /// The heads of the PRs of `row`, once the forge shows each of them merged now
@@ -603,12 +695,17 @@ async fn merged_heads(
             ));
         }
     }
-    if let Some(why) = another_change(forge, row, &changes).await {
+    let (agreed_prs, agreed) = agreed_heads(run, row, &changes)?;
+    if let Some(why) = another_change(forge, (&agreed_prs, &agreed), &row.note, &changes).await {
         return Err(why);
     }
     let reviewed = inputs::records(name, &files).flat_map(|record| record.heads());
     let merged = changes.into_iter().map(|change| change.head);
-    Ok(merged.chain(row.head.clone()).chain(reviewed).collect())
+    Ok(merged
+        .chain(row.head.clone())
+        .chain(agreed)
+        .chain(reviewed)
+        .collect())
 }
 
 /// Delete one landed step's clones, once the forge shows its PRs merged
