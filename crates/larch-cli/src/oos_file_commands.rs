@@ -847,6 +847,9 @@ fn materialize_recovery_evidence(tmpdir: &Path, filed: &[FiledIssue]) {
     );
 }
 
+/// The exit code and payload of a pass that had to stop.
+type Refusal = Box<(u8, Payload)>;
+
 /// What one filing pass decided about the batch before it filed anything.
 struct Recovered {
     pending: Vec<AcceptedBlock>,
@@ -976,6 +979,80 @@ fn retain_private_records(run: &Session, private: &[String]) -> Result<(), Strin
     Ok(())
 }
 
+/// Refuse the pass because a durable filing record can't be read or kept.
+fn records_unreadable(run: &Session, accepted_count: usize, error: String) -> (u8, Payload) {
+    run.fail("oos file", 1, &error);
+    let mut payload = Payload::from_filed("filing_records_unreadable", accepted_count, &[]);
+    payload.reason = Some(error);
+    (1, payload)
+}
+
+/// Read the run's filing records, after settling what an earlier pass left open.
+///
+/// # Errors
+///
+/// Returns the refusal of a pass that may not file anything.
+fn settled_records(
+    run: &Session,
+    gateway: &dyn FilingGateway,
+    accepted_count: usize,
+) -> Result<(Journal, Vec<FiledIssue>), Refusal> {
+    let unreadable = |error| Box::new(records_unreadable(run, accepted_count, error));
+    let mut journal = Journal::load(&run.tmpdir).map_err(unreadable)?;
+    if run.carve_out().is_none()
+        && let Err(error) = journal.reconcile(gateway)
+    {
+        run.fail("oos reconcile", 1, &error);
+        return Err(Box::new((
+            1,
+            Payload::failed(
+                "unresolved_filing",
+                accepted_count,
+                &journal.completed(),
+                &journal,
+                Some(error),
+            ),
+        )));
+    }
+    let persisted = persisted_filed_evidence(run, &journal).map_err(unreadable)?;
+    Ok((journal, persisted))
+}
+
+/// Record a run that may not file as skipped, one placeholder for each record.
+fn record_carve_out(
+    run: &Session,
+    gateway: &dyn FilingGateway,
+    journal: &Journal,
+    recovered: &Recovered,
+    status: &str,
+    accepted_count: usize,
+) -> (u8, Payload) {
+    let filed: Vec<FiledIssue> = recovered
+        .pending
+        .iter()
+        .enumerate()
+        .map(|(offset, block)| FiledIssue {
+            title: block.title.clone(),
+            url: format!("{SKIPPED_URL_PREFIX}{}", offset + 1),
+            stable_id: block.stable_id.clone(),
+            source_stable_ids: block.source_stable_ids(),
+            ..FiledIssue::default()
+        })
+        .collect();
+    if let Err(failed) = record_filed(run, journal, &filed, status, accepted_count) {
+        return *failed;
+    }
+    after_checkpoint(
+        run,
+        gateway,
+        &filed,
+        "skipped",
+        accepted_count,
+        Some(0),
+        true,
+    )
+}
+
 /// Drive one filing pass end to end.
 fn drive(run: &Session, gateway: &dyn FilingGateway) -> (u8, Payload) {
     let manifest_path = state_value(&run.state, "MANIFEST_PATH");
@@ -990,36 +1067,10 @@ fn drive(run: &Session, gateway: &dyn FilingGateway) -> (u8, Payload) {
     if let Some(held) = hold_before_filing(run, accepted_count, &private) {
         return held;
     }
-    let unreadable = |error: String| {
-        run.fail("oos file", 1, &error);
-        let mut payload = Payload::from_filed("filing_records_unreadable", accepted_count, &[]);
-        payload.reason = Some(error);
-        (1, payload)
-    };
     let carve_out = run.carve_out();
-    let mut journal = match Journal::load(&run.tmpdir) {
-        Ok(journal) => journal,
-        Err(error) => return unreadable(error),
-    };
-    if carve_out.is_none()
-        && let Err(error) = journal.reconcile(gateway)
-    {
-        run.fail("oos reconcile", 1, &error);
-        let filed = journal.completed();
-        return (
-            1,
-            Payload::failed(
-                "unresolved_filing",
-                accepted_count,
-                &filed,
-                &journal,
-                Some(error),
-            ),
-        );
-    }
-    let persisted = match persisted_filed_evidence(run, &journal) {
-        Ok(persisted) => persisted,
-        Err(error) => return unreadable(error),
+    let (mut journal, persisted) = match settled_records(run, gateway, accepted_count) {
+        Ok(settled) => settled,
+        Err(failed) => return *failed,
     };
     let recovered = recover_persisted_blocks(run, all_blocks, already, persisted);
     let pending: BTreeSet<String> = recovered
@@ -1029,7 +1080,7 @@ fn drive(run: &Session, gateway: &dyn FilingGateway) -> (u8, Payload) {
         .flat_map(AcceptedBlock::source_stable_ids)
         .collect();
     if let Err(error) = journal.set_pending(pending) {
-        return unreadable(error);
+        return records_unreadable(run, accepted_count, error);
     }
 
     let repo = run.repo();
@@ -1056,7 +1107,7 @@ fn drive(run: &Session, gateway: &dyn FilingGateway) -> (u8, Payload) {
             "Recovered from sentinel",
             accepted_count,
         ) {
-            return failed;
+            return *failed;
         }
         return after_checkpoint(
             run,
@@ -1081,36 +1132,13 @@ fn drive(run: &Session, gateway: &dyn FilingGateway) -> (u8, Payload) {
             "already_filed"
         };
         if let Err(failed) = record_filed(run, &journal, &filed, "Already filed", accepted_count) {
-            return failed;
+            return *failed;
         }
         return after_checkpoint(run, gateway, &filed, status, accepted_count, None, true);
     }
 
     if let Some(status) = carve_out {
-        let filed: Vec<FiledIssue> = recovered
-            .pending
-            .iter()
-            .enumerate()
-            .map(|(offset, block)| FiledIssue {
-                title: block.title.clone(),
-                url: format!("{SKIPPED_URL_PREFIX}{}", offset + 1),
-                stable_id: block.stable_id.clone(),
-                source_stable_ids: block.source_stable_ids(),
-                ..FiledIssue::default()
-            })
-            .collect();
-        if let Err(failed) = record_filed(run, &journal, &filed, status, accepted_count) {
-            return failed;
-        }
-        return after_checkpoint(
-            run,
-            gateway,
-            &filed,
-            "skipped",
-            accepted_count,
-            Some(0),
-            true,
-        );
+        return record_carve_out(run, gateway, &journal, &recovered, status, accepted_count);
     }
 
     file_batch(
@@ -1201,7 +1229,7 @@ fn file_batch(
         .concat(),
     );
     if let Err(failed) = record_filed(run, journal, &filed, "Filed", accepted_count) {
-        return failed;
+        return *failed;
     }
     after_checkpoint(run, gateway, &filed, "filed", accepted_count, None, true)
 }
@@ -1267,7 +1295,7 @@ fn report_batch_failure(
         "Priority label partial failure",
         accepted_count,
     ) {
-        return failed;
+        return *failed;
     }
     (
         1,
@@ -1564,7 +1592,10 @@ fn run_issue_batch(
             group: &groups[offset],
             upstream: &upstream,
         };
-        if let ItemOutcome::Abort = file_one_item(run, gateway, inputs, &mut state, &parts) {
+        if matches!(
+            file_one_item(run, gateway, inputs, &mut state, &parts),
+            ItemOutcome::Abort
+        ) {
             state.failures = state.failures.max(1);
             state.failure_mode = FailureMode::HardCreate;
             withdraw(run, gateway, state.journal, &groups);
@@ -1749,6 +1780,8 @@ fn file_body_parts(
                 state.failures += 1;
                 state.failure_mode = FailureMode::PriorityLabel;
                 withdraw(run, gateway, state.journal, &[parts.group.to_owned()]);
+                // A closed first part must not block a later item.
+                let _withdrawn = state.issue_numbers.remove(&parts.item_index);
                 return ItemOutcome::Continue;
             }
             Err(FinishFailure::Link(error)) => {
@@ -1834,7 +1867,7 @@ fn record_filed(
     filed: &[FiledIssue],
     status: &str,
     accepted_count: usize,
-) -> Result<(), (u8, Payload)> {
+) -> Result<(), Refusal> {
     let sentinel = if journal.is_empty() {
         Ok(())
     } else {
@@ -1849,7 +1882,7 @@ fn record_filed(
     }
     let error = errors.join("\n");
     run.fail("oos filing records", 1, &error);
-    Err((
+    Err(Box::new((
         1,
         Payload::failed(
             "filing_record_failed",
@@ -1858,7 +1891,7 @@ fn record_filed(
             journal,
             Some(error),
         ),
-    ))
+    )))
 }
 
 /// Append the rows the run-log OOS batch does not hold yet.
@@ -2041,6 +2074,8 @@ mod tests {
         /// The create that files its issue and still reports a failure.
         create_lost_at: Option<usize>,
         close_fails: bool,
+        /// The only label application that is refused.
+        label_fails_at: Option<usize>,
         /// Kill the pass at its first link.
         dies_at_link: bool,
         bodies: RefCell<Vec<String>>,
@@ -2128,7 +2163,8 @@ mod tests {
         }
 
         fn apply_priority_label(&self, _repo: &str, url: &str) -> Result<(), String> {
-            if self.refuse == Refuse::LabelApply {
+            let position = self.labelled.borrow().len() + 1;
+            if self.refuse == Refuse::LabelApply || self.label_fails_at == Some(position) {
                 return Err("label application refused".to_owned());
             }
             self.labelled.borrow_mut().push(url.to_owned());
@@ -2860,6 +2896,65 @@ mod tests {
         journal.reconcile(&gateway).expect("both parts are open");
         assert_eq!(journal.completed().len(), 2);
         assert_ne!(journal.next_group("run-1", "o/r", &slot), group);
+    }
+
+    #[test]
+    fn a_label_refused_on_the_second_part_files_both_parts_again() {
+        let tmpdir = TempDir::new().expect("session directory");
+        let detail = "word ".repeat(13_200);
+        write_accepted(
+            &tmpdir,
+            &format!(
+                "### OOS_1: Big\n- **Description**: {detail}end\n- **focus-area**: correctness\n"
+            ),
+        );
+        let mut gateway = FakeGateway {
+            label_fails_at: Some(2),
+            ..FakeGateway::default()
+        };
+        let (code, payload) = drive(&capped_run(&tmpdir, 2), &gateway);
+        assert_eq!((code, payload.filed_count), (1, 0));
+        assert_eq!(payload.failure_mode.as_deref(), Some("priority_label"));
+        assert_eq!(gateway.closed.borrow().as_slice(), [1, 2]);
+        assert!(unfinished(&tmpdir));
+
+        gateway.label_fails_at = None;
+        let (code, payload) = drive(&capped_run(&tmpdir, 2), &gateway);
+        assert_eq!((code, payload.status.as_str()), (0, "filed"));
+        assert_eq!(
+            payload.urls,
+            [
+                "https://github.com/o/r/issues/3",
+                "https://github.com/o/r/issues/4"
+            ]
+        );
+        assert!(gateway.bodies.borrow()[3].contains("end\n"));
+        assert!(!unfinished(&tmpdir));
+    }
+
+    #[test]
+    fn a_rerun_labels_only_the_issue_of_the_high_risk_record() {
+        const BY_DESIGN: &str = "https://github.com/o/r/issues/99";
+        let tmpdir = TempDir::new().expect("session directory");
+        fs::write(
+            tmpdir.path().join("oos-accepted-design.md"),
+            format!(
+                "### OOS_1: Ordinary\n- **Description**: alpha\n- **Filed URL**: {BY_DESIGN}\n"
+            ),
+        )
+        .expect("design artifact");
+        write_accepted(
+            &tmpdir,
+            "### OOS_1: Risky\n- **Description**: beta\n- **focus-area**: correctness\n",
+        );
+        let gateway = FakeGateway::default();
+        for status in ["filed", "already_filed"] {
+            let (code, payload) = drive(&run_for(&tmpdir), &gateway);
+            assert_eq!((code, payload.status.as_str()), (0, status));
+            assert_eq!(payload.urls, [BY_DESIGN, URL_ONE]);
+        }
+        assert_eq!(gateway.created.borrow().len(), 1);
+        assert_eq!(gateway.labelled.borrow().as_slice(), [URL_ONE, URL_ONE]);
     }
 
     #[test]

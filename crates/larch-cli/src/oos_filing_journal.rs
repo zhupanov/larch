@@ -144,7 +144,7 @@ impl Journal {
     }
 
     /// Whether this run never created anything.
-    pub fn is_empty(&self) -> bool {
+    pub const fn is_empty(&self) -> bool {
         self.document.receipts.is_empty()
     }
 
