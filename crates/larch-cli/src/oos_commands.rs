@@ -53,6 +53,7 @@ use crate::{
         ascii_digits, missing, parse_with_flags, python_io_error, read_stdin,
         usage_error as argparse_usage_error, write_stdout,
     },
+    oos_filing_journal::Journal,
     run_log_entry_commands::append_execution_issue,
 };
 
@@ -715,6 +716,11 @@ pub fn gate_counters(
             "jq parse failure while reading oos-issues.ndjson; refusing disposition".to_owned(),
         );
     }
+    // The filer keeps its journal beside the sentinel, so both verbs read it.
+    let mut unfinished_filing = false;
+    for directory in inputs.filed_urls.iter().filter_map(|path| path.parent()) {
+        unfinished_filing |= Journal::load(directory)?.unfinished();
+    }
     let mut loose: Vec<&Path> = inputs.filed_urls.iter().map(PathBuf::as_path).collect();
     loose.extend(ndjson_paths);
     let strict: Vec<&Path> = inputs
@@ -734,6 +740,7 @@ pub fn gate_counters(
             + count_filed_urls_strict_files(&strict),
         inline_triage: count_inline_triage_occurrences(&git.commit_messages(inputs.commit_range)?),
         rejected_markers: rejected,
+        unfinished_filing,
     })
 }
 
@@ -1657,6 +1664,30 @@ mod tests {
         let filed = gate_counters(&inputs, &FixedGit::new(""), "").expect("counters");
         assert_eq!(filed.filed_urls, 1);
         assert!(filed.cleared());
+    }
+
+    #[test]
+    fn unfinished_filing_outweighs_another_items_url() {
+        let dir = TempDir::new().expect("session directory");
+        let accepted = dir.path().join("oos-accepted-main-agent.md");
+        write(&accepted, "### OOS_1: One\n- **Description**: a\n");
+        let sentinel = dir.path().join("oos-issues-created.md");
+        write(&sentinel, "https://github.com/o/r/issues/1\n");
+        let inputs = GateInputs {
+            accepted: &[accepted],
+            filed_urls: &[sentinel],
+            filed_urls_strict: &[],
+            ndjson: None,
+            commit_range: "HEAD",
+        };
+        let git = FixedGit::new("");
+        let cleared = || gate_counters(&inputs, &git, "").map(|counters| counters.cleared());
+        assert_eq!(cleared(), Ok(true));
+        let journal = dir.path().join("oos-filing-journal.json");
+        write(&journal, r#"{"pending":["OOS_2"],"receipts":[]}"#);
+        assert_eq!(cleared(), Ok(false));
+        write(&journal, "not json");
+        assert!(cleared().is_err());
     }
 
     #[test]

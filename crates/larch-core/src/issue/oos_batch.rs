@@ -419,20 +419,14 @@ fn indent_rolled_body(body: &str) -> String {
 
 /// One record the cap kept or rolled up: its title and its exact source bytes.
 #[derive(Clone, Debug, Eq, PartialEq)]
-struct CapRecord {
-    title: String,
-    body: String,
+pub(super) struct CapRecord {
+    pub(super) title: String,
+    pub(super) body: String,
 }
 
-/// Render the one aggregate block that carries every capped-out record.
-fn aggregate_block(seq: usize, items: &[CapRecord], cap: usize) -> String {
-    let surplus = items.len();
-    let mut lines = vec![
-        format!("### OOS_{seq}: Aggregated rollup of {surplus} capped OOS items"),
-        format!(
-            "- **Description**: Cap {cap} (OOS_ISSUES_PER_RUN_CAP) exceeded; the following {surplus} items were rolled up by the per-run OOS issue cap. Each rolled-up item's full body is preserved verbatim below:"
-        ),
-    ];
+/// Render each record verbatim, indented so none of its lines opens a field.
+pub(super) fn preserved_records(items: &[CapRecord]) -> Vec<String> {
+    let mut lines = Vec::new();
     for item in items {
         let title = {
             let normalized = normalize_rollup_text(&item.title);
@@ -459,6 +453,19 @@ fn aggregate_block(seq: usize, items: &[CapRecord], cap: usize) -> String {
             lines.push(indent_rolled_body(body));
         }
     }
+    lines
+}
+
+/// Render the one aggregate block that carries every capped-out record.
+fn aggregate_block(seq: usize, items: &[CapRecord], cap: usize) -> String {
+    let surplus = items.len();
+    let mut lines = vec![
+        format!("### OOS_{seq}: Aggregated rollup of {surplus} capped OOS items"),
+        format!(
+            "- **Description**: Cap {cap} (OOS_ISSUES_PER_RUN_CAP) exceeded; the following {surplus} items were rolled up by the per-run OOS issue cap. Each rolled-up item's full body is preserved verbatim below:"
+        ),
+    ];
+    lines.extend(preserved_records(items));
     lines.push("- **Reviewer**: Combined: capped per-run rollup".to_owned());
     lines.push(format!(
         "- **Vote tally**: N/A — capped rollup of {surplus} entries"

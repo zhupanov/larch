@@ -159,6 +159,7 @@ fn a_recorded_run_directory_reports_the_counters_the_gate_consumes() {
         filed_urls: counts.issue_urls,
         inline_triage: counts.inline_triage_hits,
         rejected_markers: counts.rejected_oos_markers,
+        unfinished_filing: false,
     };
     assert_eq!(counters.state(false), DispositionState::Blocked);
     assert_eq!(

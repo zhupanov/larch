@@ -16,7 +16,7 @@
 //!
 //! Ports the composition half of Python `larch.issue.oos_filer`.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use regex::Regex;
 use sha2::{Digest as _, Sha256};
@@ -36,8 +36,6 @@ pub const LEGACY_PRIMARY_OOS_SOURCE: &str = "oos-accepted-main-agent";
 const BODY_PART_FOOTER: &str = "\n\n*[Continued in a follow-up issue.]*";
 /// Header every continuation body part opens with.
 const BODY_PART_HEADER: &str = "\n\n*[Continuation of a prior out-of-scope issue.]*\n\n";
-/// Notice a summarized body ends with when its detail could not be published.
-const SUMMARY_NOTICE: &str = "\n\n*[OOS detail exceeded the GitHub issue body limit; full detail remains in the run logs.]*\n";
 
 static GITHUB_URL_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"https://[^\s|)]+/issues/[0-9]+").expect("github issue url expression")
@@ -335,89 +333,6 @@ pub fn combined_oos_blocks(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// Map each post-cap item position to the source stable ids it absorbed.
-///
-/// The tail matters: when combining or capping reduced the batch, the final
-/// item aggregates every remaining source block, so it must carry all their
-/// ids. Binding only the first would let a retry refile the rolled-up rest.
-#[must_use]
-pub fn stable_ids_by_combined_item(
-    blocks: &[AcceptedBlock],
-    combined_text: &str,
-) -> BTreeMap<usize, Vec<String>> {
-    let combined_count = combined_block_count(combined_text);
-    let mut mapped: BTreeMap<usize, Vec<String>> = BTreeMap::new();
-    if combined_count == 0 {
-        return mapped;
-    }
-    if combined_count == blocks.len() {
-        for (index, block) in blocks.iter().enumerate() {
-            if !block.stable_id.is_empty() {
-                mapped.insert(index + 1, block.source_stable_ids());
-            }
-        }
-        return mapped;
-    }
-    let source_ids: Vec<String> = blocks
-        .iter()
-        .flat_map(AcceptedBlock::source_stable_ids)
-        .collect();
-    if combined_count == 1 && !source_ids.is_empty() {
-        mapped.insert(1, source_ids);
-        return mapped;
-    }
-    for index in 1..combined_count {
-        if let Some(block) = blocks.get(index - 1)
-            && !block.stable_id.is_empty()
-        {
-            mapped.insert(index, block.source_stable_ids());
-        }
-    }
-    let tail: Vec<String> = blocks
-        .iter()
-        .skip(combined_count - 1)
-        .flat_map(AcceptedBlock::source_stable_ids)
-        .collect();
-    if !tail.is_empty() {
-        mapped.insert(combined_count, tail);
-    }
-    mapped
-}
-
-/// Return the post-cap item positions that need the high-risk OOS label.
-#[must_use]
-pub fn priority_by_combined_item(
-    blocks: &[AcceptedBlock],
-    combined_text: &str,
-    stable_ids_by_item: &BTreeMap<usize, Vec<String>>,
-) -> HashSet<usize> {
-    let priority_by_stable_id: HashMap<String, bool> = blocks
-        .iter()
-        .flat_map(|block| {
-            block
-                .source_stable_ids()
-                .into_iter()
-                .map(|id| (id, block.priority))
-        })
-        .collect();
-    combined_oos_blocks(combined_text)
-        .iter()
-        .enumerate()
-        .filter_map(|(offset, block)| {
-            let index = offset + 1;
-            let source_priority = stable_ids_by_item.get(&index).is_some_and(|ids| {
-                ids.iter().any(|id| {
-                    priority_by_stable_id
-                        .get(id.as_str())
-                        .copied()
-                        .unwrap_or(false)
-                })
-            });
-            (source_priority || is_high_risk_oos_block(block)).then_some(index)
-        })
-        .collect()
-}
-
 /// Recover every filed issue the sentinel already records.
 #[must_use]
 pub fn sentinel_urls(text: &str) -> Vec<FiledIssue> {
@@ -698,25 +613,6 @@ pub fn split_to_github_limit(body: &str, limit: usize) -> Vec<String> {
     chunks
 }
 
-/// Truncate one body to the GitHub limit, saying where the detail went.
-#[must_use]
-pub fn summarize_to_github_limit(body: &str, limit: usize) -> String {
-    if body.len() <= limit {
-        return body.to_owned();
-    }
-    let max_content = limit.saturating_sub(SUMMARY_NOTICE.len());
-    format!(
-        "{}{SUMMARY_NOTICE}",
-        truncate_utf8(body, max_content).trim_end()
-    )
-}
-
-/// Report whether a body is the cap's aggregate rather than one observation.
-#[must_use]
-pub fn is_capped_rollup_body(body: &str) -> bool {
-    body.contains("OOS_ISSUES_PER_RUN_CAP") && body.contains("rolled up")
-}
-
 /// Return the stable ids one filed issue records, primary first.
 fn recorded_stable_ids(issue: &FiledIssue) -> Vec<String> {
     if issue.source_stable_ids.is_empty() {
@@ -819,88 +715,75 @@ fn is_real(issue: &FiledIssue) -> bool {
 
 /// Collect the filed URLs that must carry the high-risk OOS label.
 ///
-/// Three independent bindings are unioned because each alone is incomplete: a
-/// record's own priority flag, its stable ids, and — only when the counts line
-/// up exactly — its position in the composed batch.
+/// An issue is high-risk when its own record says so or when a source id it
+/// records belongs to a high-risk block. A title binds only a record that names
+/// no source id: an ordinary issue must not take the label of a namesake.
 #[must_use]
-pub fn priority_urls(
-    filed: &[FiledIssue],
-    blocks: &[AcceptedBlock],
-    combined_text: Option<&str>,
-    stable_ids_by_item: &BTreeMap<usize, Vec<String>>,
-) -> BTreeSet<String> {
-    let mut urls: BTreeSet<String> = BTreeSet::new();
-    for issue in filed.iter().filter(|issue| is_real(issue)) {
-        if issue.priority {
-            let _added = urls.insert(issue.url.clone());
+pub fn priority_urls(filed: &[FiledIssue], blocks: &[AcceptedBlock]) -> BTreeSet<String> {
+    filed
+        .iter()
+        .filter(|issue| is_real(issue))
+        .filter(|issue| {
+            let by_title = recorded_stable_ids(issue).is_empty();
+            issue.priority
+                || blocks
+                    .iter()
+                    .filter(|block| block.priority || is_high_risk_oos_block(&block.body))
+                    .any(|block| issue_matches_block(issue, block, by_title))
+        })
+        .map(|issue| issue.url.clone())
+        .collect()
+}
+
+/// Matches the identity value of one record field inside a rendered NDJSON row.
+static IDENTITY_FIELD_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"- \*\*(?:Filed URL|Stable ID)\*\*: ([A-Za-z0-9._:/-]+)")
+        .expect("identity field expression")
+});
+
+/// Redact one run-log OOS batch payload, keeping each exact record identity.
+///
+/// `redact` owns the scrub. A URL or a stable id that is exactly what its field
+/// claims is held out of it, because the scrub rewrites a repository name that
+/// only looks like an account. Every other byte is redacted.
+#[must_use]
+pub fn redact_oos_batch(raw: &str, redact: impl Fn(&str) -> String) -> String {
+    let mut held: Vec<&str> = Vec::new();
+    let mut masked = String::with_capacity(raw.len());
+    let mut from = 0;
+    let marker = |index: usize| format!("skipped://oos/held-{index}-");
+    for captures in IDENTITY_FIELD_RE.captures_iter(raw) {
+        let Some(value) = captures.get(1) else {
+            continue;
+        };
+        if identity_field(value.as_str()) != value.as_str() {
             continue;
         }
-        let high_risk = blocks
-            .iter()
-            .filter(|block| block.priority || is_high_risk_oos_block(&block.body))
-            .any(|block| {
-                issue_matches_block(issue, block, true) || block_has_filed_url(block, &issue.url)
-            });
-        if high_risk {
-            let _added = urls.insert(issue.url.clone());
-        }
+        masked.push_str(&raw[from..value.start()]);
+        masked.push_str(&marker(held.len()));
+        held.push(value.as_str());
+        from = value.end();
     }
-    let Some(combined_text) = combined_text else {
-        return urls;
-    };
-    let combined = combined_oos_blocks(combined_text);
-    let priority_indices: HashSet<usize> = combined
-        .iter()
+    if held.is_empty() || raw.contains("skipped://oos/held-") {
+        return redact(raw);
+    }
+    masked.push_str(&raw[from..]);
+    held.iter()
         .enumerate()
-        .filter(|(_offset, block)| is_high_risk_oos_block(block))
-        .map(|(offset, _block)| offset + 1)
-        .collect();
-    if priority_indices.is_empty() {
-        return urls;
-    }
-    let real: Vec<&FiledIssue> = filed.iter().filter(|issue| is_real(issue)).collect();
-    if real.is_empty() {
-        return urls;
-    }
-    urls.extend(
-        real.iter()
-            .filter(|issue| issue.priority)
-            .map(|issue| issue.url.clone()),
-    );
-    if combined.len() == 1 {
-        urls.extend(real.iter().map(|issue| issue.url.clone()));
-    } else if real.len() == combined.len() {
-        urls.extend(
-            real.iter()
-                .enumerate()
-                .filter(|(offset, _issue)| priority_indices.contains(&(offset + 1)))
-                .map(|(_offset, issue)| issue.url.clone()),
-        );
-    }
-    for index in &priority_indices {
-        for stable_id in stable_ids_by_item.get(index).into_iter().flatten() {
-            urls.extend(
-                real.iter()
-                    .filter(|issue| issue_covers_stable_id(issue, stable_id))
-                    .map(|issue| issue.url.clone()),
-            );
-        }
-    }
-    urls
+        .fold(redact(&masked), |text, (index, value)| {
+            text.replace(&marker(index), value)
+        })
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
         AcceptedBlock, AcceptedSource, FiledIssue, bare_oos_item_suffix, combined_block_count,
-        dedupe_filed, is_capped_rollup_body, issue_covers_stable_id, ndjson_filed_evidence,
-        priority_by_combined_item, priority_urls, render_blocks, render_oos_ndjson,
-        render_recovery_evidence, render_sentinel, sentinel_urls, split_persisted_matches,
-        split_to_github_limit, stable_identifier, stable_ids_by_combined_item,
-        summarize_to_github_limit, working_batch, wrap_oos_body,
+        dedupe_filed, issue_covers_stable_id, ndjson_filed_evidence, priority_urls,
+        redact_oos_batch, render_blocks, render_oos_ndjson, render_recovery_evidence,
+        render_sentinel, sentinel_urls, split_persisted_matches, split_to_github_limit,
+        stable_identifier, working_batch, wrap_oos_body,
     };
-    use std::collections::BTreeMap;
-
     fn block(title: &str, stable_id: &str) -> AcceptedBlock {
         AcceptedBlock {
             title: title.to_owned(),
@@ -930,8 +813,6 @@ mod tests {
         assert_eq!(blocks.len(), 2);
         assert_eq!(blocks[0].source_stable_ids(), ["main:OOS_1", "main:OOS_7"]);
         assert_eq!(blocks[1].source_stable_ids(), ["review:OOS_1"]);
-        let mapped = super::stable_ids_by_combined_item(&blocks, &render_blocks(&blocks));
-        assert_eq!(mapped[&1], ["main:OOS_1", "main:OOS_7"]);
     }
 
     #[test]
@@ -1107,40 +988,6 @@ mod tests {
     }
 
     #[test]
-    fn stable_ids_bind_one_to_one_and_roll_the_tail_up() {
-        let blocks = vec![
-            block("A", "s:OOS_1"),
-            block("B", "s:OOS_2"),
-            block("C", "s:OOS_3"),
-        ];
-        let one_to_one = "### OOS_1: A\n- **Description**: d\n\n### OOS_2: B\n- **Description**: d\n\n### OOS_3: C\n- **Description**: d\n";
-        let mapped = stable_ids_by_combined_item(&blocks, one_to_one);
-        assert_eq!(mapped[&3], vec!["s:OOS_3".to_owned()]);
-
-        let capped =
-            "### OOS_1: A\n- **Description**: d\n\n### OOS_2: rollup\n- **Description**: d\n";
-        let rolled = stable_ids_by_combined_item(&blocks, capped);
-        assert_eq!(rolled[&1], vec!["s:OOS_1".to_owned()]);
-        assert_eq!(rolled[&2], vec!["s:OOS_2".to_owned(), "s:OOS_3".to_owned()]);
-
-        let single = "### OOS_1: everything\n- **Description**: d\n";
-        let combined = stable_ids_by_combined_item(&blocks, single);
-        assert_eq!(combined[&1].len(), 3);
-        assert!(stable_ids_by_combined_item(&blocks, "").is_empty());
-    }
-
-    #[test]
-    fn priority_follows_the_source_block_and_the_combined_text() {
-        let mut blocks = vec![block("A", "s:OOS_1"), block("B", "s:OOS_2")];
-        blocks[0].priority = true;
-        let combined = "### OOS_1: A\n- **Description**: d\n\n### OOS_2: B\n- **Description**: d\n- **focus-area**: regression\n";
-        let mapped = stable_ids_by_combined_item(&blocks, combined);
-        let priority = priority_by_combined_item(&blocks, combined, &mapped);
-        assert!(priority.contains(&1));
-        assert!(priority.contains(&2));
-    }
-
-    #[test]
     fn sentinel_recovers_titles_stable_ids_and_table_rows() {
         let text = "| OOS title | Issue | URL |\n|---|---|---|\n\
                     | Table title | #4 | https://github.com/o/r/issues/4 |\n\n\
@@ -1247,23 +1094,6 @@ mod tests {
     }
 
     #[test]
-    fn summary_replaces_overlong_detail_with_a_pointer() {
-        let body = "y".repeat(500);
-        let summarized = summarize_to_github_limit(&body, 200);
-        assert!(summarized.len() <= 200);
-        assert!(summarized.ends_with("run logs.]*\n"));
-        assert_eq!(summarize_to_github_limit("short", 200), "short");
-    }
-
-    #[test]
-    fn rollup_bodies_are_recognized() {
-        assert!(is_capped_rollup_body(
-            "Cap 1 (OOS_ISSUES_PER_RUN_CAP) exceeded; items were rolled up"
-        ));
-        assert!(!is_capped_rollup_body("ordinary body"));
-    }
-
-    #[test]
     fn wrapped_bodies_fill_missing_fields() {
         let wrapped = wrap_oos_body("detail", "", "", "");
         assert!(wrapped.contains("**Surfaced by**: N/A"));
@@ -1295,28 +1125,42 @@ mod tests {
     }
 
     #[test]
-    fn priority_urls_union_flag_block_and_position_bindings() {
-        let mut blocks = vec![block("A", "s:OOS_1"), block("B", "s:OOS_2")];
-        blocks[1].priority = true;
+    fn only_an_issue_that_records_a_high_risk_source_takes_the_label() {
+        let issue = |title: &str, number: u64, ids: &[&str]| FiledIssue {
+            title: title.to_owned(),
+            url: format!("https://github.com/o/r/issues/{number}"),
+            source_stable_ids: ids.iter().map(|id| (*id).to_owned()).collect(),
+            ..FiledIssue::default()
+        };
+        let mut high_risk = block("B", "s:OOS_2");
+        high_risk.priority = true;
         let filed = vec![
-            FiledIssue {
-                title: "A".to_owned(),
-                url: "https://github.com/o/r/issues/1".to_owned(),
-                stable_id: "s:OOS_1".to_owned(),
-                ..FiledIssue::default()
-            },
-            FiledIssue {
-                title: "B".to_owned(),
-                url: "https://github.com/o/r/issues/2".to_owned(),
-                stable_id: "s:OOS_2".to_owned(),
-                ..FiledIssue::default()
-            },
+            issue("A", 1, &["s:OOS_1"]),
+            issue("Rollup", 2, &["s:OOS_3", "s:OOS_2"]),
+            issue("B", 3, &["s:OOS_4"]),
+            issue("B", 4, &[]),
         ];
-        let combined = "### OOS_1: A\n- **Description**: d\n\n### OOS_2: B\n- **Description**: d\n- **focus-area**: correctness\n";
-        let mapped = stable_ids_by_combined_item(&blocks, combined);
-        let urls = priority_urls(&filed, &blocks, Some(combined), &mapped);
-        assert!(urls.contains("https://github.com/o/r/issues/2"));
-        assert!(!urls.contains("https://github.com/o/r/issues/1"));
+        let urls = priority_urls(&filed, &[high_risk]);
+        assert_eq!(
+            urls.into_iter().collect::<Vec<_>>(),
+            [
+                "https://github.com/o/r/issues/2",
+                "https://github.com/o/r/issues/4"
+            ]
+        );
+    }
+
+    #[test]
+    fn redaction_of_the_batch_spares_only_exact_identities() {
+        let raw = "{\"body\":\"- **Filed URL**: https://github.com/acme/user-management/issues/5\\n- **Title**: user-management\\n\"}\n";
+        let scrubbed = redact_oos_batch(raw, |text| text.replace("user-management", "X"));
+        assert!(scrubbed.contains("https://github.com/acme/user-management/issues/5\\n"));
+        assert!(scrubbed.contains("**Title**: X"));
+        let forged = "- **Filed URL**: user-management\n";
+        assert_eq!(
+            redact_oos_batch(forged, |text| text.replace("user-management", "X")),
+            "- **Filed URL**: X\n"
+        );
     }
 
     #[test]
@@ -1326,7 +1170,7 @@ mod tests {
             priority: true,
             ..FiledIssue::default()
         }];
-        let urls = priority_urls(&filed, &[], None, &BTreeMap::new());
+        let urls = priority_urls(&filed, &[]);
         assert!(urls.is_empty());
     }
 
