@@ -334,6 +334,7 @@ mod gitlab_filing_tests {
             let issue = tracker.issues.get_mut(&2).expect("issue");
             issue.labels = labels.into_iter().collect();
             issue.body = body.to_owned();
+            drop(tracker);
         };
         for (labels, body) in [
             (vec![label.clone()], "plain"),

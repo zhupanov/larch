@@ -521,7 +521,10 @@ mod gitlab_epic_forge_tests {
                 "{status:?}"
             );
         }
-        assert!(model.lock().expect("model").blocked_by.is_empty());
+        assert_eq!(
+            model.lock().expect("model").blocked_by,
+            [] as [(u64, u64); 0]
+        );
         model
             .lock()
             .expect("model")
