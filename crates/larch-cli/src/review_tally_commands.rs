@@ -19,7 +19,8 @@ use indexmap::IndexMap;
 use larch_adapters::phase_detail;
 use larch_core::{
     BlockBoundary, DuplicatePolicy, EmptyKeyPolicy, KvDocument, ParseOptions,
-    is_security_block_text, normalize_oos_block_header, parse_oos_blocks,
+    is_accepted_fileable_block, is_security_block_text, normalize_oos_block_header,
+    oos_block_identity, parse_oos_blocks,
     review::{
         ItemContext, LedgerRow, VoteCell, alias_ballot_id, code_review_classification_header,
         ledger_root, normalize_output_base, parse_judge_vote_text, proposer_map_item_mismatch,
@@ -1026,24 +1027,8 @@ fn format_score(value: f64) -> String {
     }
 }
 
-fn is_fileable_artifact(text: &str) -> bool {
-    Regex::new(r"(?mi)^Vote tally:.*(?:^|[ \t])Fileable=true(?:[ \t]|$)")
-        .expect("fileable artifact regex")
-        .is_match(text)
-}
-
 fn aggregate_block_identity(block: &str) -> String {
-    let filed = Regex::new(r"(?m)^[ \t]*-[ \t]+\*\*Filed[ \t]*URL\*\*:[^\n]*(?:\n|$)")
-        .expect("filed url regex");
-    let tally = Regex::new(r"(?m)^Vote tally:.*(?:\n|$)").expect("vote tally regex");
-    let heading = Regex::new(r"^###\s+(?:OOS|FINDING)_\d+:").expect("identity heading regex");
-    let whitespace = Regex::new(r"\s+").expect("identity whitespace regex");
-    let text = filed.replace_all(block, "");
-    let text = tally.replace_all(&text, "");
-    let text = heading.replace(&text, "### ITEM:");
-    whitespace
-        .replace_all(text.trim(), " ")
-        .to_ascii_lowercase()
+    oos_block_identity(block).to_ascii_lowercase()
 }
 
 fn aggregate_blocks(text: &str) -> Vec<String> {
@@ -2210,7 +2195,7 @@ fn record_public_oos_artifact(
 }
 
 fn append_oos_pool_candidate(pool_file: &Path, artifact: &str) -> Result<(), String> {
-    if !is_fileable_artifact(artifact) {
+    if !is_accepted_fileable_block(artifact) {
         return Ok(());
     }
     let identity = aggregate_block_identity(artifact);
@@ -2552,15 +2537,11 @@ fn promote_aggregate_oos_pool(
         );
     }
     if pool.is_file() {
-        let accepted =
-            Regex::new(r"(?mi)^Vote tally:.*\bResult=accepted\b").expect("pool accepted regex");
         candidates.extend(
             aggregate_blocks(&read_text(pool).unwrap_or_default())
                 .into_iter()
                 .filter(|block| {
-                    !is_security_block_text(block)
-                        && accepted.is_match(block)
-                        && is_fileable_artifact(block)
+                    !is_security_block_text(block) && is_accepted_fileable_block(block)
                 }),
         );
     }

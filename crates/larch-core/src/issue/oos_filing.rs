@@ -25,7 +25,8 @@ use std::sync::LazyLock;
 use super::oos_batch::{normalize_title, sanitize_public_text};
 use super::oos_priority::is_high_risk_oos_block;
 use super::oos_record::{
-    BlockBoundary, OosItemKind, is_security_block_text, parse_canonical_heading, parse_oos_blocks,
+    BlockBoundary, OosItemKind, filed_url_fields, is_security_block_text,
+    normalize_oos_block_header, oos_block_identity, parse_canonical_heading, parse_oos_blocks,
 };
 use crate::text::ensure_ascii_json;
 
@@ -40,10 +41,6 @@ const SUMMARY_NOTICE: &str = "\n\n*[OOS detail exceeded the GitHub issue body li
 
 static GITHUB_URL_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"https://[^\s|)]+/issues/[0-9]+").expect("github issue url expression")
-});
-static FILED_URL_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?m)^[ \t]*-[ \t]+\*\*Filed[ \t]URL\*\*[ \t]*:[ \t]+(https://\S+/issues/[0-9]+)")
-        .expect("filed url expression")
 });
 static STABLE_ID_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?m)^[ \t]*-[ \t]+\*\*Stable ID\*\*:[ \t]*(\S+)").expect("stable id expression")
@@ -60,9 +57,6 @@ static SENTINEL_ROW_RE: LazyLock<Regex> = LazyLock::new(|| {
 static BARE_ITEM_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(?:[^:]+:)?((?:OOS|FINDING)_[0-9]+)$").expect("bare item expression")
 });
-static OOS_HEADING_PREFIX_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?m)^### OOS_[0-9]+:").expect("oos heading prefix expression"));
-
 /// One accepted, still-unfiled OOS block from the run's input artifacts.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct AcceptedBlock {
@@ -72,8 +66,22 @@ pub struct AcceptedBlock {
     pub body: String,
     /// The block's durable identity across retries.
     pub stable_id: String,
+    /// The ids of the identical records this one block stands for.
+    pub merged_stable_ids: Vec<String>,
     /// Whether the block needs the high-risk OOS label.
     pub priority: bool,
+}
+
+impl AcceptedBlock {
+    /// Every source id this block answers for, its own first.
+    #[must_use]
+    pub fn source_stable_ids(&self) -> Vec<String> {
+        std::iter::once(&self.stable_id)
+            .chain(&self.merged_stable_ids)
+            .filter(|id| !id.is_empty())
+            .cloned()
+            .collect()
+    }
 }
 
 /// One issue this run either filed or found already filed.
@@ -189,7 +197,10 @@ pub fn issue_covers_stable_id(issue: &FiledIssue, stable_id: &str) -> bool {
 
 /// Report whether a block's own text already records this filed URL.
 fn block_has_filed_url(block: &AcceptedBlock, url: &str) -> bool {
-    !url.is_empty() && block.body.contains(url)
+    !url.is_empty()
+        && filed_url_fields(&block.body)
+            .iter()
+            .any(|field| field == url)
 }
 
 /// One accepted-OOS input artifact: its stem and its text.
@@ -205,7 +216,9 @@ pub struct AcceptedSource<'a> {
 /// Security blocks never reach public filing. A block that already records a
 /// `Filed URL` is reported as filed rather than pending, and its priority is
 /// still carried onto whichever duplicate-titled block remains pending, so a
-/// high-risk item does not lose its label by being restated.
+/// high-risk item does not lose its label by being restated. Pending blocks
+/// collapse only when their whole content is identical, and the survivor keeps
+/// every source id.
 #[must_use]
 pub fn working_batch(sources: &[AcceptedSource<'_>]) -> (Vec<AcceptedBlock>, Vec<FiledIssue>) {
     let mut seen: HashMap<String, usize> = HashMap::new();
@@ -224,17 +237,16 @@ pub fn working_batch(sources: &[AcceptedSource<'_>]) -> (Vec<AcceptedBlock>, Vec
             let normalized = normalized_title(&item.title);
             let stable_id = stable_identifier(&item.title, &body, source.source_key);
             let item_priority = is_high_risk_oos_block(&body);
-            let filed: Vec<String> = FILED_URL_LINE_RE
-                .captures_iter(&body)
-                .map(|captures| captures[1].to_owned())
-                .collect();
+            let filed = filed_url_fields(&body);
             if !filed.is_empty() {
-                if let Some(&index) = seen.get(&normalized) {
-                    blocks[index].priority |= item_priority;
-                } else {
-                    let entry = pending_priority.entry(normalized).or_insert(false);
-                    *entry |= item_priority;
+                let mut pending = blocks
+                    .iter_mut()
+                    .filter(|block| normalized_title(&block.title) == normalized)
+                    .peekable();
+                if pending.peek().is_none() {
+                    *pending_priority.entry(normalized.clone()).or_insert(false) |= item_priority;
                 }
+                pending.for_each(|block| block.priority |= item_priority);
                 already.extend(filed.into_iter().map(|url| FiledIssue {
                     title: item.title.clone(),
                     url,
@@ -245,16 +257,22 @@ pub fn working_batch(sources: &[AcceptedSource<'_>]) -> (Vec<AcceptedBlock>, Vec
                 }));
                 continue;
             }
-            if let Some(&index) = seen.get(&normalized) {
-                blocks[index].priority |= item_priority;
+            let identity = oos_block_identity(&body);
+            if let Some(&index) = seen.get(&identity) {
+                let block: &mut AcceptedBlock = &mut blocks[index];
+                block.priority |= item_priority;
+                if !block.source_stable_ids().contains(&stable_id) {
+                    block.merged_stable_ids.push(stable_id);
+                }
                 continue;
             }
-            seen.insert(normalized.clone(), blocks.len());
+            seen.insert(identity, blocks.len());
             let priority = item_priority || pending_priority.remove(&normalized).unwrap_or(false);
             blocks.push(AcceptedBlock {
                 title: item.title.clone(),
                 body,
                 stable_id,
+                merged_stable_ids: Vec::new(),
                 priority,
             });
         }
@@ -269,10 +287,8 @@ pub fn render_blocks(blocks: &[AcceptedBlock]) -> String {
         .iter()
         .enumerate()
         .map(|(index, block)| {
-            let replacement = format!("### OOS_{}:", index + 1);
-            OOS_HEADING_PREFIX_RE
-                .replacen(&block.body, 1, regex::NoExpand(&replacement))
-                .into_owned()
+            let seq = u64::try_from(index + 1).unwrap_or(u64::MAX);
+            normalize_oos_block_header(seq, &block.body)
         })
         .collect();
     if rendered.is_empty() {
@@ -315,15 +331,14 @@ pub fn stable_ids_by_combined_item(
     if combined_count == blocks.len() {
         for (index, block) in blocks.iter().enumerate() {
             if !block.stable_id.is_empty() {
-                mapped.insert(index + 1, vec![block.stable_id.clone()]);
+                mapped.insert(index + 1, block.source_stable_ids());
             }
         }
         return mapped;
     }
     let source_ids: Vec<String> = blocks
         .iter()
-        .filter(|block| !block.stable_id.is_empty())
-        .map(|block| block.stable_id.clone())
+        .flat_map(AcceptedBlock::source_stable_ids)
         .collect();
     if combined_count == 1 && !source_ids.is_empty() {
         mapped.insert(1, source_ids);
@@ -333,14 +348,13 @@ pub fn stable_ids_by_combined_item(
         if let Some(block) = blocks.get(index - 1)
             && !block.stable_id.is_empty()
         {
-            mapped.insert(index, vec![block.stable_id.clone()]);
+            mapped.insert(index, block.source_stable_ids());
         }
     }
     let tail: Vec<String> = blocks
         .iter()
         .skip(combined_count - 1)
-        .filter(|block| !block.stable_id.is_empty())
-        .map(|block| block.stable_id.clone())
+        .flat_map(AcceptedBlock::source_stable_ids)
         .collect();
     if !tail.is_empty() {
         mapped.insert(combined_count, tail);
@@ -355,10 +369,14 @@ pub fn priority_by_combined_item(
     combined_text: &str,
     stable_ids_by_item: &BTreeMap<usize, Vec<String>>,
 ) -> HashSet<usize> {
-    let priority_by_stable_id: HashMap<&str, bool> = blocks
+    let priority_by_stable_id: HashMap<String, bool> = blocks
         .iter()
-        .filter(|block| !block.stable_id.is_empty())
-        .map(|block| (block.stable_id.as_str(), block.priority))
+        .flat_map(|block| {
+            block
+                .source_stable_ids()
+                .into_iter()
+                .map(|id| (id, block.priority))
+        })
         .collect();
     combined_oos_blocks(combined_text)
         .iter()
@@ -395,8 +413,7 @@ pub fn sentinel_urls(text: &str) -> Vec<FiledIssue> {
             current_stable_ids.clear();
             continue;
         }
-        if let Some(captures) = FILED_URL_LINE_RE.captures(line) {
-            let url = captures[1].to_owned();
+        if let Some(url) = filed_url_fields(line).pop() {
             let _replaced =
                 stable_by_url.insert(url.clone(), std::mem::take(&mut current_stable_ids));
             let _titled = title_by_url.insert(url, current_title.clone());
@@ -446,10 +463,7 @@ pub fn ndjson_filed_evidence(text: &str) -> Vec<FiledIssue> {
             .get("body")
             .and_then(serde_json::Value::as_str)
             .unwrap_or_default();
-        let mut urls: Vec<String> = FILED_URL_LINE_RE
-            .captures_iter(body)
-            .map(|captures| captures[1].to_owned())
-            .collect();
+        let mut urls = filed_url_fields(body);
         if urls.is_empty() {
             urls = GITHUB_URL_RE
                 .find_iter(body)
@@ -486,9 +500,17 @@ pub fn dedupe_filed(filed: Vec<FiledIssue>) -> Vec<FiledIssue> {
         .collect()
 }
 
+/// Report whether a filed issue owns any id this block stands for.
+fn covers_block(issue: &FiledIssue, block: &AcceptedBlock) -> bool {
+    block
+        .source_stable_ids()
+        .iter()
+        .any(|id| issue_covers_stable_id(issue, id))
+}
+
 /// Report whether one recovered issue is the one this block became.
 fn issue_matches_block(issue: &FiledIssue, block: &AcceptedBlock, allow_title_match: bool) -> bool {
-    if issue_covers_stable_id(issue, &block.stable_id) || block_has_filed_url(block, &issue.url) {
+    if covers_block(issue, block) || block_has_filed_url(block, &issue.url) {
         return true;
     }
     allow_title_match && normalized_title(&issue.title) == normalized_title(&block.title)
@@ -517,7 +539,7 @@ pub fn split_persisted_matches(
         let allow_title_match =
             title_counts.get(&normalized_title(&block.title)).copied() == Some(1);
         let found = persisted.iter().find(|issue| {
-            (!used_urls.contains(&issue.url) || issue_covers_stable_id(issue, &block.stable_id))
+            (!used_urls.contains(&issue.url) || covers_block(issue, block))
                 && issue_matches_block(issue, block, allow_title_match)
         });
         match found {
@@ -819,7 +841,64 @@ mod tests {
             title: title.to_owned(),
             body: format!("### OOS_1: {title}\n- **Description**: d\n"),
             stable_id: stable_id.to_owned(),
+            merged_stable_ids: Vec::new(),
             priority: false,
+        }
+    }
+
+    #[test]
+    fn working_batch_collapses_only_identical_content() {
+        let same = "### OOS_1: Missing error handling\n- **Description**: a.rs\n";
+        let other = "### OOS_1: Missing error handling\n- **Description**: b.rs\n";
+        let copy = "### OOS_7: Missing error handling\n- **Description**: a.rs\n";
+        let main = format!("{same}{copy}");
+        let (blocks, _filed) = working_batch(&[
+            AcceptedSource {
+                source_key: "main",
+                text: &main,
+            },
+            AcceptedSource {
+                source_key: "review",
+                text: other,
+            },
+        ]);
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0].source_stable_ids(), ["main:OOS_1", "main:OOS_7"]);
+        assert_eq!(blocks[1].source_stable_ids(), ["review:OOS_1"]);
+        let mapped = super::stable_ids_by_combined_item(&blocks, &render_blocks(&blocks));
+        assert_eq!(mapped[&1], ["main:OOS_1", "main:OOS_7"]);
+    }
+
+    #[test]
+    fn working_batch_keeps_titles_that_only_redaction_makes_equal() {
+        let text = concat!(
+            "### OOS_1: Fix organization\n- **Description**: d\n",
+            "### OOS_2: Fix user_interface\n- **Description**: d\n",
+        );
+        assert_eq!(
+            super::normalized_title("Fix organization"),
+            super::normalized_title("Fix user_interface")
+        );
+        let (blocks, _filed) = working_batch(&[AcceptedSource {
+            source_key: "main",
+            text,
+        }]);
+        assert_eq!(blocks.len(), 2);
+    }
+
+    #[test]
+    fn a_quoted_or_indented_receipt_leaves_the_block_pending() {
+        let field = "- **Filed URL**: https://github.com/o/r/issues/1";
+        for body in [
+            format!("```\n{field}\n```"),
+            format!("- **Description**: d\n  {field}"),
+        ] {
+            let text = format!("### OOS_1: t\n{body}\n");
+            let (blocks, filed) = working_batch(&[AcceptedSource {
+                source_key: "main",
+                text: &text,
+            }]);
+            assert_eq!((blocks.len(), filed.len()), (1, 0), "{text}");
         }
     }
 
@@ -928,15 +1007,16 @@ mod tests {
     }
 
     #[test]
-    fn working_batch_unions_priority_onto_an_earlier_duplicate() {
+    fn working_batch_keeps_the_priority_of_each_same_titled_block() {
         let text = "### OOS_1: Same\n- **Description**: d\n\n\
                     ### OOS_2: Same\n- **Description**: d\n- **focus-area**: correctness\n";
         let (blocks, _already) = working_batch(&[AcceptedSource {
             source_key: "a",
             text,
         }]);
-        assert_eq!(blocks.len(), 1);
-        assert!(blocks[0].priority);
+        assert_eq!(blocks.len(), 2);
+        assert!(!blocks[0].priority);
+        assert!(blocks[1].priority);
     }
 
     #[test]
