@@ -290,6 +290,10 @@ If you need stricter permissions instead (no `bypassPermissions`), drop that lin
 
 **Remove `apiKeyHelper` from `~/.claude/settings.json`**: larch's Claude subprocesses (voters, reviewers, fixers that skills spawn) run `claude --print`, read `~/.claude/settings.json` directly, and do **not** inherit a top-level `--settings` override. A file-level `apiKeyHelper` (for example `"apiKeyHelper": "echo $ANTHROPIC_API_KEY"`) breaks that path: in subscription/OAuth mode (no `ANTHROPIC_API_KEY` in the shell env) the helper returns empty, so `apiKeyHelper failed` leads to `401 Invalid bearer token`. A non-zero helper exit does **not** fall back to OAuth either. Keep the settings file free of `apiKeyHelper`; inject it only where you want API-key billing (the `*_api` aliases above).
 
+### Configure accounts
+
+Skip this if you have one login for each vendor. If you have several, pair each Claude configuration directory with its Codex and Cursor logins in `~/.config/larch/larch.toml`. See [Accounts](configuration-and-permissions.md#accounts). Sign in to each Codex home with `CODEX_HOME=<home> codex login`, and to each Cursor home with `HOME=<home> AGENT_CLI_CREDENTIAL_STORE=file cursor-agent login`.
+
 ### Configure Codex
 - larch's Codex launch, probe, and review-fix surfaces prefer a non-whitespace `OPENAI_API_KEY`. When it is unset, empty, or whitespace-only, they fall back to `codex login` / `~/.codex/auth.json`.
 - Do not keep the old top-level `env_key = "OPENAI_API_KEY"` setup advice as your Codex path. larch strips that legacy line from copied temp configs on login fallback.

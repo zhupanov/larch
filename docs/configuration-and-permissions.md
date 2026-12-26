@@ -237,7 +237,7 @@ The names are yours. Leave out `codex` or `cursor` where an account has no such 
 
 **Who is signed in.** `implement-epic reviewers` asks each login of the account who it is. No model is called. larch keeps a digest of the first answer in `~/.local/state/larch/accounts.json`, or under `XDG_STATE_HOME`. A login that later belongs to another user or workspace is refused, and so is one login under two accounts. To accept a replacement, remove that account's entry from the file. larch warns seven days before a login ends, when the vendor says when that is.
 
-**An epic keeps its account.** The run records a digest of the account's name, and every later reviewer call must have the same one.
+**An epic keeps its account.** Its first reviewer call records digests of the account's name and of each login's identity in larch's private state directory. Every later call, in any session, must have the same ones. Before a call, larch asks the login again if its credential or its CLI changed, or if a call failed to sign in. A login that can't be used stops the call before it starts, with the reason. Sign in again as the same user, and the epic goes on with the same conversations. To use another account on purpose, run `implement-epic reviewers --run <run> --replace-account`. If the account has the same name but another user signed in, remove its entry from `accounts.json` first. Each reviewer then starts a new conversation, and what was already spent stays recorded.
 
 **Without the table**, larch signs in as before. Codex uses `CODEX_HOME` when it is set, or `~/.codex`. An exported or stored Codex API key is billed as metered.
 

@@ -743,12 +743,7 @@ impl VendorRequestEnvironment for larch_core::ProcessRequest {
     fn with_environment_for_vendor(mut self, program: VendorProgram) -> Self {
         match program {
             VendorProgram::Claude | VendorProgram::Codex => {
-                let key = if program == VendorProgram::Claude {
-                    ChildEnvironment::AnthropicApiKey
-                } else {
-                    ChildEnvironment::OpenAiApiKey
-                };
-                if let Some(value) = env::var_os(key.name()) {
+                if let Some((key, value)) = larch_adapters::accounts::exported_child_key(program) {
                     self = self.with_environment(key, value);
                 }
             }

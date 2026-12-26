@@ -29,3 +29,5 @@ The credential is excluded from `.meta` `CMD_JSON` sidecars; retry metadata
 reconstructs approved argv separately from the typed environment overlay. For
 the remaining at-rest session-artifact boundary, see
 [Private Session State and Retention](security/artifacts-redaction-and-publication.md#private-session-state-and-retention).
+
+**Managed accounts use no Keychain item.** When an account is selected in `~/.config/larch/larch.toml`, Cursor runs with a private `HOME` and `AGENT_CLI_CREDENTIAL_STORE=file`, so its login is in that home's `.cursor/auth.json`. larch skips the Keychain preflight for it. The rest of this page is about Cursor without accounts. See [Accounts](configuration-and-permissions.md#accounts).

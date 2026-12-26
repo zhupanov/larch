@@ -174,6 +174,17 @@ pub fn exported_key(program: VendorProgram) -> Option<String> {
     key_under(&decision, program, &|name| env::var_os(name))
 }
 
+/// [`exported_key`] with the variable `program`'s child reads it from.
+#[must_use]
+pub fn exported_child_key(program: VendorProgram) -> Option<(ChildEnvironment, String)> {
+    let variable = match program {
+        VendorProgram::Claude => ChildEnvironment::AnthropicApiKey,
+        VendorProgram::Codex => ChildEnvironment::OpenAiApiKey,
+        VendorProgram::Cursor => ChildEnvironment::CursorApiKey,
+    };
+    Some((variable, exported_key(program)?))
+}
+
 /// The key `decision` lets a launch of `program` sign in by.
 #[must_use]
 pub fn key_under(

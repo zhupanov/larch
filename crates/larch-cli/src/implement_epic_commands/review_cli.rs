@@ -133,18 +133,6 @@ pub fn review_cli_verb(args: &ReviewCliArgs) -> Verb {
     let pins = read_pins(reviewers_setting(lookup))?;
     let given = call_environment();
     let cli = cli_of(args)?;
-    require_vendor(&given.accounts, cli.program())?;
-    let account = EpicAccount::of(&run)?;
-    account.bind(&given.accounts)?;
-    account.recheck(&given.accounts, cli)?;
-    let step_dir = args
-        .step
-        .as_deref()
-        .map(|step| run.step_dir(step))
-        .transpose()?;
-    if let Some(step_dir) = &step_dir {
-        account.retire_conversation(step_dir, cli)?;
-    }
     let setup = CallSetup {
         pins: &pins,
         limits: &limits,
@@ -152,11 +140,42 @@ pub fn review_cli_verb(args: &ReviewCliArgs) -> Verb {
         codex_env_key: given.codex_env_key,
         codex_route: given.codex_route,
     };
-    let outcome = with_forge(&run.epic(), async |forge, _| {
-        review_cli(forge, &run, args, &setup, stop_signal()).await
-    });
-    if let Some(step_dir) = &step_dir
-        && let Err(why) = account.keep_conversation(step_dir, cli)
+    under_account(&run, args, cli, &given.accounts, || {
+        with_forge(&run.epic(), async |forge, _| {
+            review_cli(forge, &run, args, &setup, stop_signal()).await
+        })
+    })
+}
+
+/// Make `call` of `cli` under the epic's account: its login is asked again
+/// first where something changed, and no other account's conversation goes on.
+///
+/// # Errors
+/// Refuses, with nothing called, another account or a login that can't be
+/// used.
+pub fn under_account(
+    run: &Run,
+    args: &ReviewCliArgs,
+    cli: Cli,
+    accounts: &Result<AccountDecision, AccountError>,
+    call: impl FnOnce() -> Verb,
+) -> Verb {
+    require_vendor(accounts, cli.program())?;
+    let account = EpicAccount::of(run)?;
+    account.bind(accounts)?;
+    account.recheck(accounts, cli)?;
+    // A skill step's conversations are in its work's directory.
+    let directory = match (&args.step, &args.work) {
+        (Some(step), _) => Some(run.step_dir(step)?),
+        (None, Some(work)) => Some(run.work_dir(work)?),
+        (None, None) => None,
+    };
+    if let Some(directory) = &directory {
+        account.retire_conversation(directory, cli)?;
+    }
+    let outcome = call();
+    if let Some(directory) = &directory
+        && let Err(why) = account.keep_conversation(directory, cli)
     {
         eprintln!("review-cli: {why}");
     }

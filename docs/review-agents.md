@@ -74,6 +74,8 @@ This complements but is distinct from the existing note in *Persistent Agent vs.
 
 Review dispatch, collection, retries, and vendor lifecycle are Rust-owned commands reached through `scripts/larch.sh`. Codex and Cursor children are built from typed requests and launched only through the shared `ExternalProcessRunner`; skills do not invoke vendor binaries directly. The runner clears ambient environment state, applies typed credential overrides, bounds captured output, and terminates the child process tree across nested groups on cancellation or timeout. There is no Python reviewer-launcher fallback.
 
+Each of these launches signs in by the selected account's login. See [Accounts](configuration-and-permissions.md#accounts).
+
 ## Persistent Agent vs. Inline Template
 
 The archetype can be invoked either through the persistent agent definition or through the inline template:

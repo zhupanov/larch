@@ -145,7 +145,7 @@ By `next <verdict>`:
 - Each `found <text>` line: `found --run $RUN --kind work --step <step> --project <project> --title <title> --body-file <file> --against <step>` (`--against none` for work no merged step left).
 - `remainder linked <steps>` needs nothing. `remainder add <new> <issue> <step> <note>`: `add --run $RUN --step <new> --kind issue --issue <issue> --blocked-by <step> --note <note>`.
 
-**The outage rule.** A hand-back whose `reviewers:` line shows a panel CLI that failed is an anomaly (`anomaly`), and `reviewers --run $RUN` runs again before the next start. Steps go on with the reviewers that run, Opus standing in; never wind the session down for an outage.
+**The outage rule.** A hand-back whose `reviewers:` line shows a panel CLI that failed is an anomaly (`anomaly`), and `reviewers --run $RUN` runs again before the next start. Steps go on with the reviewers that run, Opus standing in; never wind the session down for an outage. An `escalate: infra` that names `account <cli>` is a login to repair: ask the operator to sign in again as the same user, then start the step again. Only on the operator's word to use another account run `reviewers --run $RUN --replace-account`.
 
 ### A split
 

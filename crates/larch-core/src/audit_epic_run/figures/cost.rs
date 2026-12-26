@@ -304,13 +304,22 @@ fn size(row: &Row, long: Option<LongContext>) -> Size {
 /// without one.
 pub(super) fn first_rate(row: &Row, prices: &PriceTable) -> Option<Rate> {
     let model = cell(row, "model").split(',').next()?;
-    // A costs comment doesn't record how a call was billed.
-    let billing = if is_call(row) && dollars(row, "cost") == Some(0.0) {
-        Billing::Subscription
-    } else {
-        Billing::Metered
-    };
-    prices.lookup(model, billing).ok()
+    // A costs comment doesn't record how a call was billed: one that used
+    // tokens for $0 was on a subscription. One that used none cost $0 either
+    // way, so it is no sign of a subscription.
+    let used = KINDS
+        .iter()
+        .any(|(column, _)| count(row, column).is_some_and(|tokens| tokens > 0));
+    if is_call(row) && dollars(row, "cost") == Some(0.0) {
+        let subscription = prices.lookup(model, Billing::Subscription);
+        return if used {
+            subscription
+        } else {
+            prices.lookup(model, Billing::Metered).or(subscription)
+        }
+        .ok();
+    }
+    prices.lookup(model, Billing::Metered).ok()
 }
 
 /// A line's attodollars by kind of token, and whether they rest on no
@@ -419,7 +428,7 @@ fn by_token_kind(run: &Run, prices: &PriceTable, page: &mut Page<'_>, once: &[&R
         .collect();
     page.table(&columns, &table);
     page.text(&format!(
-        "Each line, an agent's or a CLI call's, is priced again from its tokens, at the row of the prices read {} for the first model it names, in its billing mode: a CLI call recorded at $0 is taken as billed by a subscription, and every other line as metered. A kind's dollars are its tokens times its price, over a million; *By kind* is their sum, *Recorded* what the sessions recorded, and *Difference* *Recorded* less *By kind*. A cell is rounded to the cent, and less than half a cent is 0.00. A line is past when its model has a size threshold and its peak exceeds it. It is priced at the model's factor, on every kind, when every request is known to be past: it has one request; or each of its requests is over 200k and the threshold is 200,000 or less; or the least any request could have had, input + cache reads + both writes - (requests - 1) x peak, exceeds the threshold. *Not exact* counts the lines priced by assumption: a line of more than one model (priced at the first's), a past line not known to be past on every request (priced at the base prices), and a line whose model has no price row in its mode, or that names no model, as no protocol-1 line does (nothing priced, its dollars all in *Difference*). A protocol-1 row's dollars are recorded to the cent, a protocol-2 row's to four places, so a protocol-1 role shows its rounding in *Difference*.",
+        "Each line, an agent's or a CLI call's, is priced again from its tokens, at the row of the prices read {} for the first model it names, in its billing mode: a CLI call recorded at $0 for tokens it used is taken as billed by a subscription, and every other line as metered. A kind's dollars are its tokens times its price, over a million; *By kind* is their sum, *Recorded* what the sessions recorded, and *Difference* *Recorded* less *By kind*. A cell is rounded to the cent, and less than half a cent is 0.00. A line is past when its model has a size threshold and its peak exceeds it. It is priced at the model's factor, on every kind, when every request is known to be past: it has one request; or each of its requests is over 200k and the threshold is 200,000 or less; or the least any request could have had, input + cache reads + both writes - (requests - 1) x peak, exceeds the threshold. *Not exact* counts the lines priced by assumption: a line of more than one model (priced at the first's), a past line not known to be past on every request (priced at the base prices), and a line whose model has no price row in its mode, or that names no model, as no protocol-1 line does (nothing priced, its dollars all in *Difference*). A protocol-1 row's dollars are recorded to the cent, a protocol-2 row's to four places, so a protocol-1 role shows its rounding in *Difference*.",
         prices.read_date()
     ));
 }
@@ -662,5 +671,30 @@ fn drivers(run: &Run, page: &mut Page<'_>, rows: &[&Row], once: &[&Row]) {
         page.text(&format!(
             "{repeated} loop driver rows of a protocol-1 record repeat an earlier one's transcript and are counted once."
         ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{KEY_PREFIX, PriceTable, Row, first_rate};
+
+    /// #9834: only a call that used tokens for $0 was on a subscription.
+    #[test]
+    fn a_call_that_used_nothing_is_read_as_metered() {
+        let prices = PriceTable::shipped().expect("prices");
+        let rate = |input: &str| {
+            let row: Row = [
+                ("agent", format!("{KEY_PREFIX}s1:review:1:codex:1:ok")),
+                ("model", "gpt-6.3-astra".to_owned()),
+                ("cost", "0.0000".to_owned()),
+                ("input", input.to_owned()),
+            ]
+            .into_iter()
+            .map(|(name, value)| (name.to_owned(), value))
+            .collect();
+            first_rate(&row, &prices).expect("a rate").input
+        };
+        assert_eq!(rate("10"), 0);
+        assert!(rate("0") > 0);
     }
 }

@@ -697,6 +697,18 @@ runtime is Apple Silicon macOS. This lifecycle is shared by reviewer,
 implementer, drafter, probe, debate, and CI launches rather than reimplemented
 per command.
 
+### Vendor accounts
+
+`~/.config/larch/larch.toml` may pair each Claude configuration directory with a Codex and a Cursor login. [Accounts](../configuration-and-permissions.md#accounts) describes the file. These rules hold when it does:
+
+- **One source.** larch reads accounts only from that file. It must be a regular file, not a link, that the operator owns and no one else can write. A repository, an issue and any other setting are never read for accounts.
+- **One decision.** `crates/larch-adapters/src/accounts.rs` selects the account. The process runner asks it before every vendor launch, so no launcher can skip it. A launch with no matching account is refused. It never uses another login.
+- **Excluded credentials.** The runner removes every vendor's API keys, tokens and provider settings from the child, after the launcher set its own. It refuses an argument, a home or a Claude setting that selects another sign-in. It changes no setting and signs no one out.
+- **Codex.** A private Codex home links the account's `auth.json`, so a renewed login reaches the account's own file. An API key stored there is refused.
+- **Cursor.** The child gets the account's private `HOME` and the file credential store. For each new or updated executable, larch first proves the store in two empty homes with a made-up token and a closed local port. An executable that fails is never called for work.
+- **Identity.** larch keeps digests of each login's user and workspace in its state directory, in files only the operator can read. A changed identity, or one identity under two names, is refused.
+- **Enforcement.** The `codex-exec-auth` lint rejects a vendor launch or a vendor credential variable outside these owners.
+
 ### Vendor credential preflight and the reviewer-probe cache
 
 `agent cursor-auth-preflight` runs in Rust through

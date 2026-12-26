@@ -143,6 +143,31 @@ mod cli_cost_tests {
         );
     }
 
+    /// #9834: an attempt that used nothing stays metered. It costs nothing
+    /// only at its metered price, so without one the session is unpriced.
+    #[test]
+    fn a_metered_attempt_of_no_tokens_stays_metered() {
+        let none = |model| {
+            row(&[
+                ("model", model),
+                ("billing", "metered"),
+                ("input", "0"),
+                ("cache_read", "0"),
+                ("cache_write", "0"),
+                ("cache_write_1h", "0"),
+                ("output", "0"),
+                ("reasoning", "0"),
+            ])
+        };
+        let rows = parse_usage("u", &file(&[none("gpt-0.1-unpriced")])).expect("parses");
+        assert_eq!(rows[0].billing, Billing::Metered);
+        let why = price_usage(&rows, &shipped()).expect_err("unpriced");
+        assert!(why.contains("(metered)"), "{why}");
+        let rows = parse_usage("u", &file(&[none("claude-opus-5-6")])).expect("parses");
+        let priced = price_usage(&rows, &shipped()).expect("priced");
+        assert_eq!(priced[0].cost, Amount::Known(0));
+    }
+
     /// #9455: a metered Codex call's row, as larch 58.1.2 wrote it and as
     /// larch writes it now, its input cell holding the cache writes: each
     /// token is priced once and counts once in the peak.

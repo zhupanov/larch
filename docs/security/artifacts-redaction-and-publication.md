@@ -739,6 +739,10 @@ clone is deleted. A failed call's staged files are removed and its raw output
 stays. The `.<file>.refused-<cli>` record of a refused answer holds the checker's
 words, never the answer's, and stays in the step directory.
 
+## Vendor accounts
+
+Account names, the directories of the logins, credentials, and what a vendor says about who is signed in stay out of comments, round files and run logs. larch keeps only digests of the account's name and of each identity, in its private state directory. A refusal names the vendor and the repair, never a path, a name or an address. The confirmation of a sign-in shows an address only to the operator, on the terminal.
+
 ## `/implement-epic` comments, descriptions and private logs
 
 Two public forms apply, the same on GitHub and GitLab. Applying either one

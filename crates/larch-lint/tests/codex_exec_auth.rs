@@ -86,3 +86,37 @@ fn codex_exec_auth_keeps_reasoned_suppressions_and_ignores_comments() {
         .stdout("")
         .stderr("");
 }
+
+#[test]
+fn a_launch_or_a_credential_outside_the_account_decision_is_found() {
+    let repository = TempRepo::new();
+    let source = concat!(
+        "use std::process::Command;\n",
+        "const CLI: &str = \"/opt/bin/cursor-agent\";\n",
+        "fn run() { Command::new(CLI).arg(\"-p\"); }\n",
+        "fn key() { std::env::var(\"CODEX_API_KEY\"); }\n",
+        "fn child() { give(ChildEnvironment::CursorApiKey); }\n",
+        "fn git() { Command::new(\"git\"); }\n",
+        "#[cfg(test)]\nmod tests { fn run() { Command::new(\"claude\"); } }\n",
+    );
+    repository.write("crates/example/src/bypass.rs", source.as_bytes());
+    repository.write("crates/example/tests/fixture.rs", source.as_bytes());
+    repository.write(
+        "crates/larch-core/src/vendor/auth.rs",
+        b"fn child() { give(ChildEnvironment::CursorApiKey); }\n",
+    );
+    repository.commit_all();
+
+    TempRepo::command_from(repository.path())
+        .args(["rule", "codex-exec-auth"])
+        .assert()
+        .code(1)
+        .stdout(predicate::str::contains(
+            "bypass.rs:3: vendor executable started",
+        ))
+        .stdout(predicate::str::contains("bypass.rs:4: vendor credential"))
+        .stdout(predicate::str::contains("bypass.rs:5: vendor credential"))
+        .stdout(predicate::str::contains("bypass.rs:").count(3))
+        .stdout(predicate::str::contains("fixture.rs").not())
+        .stdout(predicate::str::contains("auth.rs").not());
+}

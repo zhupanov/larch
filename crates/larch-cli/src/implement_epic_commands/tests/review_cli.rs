@@ -15,7 +15,7 @@ mod review_cli_tests {
             clone::clone_step,
             outstanding::settle,
             restricting,
-            review_cli::{CallSetup, review_cli, review_cli_verb},
+            review_cli::{CallSetup, call_environment, review_cli, review_cli_verb, under_account},
             reviewing::reviewed,
             round_files::{round_adopt, round_fetch, round_post, round_review, write_carried},
             steps,
@@ -35,7 +35,7 @@ mod review_cli_tests {
             },
             forge::{Branch, ChangeState, Comment, FailureKind, ForgeKind},
             inputs,
-            panel_pins::{PanelPins, Role},
+            panel_pins::{Cli, PanelPins, Role},
             reformat::{self, Recheck},
             rounds,
             settings::cli_limits,
@@ -51,6 +51,7 @@ mod review_cli_tests {
     use serde_json::{Value, json};
     use std::{
         collections::BTreeMap,
+        env,
         ffi::OsString,
         fs,
         os::unix::fs::PermissionsExt,
@@ -7029,5 +7030,177 @@ fi
             module_path!(),
             "each_call_has_only_its_own_clis_key",
         );
+    }
+
+    /// #9834: a login that fails midway stops the step's calls before one is
+    /// made. The same user signed in again goes on with the same
+    /// conversation; another one never does.
+    #[test]
+    fn a_login_repaired_midway_goes_on_and_another_ones_never_does() {
+        const HERE: &str = "a_login_repaired_midway_goes_on_and_another_ones_never_does";
+        let Some(home) = env::var_os("LARCH_TEST_ACCOUNT_HOME").map(PathBuf::from) else {
+            again_with_an_account(HERE);
+            return;
+        };
+        let sign_in = |who: &str| {
+            fs::write(home.join("who"), who).expect("who");
+            // Another file each time, as a new login writes.
+            fs::write(
+                home.join("codex/auth.json"),
+                format!(r#"{{"auth_mode":"chatgpt","tokens":{{"refresh_token":"{who}"}}}}"#),
+            )
+            .expect("login");
+        };
+        sign_in("ada@example.com");
+        let setup = setup(ForgeKind::GitHub);
+        fs::write(home.join("real"), setup.bin.display().to_string()).expect("the real fake");
+        let clone = setup.clone();
+        // The scratch step's setup sets some of these.
+        for name in ["HOME", "LARCH_ACCOUNT", "OPENAI_API_KEY", "PATH"] {
+            set_test_var(name, &env::var(name).expect("the child's own"));
+        }
+        let call = |round: &str| {
+            let args = setup.args(&clone, "review", round);
+            let given = call_environment();
+            assert!(!given.codex_env_key);
+            let pins = PanelPins::shipped().expect("pins");
+            let limits = cli_limits(|_| None).expect("limits");
+            let made = CallSetup {
+                pins: &pins,
+                limits: &limits,
+                environment: &given.variables,
+                codex_env_key: given.codex_env_key,
+                codex_route: given.codex_route,
+            };
+            under_account(&setup.run, &args, Cli::Codex, &given.accounts, || {
+                block_on(review_cli(
+                    setup.world.dyn_forge(),
+                    &setup.run,
+                    &args,
+                    &made,
+                    std::future::pending(),
+                ))
+            })
+        };
+        let calls = || {
+            fs::read_to_string(setup.record.with_extension("args"))
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        let first = call("1").expect("a call");
+        assert_eq!(
+            last(&first),
+            "wrote findings-1-codex.md",
+            "{:?}",
+            first.lines
+        );
+        let kept = listed(&setup.dir());
+
+        fs::write(home.join("who"), "").expect("signed out");
+        fs::write(home.join("codex/auth.json"), "{}").expect("signed out");
+        let why = call("2").expect_err("a stop");
+        assert!(why.starts_with("infrastructure: "), "{why}");
+        assert!(
+            !why.contains("ada@example") && !why.contains("work"),
+            "{why}"
+        );
+        assert_eq!(listed(&setup.dir()), kept, "nothing was lost or written");
+
+        sign_in("bob@example.com");
+        let why = call("2").expect_err("another user");
+        assert!(why.contains("identity-mismatch"), "{why}");
+        assert_eq!(calls().len(), 1, "{:?}", calls());
+
+        sign_in("ada@example.com");
+        let second = call("2").expect("a call");
+        assert_eq!(
+            last(&second),
+            "wrote findings-2-codex.md",
+            "{:?}",
+            second.lines
+        );
+        let made = calls();
+        assert_eq!(made.len(), 2, "{made:?}");
+        assert!(
+            made[1].starts_with(&format!("exec resume {THREAD} ")),
+            "{made:?}"
+        );
+        no_private_evidence(
+            &setup.run.dir,
+            &["ada@example", "bob@example", "larch.toml"],
+        );
+    }
+
+    /// Run `test` again in a process of its own whose home has one account,
+    /// `work`, with a Codex that says who is in `who`.
+    fn again_with_an_account(test: &str) {
+        let home = tempfile::tempdir().expect("home");
+        let root = fs::canonicalize(home.path()).expect("home");
+        for directory in [".config/larch", "claude", "codex", "bin"] {
+            fs::create_dir_all(root.join(directory)).expect("directory");
+        }
+        fs::write(
+            root.join(".config/larch/larch.toml"),
+            "[accounts.work]\nclaude = \"~/claude\"\ncodex = { home = \"~/codex\" }\n",
+        )
+        .expect("accounts");
+        let script = r#"#!/bin/sh
+who=$(cat 'ROOT/who')
+if [ "$1" = app-server ]; then
+  account=null
+  if [ -n "$who" ]; then account="{\"type\":\"chatgpt\",\"email\":\"$who\",\"planType\":\"pro\"}"; fi
+  echo "{\"id\":1,\"result\":{\"account\":$account}}"
+  exit 0
+fi
+exec "$(cat 'ROOT/real')/codex" "$@"
+"#
+        .replace("ROOT", &root.display().to_string());
+        let codex = root.join("bin/codex");
+        fs::write(&codex, script).expect("codex");
+        fs::set_permissions(&codex, fs::Permissions::from_mode(0o755)).expect("mode");
+        let (_, module) = module_path!().split_once("::").expect("a crate's module");
+        let mut command = std::process::Command::new(env::current_exe().expect("test")); // lint-subprocess-via-runner: ok test-only child
+        for name in [
+            "CLAUDECODE",
+            "CLAUDE_CONFIG_DIR",
+            "CODEX_HOME",
+            "XDG_STATE_HOME",
+        ] {
+            command.env_remove(name);
+        }
+        let output = command
+            .args([&format!("{module}::{test}"), "--exact"])
+            .env("HOME", &root)
+            .env("LARCH_TEST_ACCOUNT_HOME", &root)
+            .env("LARCH_ACCOUNT", "work")
+            .env("OPENAI_API_KEY", "excluded")
+            .env(
+                "PATH",
+                format!("{}:/usr/bin:/bin", root.join("bin").display()),
+            )
+            .output()
+            .expect("the test");
+        let said = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{said}");
+        assert!(said.contains(" 1 passed"), "{said}");
+    }
+
+    /// No file under `dir` holds one of `words`.
+    fn no_private_evidence(dir: &Path, words: &[&str]) {
+        let mut left = vec![dir.to_path_buf()];
+        while let Some(path) = left.pop() {
+            let kind = fs::symlink_metadata(&path).expect("entry").file_type();
+            if kind.is_dir() {
+                let entries = fs::read_dir(&path).expect("directory");
+                left.extend(entries.map(|entry| entry.expect("entry").path()));
+            } else if kind.is_file() {
+                let text = String::from_utf8_lossy(&fs::read(&path).expect("file")).into_owned();
+                for word in words {
+                    assert!(!text.contains(word), "{word} in {}", path.display());
+                }
+            }
+        }
     }
 }
