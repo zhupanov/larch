@@ -313,7 +313,9 @@ pub async fn clean_step(run: &Run, step: &str) -> Result<Vec<String>, String> {
     if !is_token(step) {
         return Err(format!("`{step}` is not a step name"));
     }
-    if let Err(why) = super::recovering::refuse(run, step) {
+    if let Err(why) =
+        super::recovering::refuse(run, step).and_then(|()| super::unfinished::refuse(run, step))
+    {
         return Ok(vec![format!("kept {step} {why}")]);
     }
     Ok(delete(run, step, find(run, step)).await)
@@ -328,7 +330,9 @@ pub async fn free_ended(run: &Run, step: &str) -> Result<Vec<String>, String> {
     if !is_token(step) {
         return Err(format!("`{step}` is not a step name"));
     }
-    if let Err(why) = super::recovering::refuse(run, step) {
+    if let Err(why) =
+        super::recovering::refuse(run, step).and_then(|()| super::unfinished::refuse(run, step))
+    {
         return Ok(vec![format!("kept {step} {why}")]);
     }
     Ok(delete(run, step, find_ended(run, step)).await)

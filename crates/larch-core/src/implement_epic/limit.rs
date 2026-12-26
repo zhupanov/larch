@@ -393,6 +393,7 @@ mod tests {
         let counted = owned(pass.counted);
         scheduler::next(Inputs {
             recovering: &[],
+            unfinished: &[],
             table,
             waiting: pass.waiting,
             running: &running,

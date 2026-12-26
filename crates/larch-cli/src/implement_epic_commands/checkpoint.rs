@@ -557,6 +557,7 @@ fn write_protocol(
 ) -> Result<(), String> {
     run.write("protocol", &format!("{protocol}\n"))?;
     if protocol == 2 {
+        run.write(super::unfinished::KEPT_HERE, "1\n")?;
         run.write(draft::PARALLEL_TSV, &draft::render_parallel(body))?;
         if let Some((_, started)) =
             blocks::read_block(body, "state").and_then(|content| blocks::read_writer(&content))
@@ -644,8 +645,11 @@ async fn compose_body(
     epic_closed: bool,
     writer: Option<&str>,
 ) -> Result<(String, Vec<String>, String), String> {
-    let mut state = durable(run)?;
     let protocol = run.protocol()?;
+    if protocol == 2 {
+        super::unfinished::persist(run)?;
+    }
+    let mut state = durable(run)?;
     if protocol == 2 {
         // The one state-block reader: marks that pair, records it can read.
         let written = blocks::read_state(body, protocol)?.map(|read| read.state);

@@ -16,6 +16,7 @@ use super::{
         CARRIED, RoundLock, listable, lock_seconds, mend_carried, write_carried, write_durable,
     },
     steps::{HANDBACK_RECORDED, check_continuation_for, skill_agent},
+    unfinished::{KEPT_HERE, stands},
 };
 use larch_core::implement_epic::{
     continuation::{Named, never_carried, trim_recorded},
@@ -437,7 +438,10 @@ fn ahead_line(
     if replayed(recorded, &digest, written) {
         return Ok(None);
     }
-    if last_checkpoint(run).is_some_and(|time| written < time) {
+    // A recording begun and not ended is of no checkpointed state (#9790).
+    let begun = file.parent().map_or(Ok(None), super::unfinished::read)?;
+    let begun = begun.is_some_and(|kept| kept.digest == digest);
+    if !begun && last_checkpoint(run).is_some_and(|time| written < time) {
         return Ok(None);
     }
     outstanding(run, step, file, bytes)
@@ -463,7 +467,11 @@ fn outstanding(
     let Some(row) = table.get(step) else {
         return Ok(None);
     };
-    if is_past(row.state) {
+    // A step past it already when its recording began waits for the rest (#9790).
+    let begun = file
+        .parent()
+        .map_or(Ok(false), |dir| stands(run, dir, row))?;
+    if is_past(row.state) && !begun {
         return Ok(None);
     }
     let checked = String::from_utf8(bytes)
@@ -556,6 +564,37 @@ fn replayed(recorded: &str, digest: &str, written: jiff::Timestamp) -> bool {
 fn is_file_of(file: &Path, digest: &str, written: jiff::Timestamp) -> bool {
     stamp(file).is_ok_and(|time| time == written)
         && fs::read(file).is_ok_and(|bytes| recording::digest(&bytes) == digest)
+}
+
+/// Whether every larch that may have recorded this very hand-back of `step`,
+/// of `digest` and last written at `written`, kept what it began (#9790):
+/// each run beside `run` that has it is marked so, and one of them, or `run`
+/// itself since its start, is where it was written.
+pub(super) fn kept_throughout(
+    run: &Run,
+    step: &str,
+    digest: &str,
+    written: jiff::Timestamp,
+) -> bool {
+    let mark = run.path(KEPT_HERE);
+    let Ok(started) = stamp(&mark) else {
+        return false;
+    };
+    let root = run.dir.parent().unwrap_or(&run.dir);
+    let mut others = file_names(root)
+        .into_iter()
+        .map(|name| root.join(name))
+        .filter(|dir| *dir != run.dir)
+        .filter(|dir| {
+            is_file_of(
+                &dir.join("steps").join(step).join("handback.md"),
+                digest,
+                written,
+            )
+        })
+        .peekable();
+    (written > started || others.peek().is_some())
+        && others.all(|dir| dir.join(KEPT_HERE).is_file())
 }
 
 /// The `ahead` or `invalid` line of the hand-back a broken session's run `old`
