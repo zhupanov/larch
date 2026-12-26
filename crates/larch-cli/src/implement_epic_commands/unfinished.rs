@@ -5,7 +5,7 @@
 use super::{
     Run,
     carrying::{is_past, kept_throughout},
-    recording::{RECORDED, StateLock, modified},
+    recording::{RECORDED, StateLock, keep_line_in, modified},
     replying::newest_owner,
     round_files::CARRIED,
     steps::HANDBACK_RECORDED,
@@ -14,12 +14,13 @@ use super::{
 };
 use larch_core::implement_epic::{
     handback::{
-        recording::{Move, digest, last_record, moves},
+        recording::{Move, RecordLine, digest, last_record, moves},
         remainder::Chosen,
-        unfinished::{Asked, Earlier, Unfinished, earlier, rows},
+        unfinished::{Asked, Earlier, LandingEffects, Unfinished, earlier, rows},
         v2::{OwnerHandbackV2, parse_owner_v2, prepare},
     },
     ops::RunLists,
+    read_optional_file,
     table::{StateTable, Step, StepKind, WaitingKind, one_line},
     timeline::{Answer, Ask, Form as _},
     waiting::question_number,
@@ -34,6 +35,9 @@ use std::{
 pub(super) const RECORDING: &str = "recording.json";
 /// The hand-back of that recording, as it was when it began.
 const HANDBACK_COPY: &str = "recording.md";
+
+/// A step's record of landings recorded whole, one line each (#9787).
+pub(super) const LANDINGS: &str = "landings.tsv";
 
 /// The run's mark that every `record` in it keeps a [`RECORDING`]: a run an
 /// earlier larch started has none.
@@ -52,7 +56,12 @@ pub(super) fn read(dir: &Path) -> Result<Option<Unfinished>, String> {
         Err(error) => return Err(format!("{}: {error}", path.display())),
     };
     let kept = Unfinished::parse(&text).map_err(|why| format!("{}: {why}", path.display()))?;
-    let receipts = fs::read_to_string(dir.join(RECORDED)).unwrap_or_default();
+    let ends = if kept.landing.is_some() {
+        LANDINGS
+    } else {
+        RECORDED
+    };
+    let receipts = fs::read_to_string(dir.join(ends)).unwrap_or_default();
     Ok((!kept.finished_by(last_record(&receipts).as_ref())).then_some(kept))
 }
 
@@ -163,6 +172,7 @@ fn partial(run: &Run, row: &Step) -> Result<Option<Partial>, String> {
         moves: moves(&handback).iter().map(Move::describe).collect(),
         whole,
         rows: vec![*start, row.clone()],
+        landing: None,
         unclear,
         question: None,
         rest: Vec::new(),
@@ -260,6 +270,9 @@ pub(super) fn resumed(
     if carried && row.is_none_or(|row| superseded(&kept, row)) {
         return Ok(None);
     }
+    if kept.landing.is_some() {
+        return refuse(run, step).map(|()| None);
+    }
     let refused = |why: &str, act: &str| {
         format!(
             "{step} has an unfinished recording of its `{}` hand-back ({}): {why}. {act}. To give the recording up instead, move {} aside: the step then stays as the state has it",
@@ -337,11 +350,120 @@ pub(super) fn begin(
         moves: moves.iter().map(Move::describe).collect(),
         whole,
         rows,
+        landing: None,
         unclear: None,
         question: None,
         rest,
     };
     save(dir, &kept, identity.text)
+}
+
+/// The step's unfinished recording of a landing, for `land-record` to go on
+/// with: the landing's output and what is still to be done with it. One
+/// carried in from an earlier run goes on from this run's state.
+///
+/// # Errors
+/// Refuses a step held for its hand-back, and a step or a copy of the output
+/// that the recording did not leave.
+pub(super) fn landing(run: &Run, step: &str) -> Result<Option<(String, LandingEffects)>, String> {
+    let dir = dir_of(run, step);
+    let Some(kept) = read(&dir)? else {
+        return Ok(None);
+    };
+    let Some(effects) = kept.landing.clone() else {
+        return refuse(run, step).map(|()| None);
+    };
+    let carried = kept.run != run.dir.display().to_string();
+    let table = run.saved_table()?;
+    let row = table.get(step);
+    if carried && row.is_none_or(|row| superseded(&kept, row)) {
+        return Ok(None);
+    }
+    let start = &kept.rows[0];
+    let known = row.is_some_and(|row| {
+        row.issue == start.issue
+            && row.mr == start.mr
+            && (kept.explains(row) || carried && row.head == start.head)
+    });
+    let copy = dir.join(HANDBACK_COPY);
+    let text = fs::read_to_string(&copy).map_err(|error| format!("{}: {error}", copy.display()))?;
+    if !known || digest(text.as_bytes()) != kept.digest {
+        return Err(format!(
+            "{step} has an unfinished recording of {} ({}): something else changed the step or {} since. Undo that change, then run land-record again. To give the recording up instead, move {} aside: the step then stays as the state has it",
+            effects.attempt,
+            kept.left(row),
+            copy.display(),
+            dir.join(RECORDING).display()
+        ));
+    }
+    Ok(Some((text, effects)))
+}
+
+/// Keep that the recording of the landing's `output` begins, or goes on with
+/// `effects`: `rows` are the step's row before it and at its end.
+///
+/// # Errors
+/// Names a file that can't be written: nothing more is recorded then.
+pub(super) fn begin_landing(
+    run: &Run,
+    output: &str,
+    verdict: &str,
+    rows: Vec<Step>,
+    effects: &LandingEffects,
+) -> Result<(), String> {
+    let mut moves = vec![format!("the state after `{verdict}`")];
+    if verdict == "review-required" {
+        moves.push("the approval row".to_owned());
+    }
+    if effects.findings.is_some() {
+        moves.push("its repair round".to_owned());
+    }
+    let dir = run.step_dir(&rows[0].name)?;
+    let kept = Unfinished {
+        run: run.dir.display().to_string(),
+        digest: digest(output.as_bytes()),
+        owner: owner(&dir, &rows[0].name),
+        verdict: verdict.to_owned(),
+        began: jiff::Timestamp::now(),
+        moves,
+        whole: true,
+        rows,
+        landing: Some(effects.clone()),
+        unclear: None,
+        question: None,
+        rest: Vec::new(),
+    };
+    save(&dir, &kept, output)
+}
+
+/// The receipt of the landing of `attempt` recorded whole.
+///
+/// # Errors
+/// Names the file when it can't be read.
+pub(super) fn landed(dir: &Path, attempt: &str) -> Result<Option<RecordLine>, String> {
+    let text = read_optional_file(&dir.join(LANDINGS))?;
+    let mut receipts = text.lines().filter_map(RecordLine::parse);
+    Ok(receipts.rfind(|line| line.path == attempt))
+}
+
+/// Write that receipt, which ends the recording.
+///
+/// # Errors
+/// Names a file that can't be written or removed.
+pub(super) fn end_landing(
+    dir: &Path,
+    attempt: &str,
+    output: &str,
+    verdict: &str,
+) -> Result<(), String> {
+    let line = RecordLine {
+        digest: digest(output.as_bytes()),
+        path: attempt.to_owned(),
+        verdict: verdict.to_owned(),
+        when: jiff::Timestamp::now(),
+    };
+    keep_line_in(&dir.join(LANDINGS), &line)?;
+    end(dir)
 }
 
 /// Keep that the recording `kept` leaves the rest of the issue to `steps`,
@@ -619,6 +741,8 @@ fn recording_digest(text: &str) -> String {
 /// One step's hold: whether it was carried in, whether only the operator's
 /// answer is waited for, and its line.
 struct Hold {
+    /// It is a landing's, not a hand-back's.
+    landing: bool,
     carried: bool,
     asked: bool,
     line: String,
@@ -639,6 +763,7 @@ fn hold(run: &Run, step: &Step) -> Result<Option<Hold>, String> {
     } else {
         return Ok(None);
     };
+    let landing = kept.landing.is_some();
     let left = match &kept.unclear {
         Some(why) => why.clone(),
         None if carried => "an earlier session's, to record from this run's state".to_owned(),
@@ -652,11 +777,18 @@ fn hold(run: &Run, step: &Step) -> Result<Option<Hold>, String> {
     let first = asked.as_ref().map_or_default(|question| {
         format!("once question {question} is answered and its answer applied, ")
     });
+    let verb = if landing {
+        let copy = dir_of(run, name).join(HANDBACK_COPY);
+        format!("land-record --step {name} --file {}", copy.display())
+    } else {
+        format!("record --step {name}")
+    };
     Ok(Some(Hold {
+        landing,
         carried,
         asked: asked.is_some(),
         line: format!(
-            "recording {name} {verdict}: {}; {first}run record --step {name}",
+            "recording {name} {verdict}: {}; {first}run {verb}",
             one_line(&left)
         ),
     }))
@@ -689,10 +821,10 @@ pub(super) fn held(run: &Run) -> Result<(Vec<String>, Vec<String>), String> {
 /// # Errors
 /// That refusal, or [`read`]'s.
 pub(super) fn refuse(run: &Run, step: &str) -> Result<(), String> {
-    refuse_but(run, step, false)
+    refuse_but(run, step, |_| false)
 }
 
-fn refuse_but(run: &Run, step: &str, carried_is_free: bool) -> Result<(), String> {
+fn refuse_but(run: &Run, step: &str, free: impl Fn(&Hold) -> bool) -> Result<(), String> {
     if run.protocol()? != 2 {
         return Ok(());
     }
@@ -701,8 +833,9 @@ fn refuse_but(run: &Run, step: &str, carried_is_free: bool) -> Result<(), String
         return Ok(());
     };
     match hold(run, row)? {
-        Some(hold) if !(hold.carried && carried_is_free) => Err(format!(
-            "step {step} is held for its hand-back: {}",
+        Some(hold) if !free(&hold) => Err(format!(
+            "step {step} is held for its {}: {}",
+            if hold.landing { "landing" } else { "hand-back" },
             hold.line
         )),
         _ => Ok(()),
@@ -728,6 +861,8 @@ pub(super) fn admit(command: &super::ImplementEpicCommand) -> Result<(), String>
         },
     };
     let review = matches!(command, C::Step(args) if args.operation == "review");
+    let record = matches!(command, C::LandRecord(_));
+    let free = |hold: &Hold| review && hold.carried || record && hold.landing;
     // A path that is no run directory is left to the verb to refuse.
-    Run::open(run).map_or(Ok(()), |run| refuse_but(&run, step, review))
+    Run::open(run).map_or(Ok(()), |run| refuse_but(&run, step, free))
 }

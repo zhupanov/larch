@@ -7,6 +7,7 @@ mod attempts_tests {
         attempts::{land, record_landing, record_reformat, reformat_check, reformat_do},
         bindings::set_test_var,
         scripted::{Formatted, claim_script},
+        steps, unfinished,
     };
     use larch_core::implement_epic::{
         ci::Conclusion,
@@ -585,6 +586,324 @@ mod attempts_tests {
             }
             settle(&world, "r1", &checked).expect("its own");
             record(&landings, "s1", &own).expect("its own");
+        }
+    }
+
+    /// The state as saved, an unfinished recording's too.
+    fn saved(world: &World) -> Step {
+        let table = StateTable::parse_for(&world.run.read("state.tsv"), 2).expect("table");
+        table.get("s1").expect("s1").clone()
+    }
+
+    fn set(world: &World, edit: impl FnOnce(&mut Step)) {
+        let mut table = world.run.table().expect("table");
+        edit(table.get_mut("s1").expect("s1"));
+        world.run.save_table(&table).expect("save");
+    }
+
+    fn next(world: &World) -> Vec<String> {
+        steps::next(&world.run).expect("next").lines
+    }
+
+    fn file(world: &World, name: &str) -> std::path::PathBuf {
+        world.run.step_dir("s1").expect("dir").join(name)
+    }
+
+    /// The first PR's CI is red from now on. The step's review was round 1.
+    fn redden(world: &World) {
+        let checks = vec![vec![check("test", Conclusion::Failure)]];
+        let lib = names(world.dyn_forge().kind()).lib;
+        world.forge.script_checks(lib, &sha(11), checks);
+    }
+
+    fn merge_all(world: &World) {
+        for number in [11, 12] {
+            let merged = pr(world, number);
+            let mut fake = world.forge.state();
+            let change = fake.changes.get_mut(&merged).expect("pr");
+            change.state = ChangeState::Merged;
+            change.merge_commit = Some(sha(number + 80));
+            drop(fake);
+        }
+    }
+
+    /// Nothing acts on `s1`, half recorded: `next` says how to go on.
+    fn held(world: &World) {
+        assert_eq!(state(world, "s1"), StepState::Agreed);
+        let lines = next(world);
+        let of_step = |line: &&String| line.split(' ').nth(1) == Some("s1");
+        let own: Vec<_> = lines.iter().filter(of_step).collect();
+        let way = "run land-record --step s1 --file ";
+        assert!(
+            matches!(own[..], [line] if line.starts_with("recording s1 ") && line.contains(way)),
+            "{lines:?}"
+        );
+        unfinished::refuse(&world.run, "s1").expect_err("held");
+    }
+
+    /// An older larch's red on the first PR, printed by its job.
+    fn older_red(world: &World) -> String {
+        let one = pr(world, 11);
+        let red = format!(
+            "head {one} {} -\nfailed test u\nred {one} failed u",
+            sha(11)
+        );
+        job(world, "s1", "land-1", &red);
+        red
+    }
+
+    #[test]
+    fn equal_heads_are_recorded_with_no_comparison() {
+        for kind in KINDS {
+            let world = stacks(kind);
+            let output = landed(&world, "s1");
+            // The first PR's branch, the second one's base, is gone.
+            for read in ["diff", "merge_base", "first_same"] {
+                world.forge.state().failing.insert(read.to_owned());
+            }
+            let lines = record(&world, "s1", &output).expect("recorded");
+            assert_eq!(lines[0], "step s1 merged");
+        }
+    }
+
+    #[test]
+    fn a_red_at_an_adopted_head_has_its_findings_there() {
+        for kind in KINDS {
+            let world = stacks(kind);
+            let (one, moved) = (pr(&world, 11), sha(99));
+            let mut fake = world.forge.state();
+            let change = fake.changes.get_mut(&one).expect("pr");
+            change.state = ChangeState::Merged;
+            change.head.clone_from(&moved);
+            change.merge_commit = Some(sha(98));
+            change.base_commit = Some(sha(1));
+            fake.trees.insert(sha(11), "reviewed".to_owned());
+            fake.trees.insert(moved.clone(), "reviewed".to_owned());
+            drop(fake);
+            let (two, merged) = (pr(&world, 12), sha(98));
+            let red = format!(
+                "head {one} {moved} {merged}\nhead {two} {} -\nfailed test u\nred {two} failed u",
+                sha(12)
+            );
+            job(&world, "s1", "land-1", &red);
+            record(&world, "s1", &red).expect("red");
+            let text = fs::read_to_string(file(&world, "findings-2.md")).expect("findings");
+            let heads = format!("heads: {moved},{}", sha(12));
+            assert!(text.lines().any(|line| line == heads), "{text}");
+            assert_eq!(saved(&world).head, [moved, sha(12)]);
+        }
+    }
+
+    #[test]
+    fn an_interrupted_red_is_one_red_and_one_round() {
+        for kind in KINDS {
+            for red in [true, false] {
+                let world = stacks(kind);
+                if red {
+                    redden(&world);
+                } else {
+                    let two = pr(&world, 11);
+                    let changes = &mut world.forge.state().changes;
+                    changes.get_mut(&two).expect("pr").mergeable = Mergeability::Conflict;
+                }
+                let output = landed(&world, "s1");
+                fs::create_dir(file(&world, "fix-round")).expect("cut");
+                for _ in 0..2 {
+                    record(&world, "s1", &output).expect_err("cut");
+                    assert_eq!(saved(&world).red_after, u32::from(red));
+                    held(&world);
+                }
+                fs::remove_dir(file(&world, "fix-round")).expect("uncut");
+                let halves = ["recording.json", "recording.md"];
+                let kept = halves.map(|name| fs::read(file(&world, name)).expect(name));
+                let other = output.replace("test", "other") + " more";
+                record(&world, "s1", &other).expect_err("another output");
+                let why = if red { "red" } else { "conflict" };
+                // Cut off before the round it kept was reserved, then before
+                // its receipt.
+                for undone in [["round-2", "findings-2.md"], ["landings.tsv", "fix-round"]] {
+                    for name in undone {
+                        fs::remove_file(file(&world, name)).expect(name);
+                    }
+                    for (name, bytes) in halves.iter().zip(&kept) {
+                        fs::write(file(&world, name), bytes).expect("half");
+                    }
+                    assert_eq!(
+                        record(&world, "s1", &output).expect("resumed"),
+                        [
+                            "step s1 review".to_owned(),
+                            "findings s1 findings-2.md".to_owned(),
+                            format!("owner s1 why={why}")
+                        ]
+                    );
+                }
+                assert_eq!(saved(&world).red_after, u32::from(red));
+                assert!(!file(&world, "round-3").exists());
+                let marked = fs::read_to_string(file(&world, "fix-round")).expect("fix-round");
+                assert_eq!(marked, "2\n");
+                assert!(!file(&world, "recording.json").exists());
+                let before = world.run.read("state.tsv");
+                let again = record(&world, "s1", &output).expect("replay");
+                assert!(matches!(&again[..], [line] if line.starts_with("replay s1: ")));
+                assert_eq!(world.run.read("state.tsv"), before);
+                // The next landing ends the same way: it is another one.
+                set(&world, |step| step.state = StepState::Agreed);
+                fs::remove_file(file(&world, "findings-2.md")).expect("settled");
+                let second = landed(&world, "s1");
+                assert_eq!(second.lines().last(), output.lines().last());
+                record(&world, "s1", &second).expect("second");
+                assert_eq!(saved(&world).red_after, 2 * u32::from(red));
+                assert!(file(&world, "findings-3.md").exists());
+            }
+        }
+    }
+
+    #[test]
+    fn a_later_session_goes_on_with_a_red_half_recorded() {
+        for kind in KINDS {
+            let world = stacks(kind);
+            redden(&world);
+            let start = world.run.read("state.tsv");
+            let output = landed(&world, "s1");
+            fs::create_dir(file(&world, "fix-round")).expect("cut");
+            record(&world, "s1", &output).expect_err("cut");
+            fs::remove_dir(file(&world, "fix-round")).expect("uncut");
+            // The checkpoint published the step as it was before.
+            let half = file(&world, "recording.json");
+            let here = world.run.dir.display().to_string();
+            let text = fs::read_to_string(&half).expect("half");
+            fs::write(&half, text.replace(&here, "/earlier")).expect("carried");
+            fs::write(world.run.dir.join("state.tsv"), start).expect("state");
+            held(&world);
+            let copy = fs::read_to_string(file(&world, "recording.md")).expect("copy");
+            let lines = record(&world, "s1", &copy).expect("resumed");
+            assert_eq!(lines.last().expect("line"), "owner s1 why=red");
+            assert_eq!(saved(&world).red_after, 1);
+            assert!(file(&world, "findings-2.md").exists());
+            assert!(!file(&world, "round-3").exists());
+        }
+    }
+
+    #[test]
+    fn a_withdrawn_lift_holds_the_step_and_asks_for_no_approval() {
+        for kind in KINDS {
+            for (why, asked) in [
+                ("lift withdrawn: a new commit", false),
+                ("lift not carried: x", true),
+                ("a review", true),
+            ] {
+                let world = stacks(kind);
+                let one = pr(&world, 11);
+                let output = format!("head {one} {} -\nreview-required {one} {why}", sha(11));
+                job(&world, "s1", "land-1", &output);
+                let lines = record(&world, "s1", &output).expect("recorded");
+                let line = asked.then(|| format!("approval {one}"));
+                assert_eq!(lines, Vec::from_iter(line));
+                let rows = world.run.waiting().expect("waiting");
+                assert!(matches!(&rows[..], [row] if row.reference == one && row.why == why));
+                let again = record(&world, "s1", &output).expect("replay");
+                assert!(again.len() == 1 && again[0].starts_with("replay "));
+                assert_eq!(world.run.waiting().expect("waiting"), rows);
+            }
+        }
+    }
+
+    #[test]
+    fn an_older_larchs_partial_red_goes_on_or_is_asked_about() {
+        for kind in KINDS {
+            // It counted the red, and reserved its round.
+            let world = stacks(kind);
+            let red = older_red(&world);
+            set(&world, |step| {
+                step.red_after = 1;
+                step.state = StepState::Review;
+            });
+            fs::write(file(&world, "round-2"), "2026-01-01T00:00:00Z\t-\n").expect("round");
+            let lines = record(&world, "s1", &red).expect("resumed");
+            assert_eq!(lines[1], "findings s1 findings-2.md");
+            assert_eq!(saved(&world).red_after, 1);
+            assert!(!file(&world, "round-3").exists());
+
+            // It got to the end: its receipt is what it left.
+            fs::remove_file(file(&world, "landings.tsv")).expect("no receipt");
+            let lines = record(&world, "s1", &red).expect("whole");
+            assert!(lines.len() == 1 && lines[0].starts_with("replay s1: an earlier larch"));
+
+            // Whether it counted the red can't be told.
+            let world = stacks(kind);
+            let red = older_red(&world);
+            set(&world, |step| step.red_after = 1);
+            for _ in 0..2 {
+                let why = refused(&world, &red);
+                assert!(why.contains("Is this red counted?"), "{why}");
+                assert_eq!(world.run.waiting().expect("waiting").len(), 1);
+                assert!(!file(&world, "round-2").exists());
+            }
+        }
+    }
+
+    #[test]
+    fn a_result_lost_after_the_merge_is_read_from_the_forge() {
+        for kind in KINDS {
+            let world = stacks(kind);
+            landed(&world, "s1");
+            let calls = world.forge.state().calls.clone();
+            let lines = record(&world, "s1", "").expect("reconciled");
+            assert_eq!(lines[0], "step s1 merged");
+            assert_eq!(world.forge.state().calls, calls, "no second merge");
+            let again = record(&world, "s1", "error: x").expect("replay");
+            assert!(again.len() == 1 && again[0].starts_with("replay "));
+        }
+    }
+
+    #[test]
+    fn a_landing_with_no_result_blocks_with_its_cause() {
+        for kind in KINDS {
+            let world = stacks(kind);
+            // No landing of the step ran.
+            refused(&world, "error: x");
+            let (forge, workspace) = (world.dyn_forge(), FakeWorkspace::default());
+            world.forge.state().failing.insert("read_change".to_owned());
+            let died = land(forge, &world.pace, &world.run, &workspace, "s1", None);
+            let why = block_on(died).expect_err("no result");
+            world.forge.state().failing.clear();
+            let cause = |want: &str| {
+                let before = world.run.read("state.tsv");
+                let lines = record(&world, "s1", &why).expect("blocked");
+                assert!(
+                    matches!(&lines[..], [line] if line.starts_with("blocked s1 its landing has no result: ") && line.contains(want)),
+                    "{want}: {lines:?}"
+                );
+                assert_eq!(world.run.read("state.tsv"), before);
+                assert!(next(&world).contains(&"land s1".to_owned()), "land again");
+            };
+            cause("#11 is open, not merged: land again".trim_start_matches("#11 "));
+            fs::write(file(&world, "merge-sent.tsv"), "x").expect("sent");
+            cause("is still to be checked");
+            fs::remove_file(file(&world, "merge-sent.tsv")).expect("sent");
+            world.forge.state().failing.insert("read_change".to_owned());
+            cause("can't be read");
+            world.forge.state().failing.clear();
+            merge_all(&world);
+            let one = pr(&world, 11);
+            let moved = |head: String| {
+                let mut fake = world.forge.state();
+                fake.trees.insert(sha(11), "reviewed".to_owned());
+                fake.trees.insert(sha(99), "other".to_owned());
+                let change = fake.changes.get_mut(&one).expect("pr");
+                change.base_commit = Some(sha(1));
+                change.head = head;
+                drop(fake);
+            };
+            moved(sha(99));
+            cause(&format!("not at {}", sha(11)));
+            moved(sha(11));
+            let lock = format!("{} s1 of {}\n", std::process::id(), world.run.epic());
+            fs::write(file(&world, "landing.lock"), lock).expect("lock");
+            cause("still runs");
+            fs::remove_file(file(&world, "landing.lock")).expect("unlock");
+            let lines = record(&world, "s1", &why).expect("reconciled");
+            assert_eq!(lines[0], "step s1 merged");
         }
     }
 }

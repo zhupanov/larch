@@ -8,7 +8,8 @@ use super::{
     Run,
     binding::Pace,
     bindings,
-    landing::{Given, land_given, record_landing_checked},
+    landing::{Given, land_given, landing_effects, record_landing_checked},
+    landing_left::{Left, begun_earlier, reconciled, replayed},
     locks,
     recording::CheckedResult,
     round_files::write_durable,
@@ -16,6 +17,7 @@ use super::{
         ScriptClaim, Workspace, from_project, merge_base, reformat_branch, reformat_make,
         reformat_recheck, reformat_settle_checked,
     },
+    unfinished,
 };
 use crate::bgjob_commands::ENV_JOB;
 use larch_core::implement_epic::{
@@ -23,7 +25,7 @@ use larch_core::implement_epic::{
     forge::{ChangeState, RunForge},
     is_token, landing, last_line, read_dir_optional, read_optional,
     reformat::{self, MrLine},
-    table::{Step, StepKind, project_of},
+    table::{Step, StepKind, one_line, project_of},
 };
 use std::{
     fs,
@@ -88,12 +90,17 @@ fn numbers(dir: &Path) -> Result<Vec<u32>, String> {
     Ok(numbers)
 }
 
-fn save(step_dir: &Path, attempt: &Attempt) -> Result<(), String> {
+/// The attempt's file in the step's directory.
+fn record_file(attempt: &Attempt) -> String {
     let number = attempt.id.split('.').next().unwrap_or_default();
+    format!("{DIR}/{number}.json")
+}
+
+fn save(step_dir: &Path, attempt: &Attempt) -> Result<(), String> {
     let text = serde_json::to_string(attempt).map_err(|error| error.to_string())?;
     write_durable(
         step_dir,
-        &format!("{DIR}/{number}.json"),
+        &record_file(attempt),
         format!("{text}\n").as_bytes(),
         None,
     )
@@ -265,6 +272,30 @@ pub async fn reformat_check(
     run_attempt(&dir, held, attempt, work).await
 }
 
+/// The attempts of this run in the step's directory, the newest first.
+fn kept(run: &Run, name: &str) -> Result<impl Iterator<Item = Result<Attempt, String>>, String> {
+    let dir = run.step_dir(name)?.join(DIR);
+    let run_name = run_name(run);
+    let read = move |number: u32| {
+        let path = dir.join(format!("{number}.json"));
+        let text = read_optional(&path)?.unwrap_or_default();
+        serde_json::from_str::<Attempt>(&text)
+            .map_err(|_| format!("{} is no whole attempt: {AGAIN}", path.display()))
+    };
+    let numbers = numbers(&run.step_dir(name)?.join(DIR))?;
+    // A former session's attempts came with the step's files.
+    Ok(numbers.into_iter().rev().map(read).filter(move |attempt| {
+        attempt
+            .as_ref()
+            .map_or(true, |attempt| attempt.run == run_name)
+    }))
+}
+
+/// One that yielded to a running job leaves that job's current.
+fn yielded(attempt: &Attempt) -> bool {
+    attempt.end.as_ref().is_some_and(|end| end.yielded)
+}
+
 /// The step's attempt whose result `output` is, still its current one; `None`
 /// for the output of an older larch, in a step with no attempt of this run.
 fn attempt_of(
@@ -273,25 +304,15 @@ fn attempt_of(
     verbs: &[AttemptVerb],
     output: &str,
 ) -> Result<Option<Attempt>, String> {
-    let dir = run.step_dir(name)?.join(DIR);
-    let run_name = run_name(run);
     let given = named(output)?;
     let mut current = None;
-    for number in numbers(&dir)?.iter().rev() {
-        let path = dir.join(format!("{number}.json"));
-        let text = read_optional(&path)?.unwrap_or_default();
-        let attempt: Attempt = serde_json::from_str(&text)
-            .map_err(|_| format!("{} is no whole attempt: {AGAIN}", path.display()))?;
-        // A former session's attempts came with the step's files.
-        if attempt.run != run_name {
-            continue;
-        }
+    for attempt in kept(run, name)? {
+        let attempt = attempt?;
         if given == Some(format!("{} {}", attempt.step, attempt.id).as_str()) {
-            attempt.owns(&run_name, verbs, output)?;
+            attempt.owns(&run_name(run), verbs, output)?;
             return Ok(Some(attempt));
         }
-        // One that yielded to a running job leaves that job's current.
-        if attempt.end.as_ref().is_none_or(|end| !end.yielded) {
+        if !yielded(&attempt) {
             current = Some(attempt);
             break;
         }
@@ -309,14 +330,13 @@ fn attempt_of(
 }
 
 /// The way on from a result that is not the current attempt's.
-const AGAIN: &str = "record the current attempt's own output, or run the command again, which takes up a merge already sent and a PR already made";
+pub(super) const AGAIN: &str = "record the current attempt's own output, or run the command again, which takes up a merge already sent and a PR already made";
 
-/// The verb of the job of an older larch that printed `output`: one of the
-/// step's own finished jobs, and the newest of its landings and reformats.
+/// The newest of the step's jobs that landed or reformatted.
 ///
 /// # Errors
 /// A job's file that can't be read.
-fn older_job(run: &Run, name: &str, output: &str) -> Result<Option<AttemptVerb>, String> {
+fn newest_job(run: &Run, name: &str) -> Result<Option<(AttemptVerb, String)>, String> {
     let dir = run.step_dir(name)?.join("bgjob");
     let Some(entries) = read_dir_optional(&dir)? else {
         return Ok(None);
@@ -339,14 +359,56 @@ fn older_job(run: &Run, name: &str, output: &str) -> Result<Option<AttemptVerb>,
             newest = newest.max(Some((started, job.to_owned())));
         }
     }
-    let Some((_, job)) = newest else {
+    Ok(newest.and_then(|(_, job)| Some((AttemptVerb::of_job(&job)?, job))))
+}
+
+/// The job of an older larch that printed `output`, and its verb: the
+/// [`newest_job`], finished.
+///
+/// # Errors
+/// A job's file that can't be read.
+fn older_job(run: &Run, name: &str, output: &str) -> Result<Option<(AttemptVerb, String)>, String> {
+    let Some((verb, job)) = newest_job(run, name)? else {
         return Ok(None);
     };
+    let dir = run.step_dir(name)?.join("bgjob");
     let read = |end: &str| read_optional(&dir.join(format!("{job}.{end}")));
     let ended = read("result.env")?.unwrap_or_default();
     let own = ended.lines().any(|line| line == "BGJOB_RC=0")
         && read("stdout.log")?.is_some_and(|text| digest(&text) == digest(output));
-    Ok(AttemptVerb::of_job(&job).filter(|_| own))
+    Ok(own.then_some((verb, job)))
+}
+
+/// The step's current landing, for an output with no landing line: its
+/// attempt, or the job of an older larch.
+fn current_landing(
+    run: &Run,
+    name: &str,
+    output: &str,
+) -> Result<(Option<Attempt>, Option<String>), String> {
+    let current = kept(run, name)?.find(|attempt| !attempt.as_ref().is_ok_and(yielded));
+    let given = named(output)?;
+    let job = match &current {
+        Some(Err(why)) => return Err(why.clone()),
+        Some(Ok(attempt)) if attempt.verb == AttemptVerb::Land => {
+            let own = format!("{} {}", attempt.step, attempt.id);
+            // One that has its result, and is named here, is given changed.
+            if given.is_none_or(|given| given == own && attempt.end.is_none()) {
+                return Ok((Some(attempt.clone()), Some(attempt.job.clone())));
+            }
+            None
+        }
+        Some(Ok(_)) => None,
+        None => newest_job(run, name)?
+            .filter(|(verb, _)| *verb == AttemptVerb::Land && given.is_none())
+            .map(|(_, job)| job),
+    };
+    if job.is_none() {
+        return Err(format!(
+            "the output ends in no landing line, and is not of the step's current landing: {AGAIN}"
+        ));
+    }
+    Ok((None, job))
 }
 
 /// Keep that `attempt`'s result was taken, before the step changes, so the
@@ -364,8 +426,70 @@ fn accept(run: &Run, attempt: Option<&Attempt>) -> Result<(), String> {
     }
 }
 
+/// The landing `output` is of: its attempt, `None` for an older larch's, and
+/// its job. One that `ended` with a landing line is that very result.
+fn landing_of(
+    run: &Run,
+    name: &str,
+    output: &str,
+    ended: bool,
+) -> Result<(Option<Attempt>, String), String> {
+    let refused = |why: String| format!("the landing of {name} is not recorded: {why}");
+    let (attempt, job) = if ended {
+        let attempt = attempt_of(run, name, &[AttemptVerb::Land], output)?;
+        // Shown to be a landing's before any check quotes it.
+        let job = match &attempt {
+            Some(attempt) => Some(attempt.job.clone()),
+            None => older_job(run, name, output)?
+                .filter(|(verb, _)| *verb == AttemptVerb::Land)
+                .map(|(_, job)| job),
+        };
+        (attempt, job)
+    } else if run.protocol()? == 2 {
+        current_landing(run, name, output).map_err(refused)?
+    } else {
+        return Err(refused("the output ends in no landing line".to_owned()));
+    };
+    let job = job.ok_or_else(|| refused(format!("no job of the step printed it: {AGAIN}")))?;
+    Ok((attempt, job))
+}
+
+/// Check that the forge shows the PRs of a success merged as the output's
+/// `head` lines say, and those of an older larch's landing at its heads.
+async fn still_shown(
+    forge: &dyn RunForge,
+    name: &str,
+    output: &str,
+    landed: Vec<(&str, &str, &str)>,
+    older: bool,
+) -> Result<(), String> {
+    let success = ["merged", "already-merged"]
+        .iter()
+        .any(|word| last_line(output) == format!("{word} {name}"));
+    for (pr, head, commit) in landed.into_iter().filter(|_| success || older) {
+        let change = forge
+            .read_change(pr)
+            .await
+            .map_err(|error| error.to_string())?;
+        let merged = change.state == ChangeState::Merged
+            && (commit == "-" || change.merge_commit.as_deref() == Some(commit));
+        if change.head != head || success && !merged {
+            return Err(format!(
+                "the forge doesn't show {pr} {} at {} as {}: {AGAIN}",
+                if success { "merged" } else { "still" },
+                shown(head),
+                shown(commit)
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// `land-record`: record a landing's output once it is the result of the
-/// step's current landing, on the step's own PRs and heads.
+/// step's current landing, on the step's own PRs and heads. A recording begun
+/// goes on from what it kept, one made whole is only named, and an output
+/// with no landing line is of a landing that broke off: the forge says
+/// whether it merged (#9787).
 ///
 /// # Errors
 /// An output of another attempt, or one that doesn't fit the step or the
@@ -379,13 +503,47 @@ pub async fn record_landing(
 ) -> Result<Vec<String>, String> {
     let _held = hold(pace, run, name).await?;
     let step = step_of(run, name)?;
-    let attempt = attempt_of(run, name, &[AttemptVerb::Land], output)?;
     let refused = |why: String| format!("the landing of {name} is not recorded: {why}");
-    // Shown to be a landing's before any check quotes it.
-    let older = attempt.is_none();
-    if older && older_job(run, name, output)? != Some(AttemptVerb::Land) {
-        return Err(refused(format!("no job of the step printed it: {AGAIN}")));
+    let ended = landing::Outcome::parse(last_line(output)).is_some();
+    if let Some((copy, effects)) = unfinished::landing(run, name)? {
+        if ended && digest(output) != digest(&copy) {
+            return Err(refused(format!(
+                "the recording of {} is unfinished: record its output, or run what `next` prints for the step",
+                effects.attempt
+            )));
+        }
+        let checked = CheckedResult {
+            step: &step,
+            output: &copy,
+            accept: &|| Ok(()),
+        };
+        return record_landing_checked(forge, run, checked, effects).await;
     }
+    let (attempt, job) = landing_of(run, name, output, ended)?;
+    let older = attempt.is_none();
+    // An older larch names no attempt; its job's name may come again in a later run.
+    let identity = attempt.as_ref().map_or_else(
+        || format!("job {job} of {}", run_name(run)),
+        ToString::to_string,
+    );
+    if let Some(lines) = replayed(run, name, &identity)? {
+        return Ok(lines);
+    }
+    let made;
+    let output = if ended {
+        output
+    } else {
+        match reconciled(forge, run, &step, &job).await? {
+            Ok(output) => made = output,
+            Err(cause) => {
+                return Ok(vec![format!(
+                    "blocked {name} its landing has no result: {}",
+                    one_line(&cause)
+                )]);
+            }
+        }
+        &made
+    };
     let prs = attempt.as_ref().map_or(&step.mr, |attempt| &attempt.prs);
     let landed = landing::check_output(name, prs, output).map_err(refused)?;
     if let Some(attempt) = &attempt {
@@ -408,31 +566,32 @@ pub async fn record_landing(
             )));
         }
     }
-    let success = ["merged", "already-merged"]
-        .iter()
-        .any(|word| last_line(output) == format!("{word} {name}"));
-    for (pr, head, commit) in landed.into_iter().filter(|_| success || older) {
-        let change = forge
-            .read_change(pr)
-            .await
-            .map_err(|error| error.to_string())?;
-        let merged = change.state == ChangeState::Merged
-            && (commit == "-" || change.merge_commit.as_deref() == Some(commit));
-        if change.head != head || success && !merged {
-            return Err(refused(format!(
-                "the forge doesn't show {pr} {} at {} as {}: {AGAIN}",
-                if success { "merged" } else { "still" },
-                shown(head),
-                shown(commit)
-            )));
+    still_shown(forge, name, output, landed, older)
+        .await
+        .map_err(refused)?;
+    let v2 = run.protocol()? == 2;
+    let mut effects = landing_effects(forge, run, &step, output, &identity).await?;
+    // Only a larch that kept no recording marks an attempt of protocol 2 taken.
+    if v2 && (older || attempt.as_ref().is_some_and(|attempt| attempt.accepted)) {
+        let ended_at = attempt
+            .as_ref()
+            .map_or_else(|| format!("bgjob/{job}.result.env"), record_file);
+        match begun_earlier(run, &step, output, &ended_at, &mut effects)? {
+            Left::Whole(lines) => return Ok(lines),
+            Left::Rest => {}
         }
     }
     let checked = CheckedResult {
         step: &step,
         output,
-        accept: &|| accept(run, attempt.as_ref()),
+        accept: &|| {
+            if v2 {
+                return Ok(());
+            }
+            accept(run, attempt.as_ref())
+        },
     };
-    record_landing_checked(forge, run, checked).await
+    record_landing_checked(forge, run, checked, effects).await
 }
 
 /// `reformat-record`: record a reformat's output once it is the result of the
@@ -455,6 +614,7 @@ pub async fn record_reformat(
     let verb = match &attempt {
         Some(attempt) => attempt.verb,
         None => older_job(run, name, output)?
+            .map(|(verb, _)| verb)
             .filter(|verb| verbs.contains(verb))
             .ok_or_else(|| refused(format!("no job of the step printed it: {AGAIN}")))?,
     };

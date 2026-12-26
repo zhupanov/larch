@@ -439,34 +439,42 @@ pub(super) async fn fetch_step(
     fetch(forge, run, &context).await
 }
 
-/// Reserve the next round by creating `round-<n>` exclusively, under the
-/// round lock; a number already taken gives the next.
-fn reserve(context: &Context) -> Result<u32, String> {
+/// The step's next round number.
+fn next_number(context: &Context) -> u32 {
     let names = file_names(&context.dir);
-    let mut number = rounds::next_round_any(names.iter().map(String::as_str));
-    loop {
-        let path = context.dir.join(format!("round-{number}"));
-        match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-        {
-            Ok(mut file) => {
-                let prs = if context.prs.is_empty() {
-                    "-".to_owned()
-                } else {
-                    context.prs.join(",")
-                };
-                writeln!(file, "{}\t{prs}", utc_now())
-                    .map_err(|error| format!("{}: {error}", path.display()))?;
-                return Ok(number);
-            }
-            Err(error) if error.kind() == ErrorKind::AlreadyExists => {
-                number = number.saturating_add(1);
-            }
-            Err(error) => return Err(format!("{}: {error}", path.display())),
-        }
+    rounds::next_round_any(names.iter().map(String::as_str))
+}
+
+/// Create `round-<n>` exclusively, under the round lock; `false` when it is
+/// there already.
+fn place(context: &Context, number: u32) -> Result<bool, String> {
+    let path = context.dir.join(format!("round-{number}"));
+    let failed = |error: std::io::Error| format!("{}: {error}", path.display());
+    let mut file = match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => return Ok(false),
+        Err(error) => return Err(failed(error)),
+    };
+    let prs = if context.prs.is_empty() {
+        "-".to_owned()
+    } else {
+        context.prs.join(",")
+    };
+    writeln!(file, "{}\t{prs}", utc_now()).map_err(failed)?;
+    Ok(true)
+}
+
+/// Reserve the next round; a number already taken gives the next.
+fn reserve(context: &Context) -> Result<u32, String> {
+    let mut number = next_number(context);
+    while !place(context, number)? {
+        number = number.saturating_add(1);
     }
+    Ok(number)
 }
 
 /// The review rounds that count toward the step's cap, from the step
@@ -650,15 +658,27 @@ pub fn round(args: &RoundArgs) -> Verb {
     Ok(Outcome::ok(lines))
 }
 
-/// Reserve a step's next round under its round lock, as `round` does under
-/// protocol 2, with no fetch: `land-record`'s round after agreement (#9195).
+/// Reserve a step's next round under its round lock, as `round` does, with no
+/// fetch: `land-record`'s round after agreement (#9195). `keep` has the number
+/// before it is taken, and a run again gives it as `kept`, so an interrupted
+/// reservation is completed and never made twice (#9787).
 ///
 /// # Errors
 /// Names an unknown step, a lock not taken, or a reservation not written.
-pub(super) fn reserve_round(run: &Run, step: &str) -> Result<u32, String> {
+pub(super) fn reserve_kept(
+    run: &Run,
+    step: &str,
+    kept: Option<u32>,
+    keep: impl FnOnce(u32) -> Result<(), String>,
+) -> Result<u32, String> {
     let context = Context::new(run, step, &[])?;
     let _lock = RoundLock::take(&context.dir, &format!("round of {step}"), lock_seconds()?)?;
-    reserve(&context)
+    let number = kept.unwrap_or_else(|| next_number(&context));
+    if kept.is_none() {
+        keep(number)?;
+    }
+    place(&context, number)?;
+    Ok(number)
 }
 
 /// Refuse a further round while a post of the step's is not confirmed (#9525).

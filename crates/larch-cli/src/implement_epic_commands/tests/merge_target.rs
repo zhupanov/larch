@@ -5,11 +5,11 @@
 mod merge_target_tests {
     use super::super::{World, block_on, lines, names};
     use crate::implement_epic_commands::{
-        MergeTargetArgs, RoundArgs, Verb,
+        MergeTargetArgs, RoundArgs, Run, Verb,
         checks::{self, ChecksArgs},
         landing::record_landing,
         merge_target::merge_target_verb,
-        round_files::{reserve_round, round},
+        round_files::{reserve_kept, round},
     };
     use clap::Parser;
     use larch_core::implement_epic::{
@@ -25,6 +25,10 @@ mod merge_target_tests {
     const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
     const TABLE: &str = "# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n| b | 2 |\n";
     const SOURCE: &str = "fn a() {}\n// one\n";
+
+    fn reserve_round(run: &Run, step: &str) -> Result<u32, String> {
+        reserve_kept(run, step, None, |_| Ok(()))
+    }
 
     fn git(dir: &Path, args: &[&str]) -> String {
         let output = Command::new("git") // lint-subprocess-via-runner: ok test-only helper builds throwaway git repositories; the shared runner is product-only
