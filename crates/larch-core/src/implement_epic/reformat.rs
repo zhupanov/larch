@@ -411,7 +411,7 @@ impl Recheck {
             return None;
         };
         // Only `-` says that no path differs.
-        if paths.split(',').any(str::is_empty) {
+        if paths.split(',').any(|path| path.trim().is_empty()) {
             return None;
         }
         Some(Self {
@@ -612,12 +612,14 @@ mod tests {
         for cut in [first + 1, first + 2, first + 4, first + 5, older.len() - 1] {
             assert_eq!(Recheck::parse(&older[..cut]), None, "{}", &older[..cut]);
         }
-        // A whole line whose paths field is empty, or lists an empty path.
+        // A whole line whose paths field is empty or blank, or lists such a path.
         let (body, _) = older.rsplit_once(" b,c ").expect("paths");
         for (paths, whole) in [
             ("-", true),
             ("b", true),
             ("", false),
+            ("\t", false),
+            ("b,\t", false),
             (",", false),
             ("b,", false),
         ] {
