@@ -1381,7 +1381,8 @@ title and body part after capping, sanitizing, and splitting. It writes every
 body file and reads all of them back once the last is written, before the first
 issue is created. A flagged unit, a combine answer that cannot be read, or a
 batch whose items are not its records holds the whole pass, because its sources
-are unknown. A sidecar that exists and cannot be read files nothing.
+are unknown. A flagged combine answer is kept with the batch it was made from,
+since it may omit a record. A sidecar that exists and cannot be read files nothing.
 
 To finish after private disposition, remove each disposed record from the
 accepted file, since a flagged record left there returns to the sidecar on the

@@ -378,8 +378,12 @@ pub fn materialize_manifest(arguments: &[OsString]) -> ExitCode {
 
 /// Read the per-run cap, refusing every spelling that is not a positive count.
 pub fn issue_cap_value() -> Result<usize, String> {
-    let raw = env::var("OOS_ISSUES_PER_RUN_CAP").unwrap_or_else(|_missing| "1".to_owned());
-    parse_conflict_cap(&raw)
+    issue_cap_from(env::var("OOS_ISSUES_PER_RUN_CAP").ok().as_deref())
+}
+
+/// Resolve the per-run cap from the knob's value, or from its absence.
+pub fn issue_cap_from(raw: Option<&str>) -> Result<usize, String> {
+    parse_conflict_cap(raw.unwrap_or("1"))
         .ok_or_else(|| "OOS_ISSUES_PER_RUN_CAP must be a positive integer".to_owned())
 }
 
@@ -1495,7 +1499,7 @@ mod tests {
 
     #[test]
     fn the_default_cap_knob_is_one_and_refuses_every_other_spelling() {
-        assert_eq!(super::issue_cap_value(), Ok(1));
+        assert_eq!(super::issue_cap_from(None), Ok(1));
     }
 
     #[test]

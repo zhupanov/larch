@@ -235,12 +235,31 @@ pub struct AcceptedSource<'a> {
 /// Return every stable id one accepted record answers for.
 ///
 /// A synthetic recovery record is renumbered, so it answers for the ids it
-/// records and not for its heading.
+/// records and not for its heading. It may record none.
 fn record_stable_ids(title: &str, body: &str, source_key: &str) -> Vec<String> {
-    if body.lines().nth(1) == Some(RECOVERY_DESCRIPTION) {
-        return stable_id_lines(body);
-    }
-    vec![stable_identifier(title, body, source_key)]
+    recovered_stable_ids(body).unwrap_or_else(|| vec![stable_identifier(title, body, source_key)])
+}
+
+/// Return the ids a synthetic recovery record names, or `None` for any other.
+///
+/// Prose can quote the recovery description, so only a record that is exactly
+/// what [`recovery_fields`] renders for its one filed URL and its ids is one.
+fn recovered_stable_ids(body: &str) -> Option<Vec<String>> {
+    let (_heading, fields) = body.split_once('\n')?;
+    let [url] = <[String; 1]>::try_from(filed_url_fields(body)).ok()?;
+    let ids = stable_id_lines(fields);
+    (fields.trim_end() == recovery_fields(&url, &ids)).then_some(ids)
+}
+
+/// Render the fields of one synthetic recovery record.
+fn recovery_fields(url: &str, stable_ids: &[String]) -> String {
+    let mut lines = vec![
+        RECOVERY_DESCRIPTION.to_owned(),
+        format!("- **Filed URL**: {url}"),
+    ];
+    lines.extend(stable_ids.iter().map(|id| format!("- **Stable ID**: {id}")));
+    lines.push("- **Phase**: implement".to_owned());
+    lines.join("\n")
 }
 
 /// Return the value of every `Stable ID` line of `text`.
@@ -580,6 +599,8 @@ pub fn split_persisted_matches(
 ///
 /// Sentinel evidence outlives the artifacts it came from, so a resumed run in
 /// a pruned session directory still has blocks to bind its recovered URLs to.
+/// Evidence that names no source id stays without one: an invented id could
+/// cover a record that was lost.
 #[must_use]
 pub fn render_recovery_evidence(filed: &[FiledIssue]) -> String {
     filed
@@ -592,19 +613,8 @@ pub fn render_recovery_evidence(filed: &[FiledIssue]) -> String {
             } else {
                 issue.title.clone()
             };
-            let mut stable_ids = recorded_stable_ids(issue);
-            if stable_ids.is_empty() {
-                stable_ids.push(format!("OOS_{index}"));
-            }
-            format!(
-                "### OOS_{index}: {title}\n\
-                 {RECOVERY_DESCRIPTION}\n\
-                 - **Filed URL**: {url}\n\
-                 - **Stable ID**: {stable_ids}\n\
-                 - **Phase**: implement\n",
-                url = issue.url,
-                stable_ids = stable_ids.join("\n- **Stable ID**: "),
-            )
+            let fields = recovery_fields(&issue.url, &recorded_stable_ids(issue));
+            format!("### OOS_{index}: {title}\n{fields}\n")
         })
         .collect::<Vec<String>>()
         .join("\n")
@@ -1224,7 +1234,50 @@ mod tests {
             ..FiledIssue::default()
         }]);
         assert!(rendered.contains("### OOS_1: Recovered OOS disposition 1"));
-        assert!(rendered.contains("- **Stable ID**: OOS_1"));
+        assert!(!rendered.contains("**Stable ID**"), "{rendered}");
+        let sources = [AcceptedSource {
+            source_key: super::LEGACY_PRIMARY_OOS_SOURCE,
+            text: &rendered,
+        }];
+        let (_blocks, filed, _private) = working_batch(&sources);
+        assert_eq!(filed.len(), 1);
+        assert!(!issue_covers_stable_id(
+            &filed[0],
+            "oos-accepted-main-agent:OOS_1"
+        ));
+        assert_eq!(super::accepted_stable_ids(&sources, false).len(), 0);
+    }
+
+    #[test]
+    fn prose_that_quotes_the_recovery_description_keeps_its_identity() {
+        let description = super::RECOVERY_DESCRIPTION;
+        let url = "- **Filed URL**: https://github.com/o/r/issues/1\n";
+        for (fields, pending) in [
+            (String::new(), 1),
+            ("- **Stable ID**: s:OOS_1\n".to_owned(), 1),
+            (
+                "- **Stable ID**: s:OOS_1\n- **Phase**: implement\n".to_owned(),
+                1,
+            ),
+            // A filed record with any other field is not a recovery record.
+            (
+                format!("{url}- **Stable ID**: s:OOS_1\n- **Reviewer**: r\n"),
+                0,
+            ),
+        ] {
+            let text = format!("### OOS_2: Quoted\n{description}\n{fields}");
+            let (blocks, filed, _private) = working_batch(&[AcceptedSource {
+                source_key: "s",
+                text: &text,
+            }]);
+            assert_eq!(blocks.len(), pending, "{text}");
+            let ids: Vec<&String> = blocks
+                .iter()
+                .map(|block| &block.stable_id)
+                .chain(filed.iter().map(|issue| &issue.stable_id))
+                .collect();
+            assert_eq!(ids, ["s:OOS_2"], "{text}");
+        }
     }
 
     #[test]

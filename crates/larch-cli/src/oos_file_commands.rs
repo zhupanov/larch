@@ -32,18 +32,18 @@ use jiff::Timestamp;
 use larch_adapters::github::{IssueMutationOwner, LiveMutationRequest};
 use larch_core::{
     AcceptedBlock, Composition, FILE_CONFLICT_DEFAULT_CLUSTER_CAP,
-    FILE_CONFLICT_DEFAULT_GLOBAL_CAP, FiledIssue, FilingSlot, GitHubIssue, GitHubIssueBodyMode,
-    GitHubIssueList, GitHubIssueState, GitHubLabelCreate, GitHubRepositoryRef, GitHubService as _,
-    IssueMutationRequest, ManifestDocument, OOS_CORRECTNESS_LABEL, OOS_CORRECTNESS_LABEL_COLOR,
-    OOS_CORRECTNESS_LABEL_DESCRIPTION, ParsedItem, accepted_stable_ids, combined_oos_blocks,
-    dedupe_filed, ensure_ascii_json, has_private_item, has_unclosed_fence, heading_stable_ids,
-    is_security_block_text, issue_covers_stable_id, ndjson_filed_evidence, parse_intra_batch_deps,
-    parse_issue_input, priority_urls, private_records, read_universal_newlines,
-    redact_secrets_streaming, render_blocks, render_oos_ndjson, render_recovery_evidence,
-    render_sentinel, render_tagged_blocks, review::read_finding_text, sanitize_public_text,
-    sentinel_urls, split_persisted_matches, split_to_github_limit, timestamp,
-    topological_create_order, universal_newlines, unrecorded_issues, unsigned_integer,
-    validate_issue_cap_input, working_batch, wrap_oos_body,
+    FILE_CONFLICT_DEFAULT_GLOBAL_CAP, FiledIssue, FilingSlot, GitHubIssueBodyMode, GitHubIssueList,
+    GitHubIssueListResult, GitHubIssueState, GitHubLabelCreate, GitHubRepositoryRef,
+    GitHubService as _, IssueMutationRequest, ManifestDocument, OOS_CORRECTNESS_LABEL,
+    OOS_CORRECTNESS_LABEL_COLOR, OOS_CORRECTNESS_LABEL_DESCRIPTION, ParsedItem,
+    accepted_stable_ids, combined_oos_blocks, dedupe_filed, ensure_ascii_json, has_private_item,
+    has_unclosed_fence, heading_stable_ids, is_security_block_text, issue_covers_stable_id,
+    ndjson_filed_evidence, parse_intra_batch_deps, parse_issue_input, priority_urls,
+    private_records, read_universal_newlines, redact_secrets_streaming, render_blocks,
+    render_oos_ndjson, render_recovery_evidence, render_sentinel, render_tagged_blocks,
+    review::read_finding_text, sanitize_public_text, sentinel_urls, split_persisted_matches,
+    split_to_github_limit, timestamp, topological_create_order, universal_newlines,
+    unrecorded_issues, unsigned_integer, validate_issue_cap_input, working_batch, wrap_oos_body,
 };
 use larch_core::{ChildEnvironment, ExternalProgram, LarchProgram};
 use serde_json::Value;
@@ -361,21 +361,7 @@ impl FilingGateway for LiveFiling {
                 .await
                 .map_err(|error| error.to_string()))
         }))?;
-        if let Some(found) = keyed_issue(&listed.issues, marker)? {
-            return Ok(Some(found));
-        }
-        // The list is newest first, so a cut one still proves absence once it
-        // reaches past the create.
-        let reaches_past = listed.issues.last().is_some_and(|issue| {
-            issue
-                .created_at
-                .parse::<Timestamp>()
-                .is_ok_and(|created| created < since)
-        });
-        if listed.truncated && !reaches_past {
-            return Err("the issue list ends before the uncertain create".to_owned());
-        }
-        Ok(None)
+        keyed_issue(&listed, marker, since)
     }
 
     fn is_open(&self, repo: &str, issue: u64) -> Result<bool, String> {
@@ -470,9 +456,24 @@ impl FilingGateway for LiveFiling {
 /// Pick the one listed issue whose body ends with the filer's marker line.
 ///
 /// An issue that only quotes the marker is not the filer's, and two that end
-/// with it leave the answer open.
-fn keyed_issue(listed: &[GitHubIssue], marker: &str) -> Result<Option<KeyedIssue>, String> {
+/// with it leave the answer open. The list is newest first, so a cut one proves
+/// absence and uniqueness only once it reaches past `since`.
+fn keyed_issue(
+    listed: &GitHubIssueListResult,
+    marker: &str,
+    since: Timestamp,
+) -> Result<Option<KeyedIssue>, String> {
+    let reaches_past = listed.issues.last().is_some_and(|issue| {
+        issue
+            .created_at
+            .parse::<Timestamp>()
+            .is_ok_and(|created| created < since)
+    });
+    if listed.truncated && !reaches_past {
+        return Err("the issue list ends before the uncertain create".to_owned());
+    }
     let mut found = listed
+        .issues
         .iter()
         .filter(|issue| issue.body.trim_end().lines().next_back() == Some(marker));
     let Some(issue) = found.next() else {
@@ -1222,22 +1223,23 @@ fn file_batch(
     accepted_count: usize,
 ) -> (u8, Payload) {
     let rendered = render_blocks(&recovered.pending);
-    let hold = |text: String, why: &str| {
+    // Every hold of these ids keeps all of their records whole.
+    let hold = |texts: &[String], why: &str| {
         let ids = pending_ids(recovered);
-        hold_pass(run, &[text], &ids, why, accepted_count)
+        hold_pass(run, texts, &ids, why, accepted_count)
     };
     if carries_private_text(&rendered) {
-        return hold(rendered, BATCH_IS_PRIVATE);
+        return hold(&[rendered], BATCH_IS_PRIVATE);
     }
     if an_open_key_hides_text(&rendered) {
-        return hold(rendered, KEY_BLOCK_IS_OPEN);
+        return hold(&[rendered], KEY_BLOCK_IS_OPEN);
     }
     if let Err(error) = validate_issue_cap_input(&rendered) {
         let why = format!(
             "the publisher would not read the batch's own records: {}",
             error.message()
         );
-        return hold(rendered, &why);
+        return hold(&[rendered], &why);
     }
     let refused = |error: String| {
         run.fail("oos issue-cap", 1, &error);
@@ -1258,7 +1260,8 @@ fn file_batch(
             let why = ANSWER_IS_UNREADABLE;
             return hold_pass(run, &[error], &BTreeSet::new(), why, accepted_count);
         }
-        Err((text, why)) => return hold(text, why),
+        // The answer may omit a record, so the batch it was made from stays too.
+        Err((answer, why)) => return hold(&[answer, rendered], why),
     };
     let combined = run.tmpdir.join(COMBINED_FILE);
     let composition = match fit_batch(&recovered.pending, combined_batch, cap) {
@@ -1283,7 +1286,7 @@ fn file_batch(
     );
     if batch.failure_mode == FailureMode::PrivateText {
         return hold(
-            composition.text,
+            &[composition.text],
             "a final issue title or body carries security-routed or undecidable text",
         );
     }
@@ -2121,11 +2124,12 @@ mod tests {
         run_issue_batch,
     };
     use crate::{
-        oos_commands::{GateGit, checkpoint_with, issue_cap_value},
+        oos_commands::{GateGit, checkpoint_with, issue_cap_from},
         oos_filing_journal::{Intent, Journal},
     };
     use larch_core::{
-        AcceptedBlock, FiledIssue, FilingSlot, GitHubIssue, GitHubIssueState, GitHubRepositoryRef,
+        AcceptedBlock, FiledIssue, FilingSlot, GitHubIssue, GitHubIssueListResult,
+        GitHubIssueState, GitHubRepositoryRef,
     };
     use std::{
         cell::{Cell, RefCell},
@@ -2385,6 +2389,14 @@ mod tests {
     fn capped_run(tmpdir: &TempDir, cap: usize) -> Session {
         Session {
             cap: Ok(cap),
+            ..run_for(tmpdir)
+        }
+    }
+
+    /// A run whose cap variable is unset, whatever this process inherited.
+    fn default_cap_run(tmpdir: &TempDir) -> Session {
+        Session {
+            cap: issue_cap_from(None),
             ..run_for(tmpdir)
         }
     }
@@ -2990,25 +3002,43 @@ mod tests {
 
     #[test]
     fn an_answer_that_omits_a_record_files_the_original_batch() {
-        let tmpdir = TempDir::new().expect("session directory");
-        write_accepted(
-            &tmpdir,
-            &format!("{TWO_BLOCKS}\n### OOS_3: Third finding\n- **Description**: gamma\n"),
-        );
-        let gateway = FakeGateway {
-            combined: Some(
-                "### OOS_1: One\n- **Source tags**: SRC_1\n- **Description**: alpha\n\n\
-                 ### OOS_2: Three\n- **Source tags**: SRC_3\n- **Description**: gamma\n",
-            ),
-            ..FakeGateway::default()
+        let pass = |run: fn(&TempDir) -> Session| {
+            let tmpdir = TempDir::new().expect("session directory");
+            write_accepted(
+                &tmpdir,
+                &format!("{TWO_BLOCKS}\n### OOS_3: Third finding\n- **Description**: gamma\n"),
+            );
+            let gateway = FakeGateway {
+                combined: Some(
+                    "### OOS_1: One\n- **Source tags**: SRC_1\n- **Description**: alpha\n\n\
+                     ### OOS_2: Three\n- **Source tags**: SRC_3\n- **Description**: gamma\n",
+                ),
+                ..FakeGateway::default()
+            };
+            assert_eq!(drive(&run(&tmpdir), &gateway).0, 0);
+            assert!(!unfinished(&tmpdir));
+            gateway
         };
-        assert_eq!(drive(&capped_run(&tmpdir, 3), &gateway).0, 0);
+        let gateway = pass(|tmpdir| capped_run(tmpdir, 3));
         assert_eq!(
             gateway.created.borrow().as_slice(),
             ["First finding", "Second finding", "Third finding"]
         );
         assert!(gateway.bodies.borrow()[1].contains("beta"));
-        assert!(!unfinished(&tmpdir));
+
+        let gateway = pass(default_cap_run);
+        let bodies = gateway.bodies.borrow();
+        assert_eq!(bodies.len(), 1);
+        for original in [
+            "First finding",
+            "alpha",
+            "Second finding",
+            "beta",
+            "Third finding",
+            "gamma",
+        ] {
+            assert!(bodies[0].contains(original), "{original}");
+        }
     }
 
     #[test]
@@ -3022,7 +3052,7 @@ mod tests {
             ),
         );
         let gateway = FakeGateway::default();
-        let (code, payload) = drive(&run_for(&tmpdir), &gateway);
+        let (code, payload) = drive(&default_cap_run(&tmpdir), &gateway);
         assert_eq!((code, payload.status.as_str()), (1, "issue_cap_failed"));
         assert!(gateway.created.borrow().is_empty() && unfinished(&tmpdir));
 
@@ -3038,9 +3068,6 @@ mod tests {
     #[test]
     fn the_default_cap_never_cuts_an_oversized_rollup() {
         let tmpdir = TempDir::new().expect("session directory");
-        // The variable is unset in this process, so the cap is the default.
-        let mut run = run_for(&tmpdir);
-        run.cap = issue_cap_value();
         let detail = "word ".repeat(6_000);
         let accepted: String = ["alpha", "beta", "gamma"]
             .iter()
@@ -3052,7 +3079,7 @@ mod tests {
             .concat();
         write_accepted(&tmpdir, &accepted);
         let gateway = FakeGateway::default();
-        let (code, payload) = drive(&run, &gateway);
+        let (code, payload) = drive(&default_cap_run(&tmpdir), &gateway);
         assert_eq!((code, payload.status.as_str()), (1, "issue_cap_failed"));
         let reason = payload.reason.expect("reason");
         assert!(reason.contains("needs 2 issues"), "{reason}");
@@ -3197,17 +3224,36 @@ mod tests {
             updated_at: String::new(),
             is_pull_request: false,
         };
+        let list = |issues: &[GitHubIssue], truncated: bool| GitHubIssueListResult {
+            issues: issues.to_vec(),
+            raw_rows_scanned: issues.len(),
+            truncated,
+        };
+        let since = "2026-01-01T10:00:00Z".parse().expect("timestamp");
         let own = issue(1, format!("text\r\n{marker}\r\n"));
         let listed = [
             issue(3, format!("It said:\n{marker}\nWhy?")),
             issue(2, format!("It said:\n> {marker}\n")),
             own.clone(),
         ];
-        let found = keyed_issue(&listed, marker).expect("one owner");
+        let found = keyed_issue(&list(&listed, false), marker, since).expect("one owner");
         assert_eq!(found.map(|issue| issue.number), Some(1));
-        assert_eq!(keyed_issue(&listed[..2], marker), Ok(None));
+        assert_eq!(
+            keyed_issue(&list(&listed[..2], false), marker, since),
+            Ok(None)
+        );
         let copied = [issue(4, own.body.clone()), own];
-        assert!(keyed_issue(&copied, marker).is_err());
+        assert!(keyed_issue(&list(&copied, false), marker, since).is_err());
+
+        // A cut list that holds only the newer copy proves nothing.
+        let mut newer = copied[0].clone();
+        "2026-01-01T11:00:00Z".clone_into(&mut newer.created_at);
+        assert!(keyed_issue(&list(&[newer.clone()], true), marker, since).is_err());
+        let mut older = issue(0, String::new());
+        "2026-01-01T09:00:00Z".clone_into(&mut older.created_at);
+        let covering = list(&[newer, older], true);
+        let found = keyed_issue(&covering, marker, since).expect("the list is long enough");
+        assert_eq!(found.map(|issue| issue.number), Some(4));
     }
 
     #[test]
@@ -3257,6 +3303,65 @@ mod tests {
         let (code, payload) = drive(&capped_run(&tmpdir, 2), &gateway);
         assert_eq!((code, payload.filed_count), (0, 2));
         assert!(!unfinished(&tmpdir));
+    }
+
+    #[test]
+    fn an_unrelated_url_without_ids_never_covers_a_lost_record() {
+        let tmpdir = TempDir::new().expect("session directory");
+        write_accepted(&tmpdir, "### OOS_1: One\n- **Description**: a\n");
+        let mut gateway = FakeGateway {
+            refuse: Refuse::Edge,
+            ..FakeGateway::default()
+        };
+        assert_eq!(drive(&linked_run(&tmpdir), &gateway).0, 1);
+        gateway.refuse = Refuse::Nothing;
+        fs::remove_file(tmpdir.path().join("oos-accepted-main-agent.md")).expect("pruned");
+        fs::write(
+            tmpdir.path().join("oos-issues-created.md"),
+            "- **Title**: Unrelated\n- **Filed URL**: https://github.com/o/r/issues/12\n",
+        )
+        .expect("legacy sentinel");
+        for _retry in 0..2 {
+            let (code, payload) = drive(&linked_run(&tmpdir), &gateway);
+            assert_eq!(
+                (code, payload.status.as_str()),
+                (1, "accepted_records_missing")
+            );
+            assert!(unfinished(&tmpdir));
+            assert!(!batch_rows(&tmpdir).contains("OOS_1"));
+        }
+    }
+
+    #[test]
+    fn an_incomplete_private_answer_keeps_every_original_record() {
+        for answer in [
+            "### OOS_1: [security] Partial\n- **Source tags**: SRC_1\n- **Description**: part\n",
+            "### OOS_1: Partial\n- **Source tags**: SRC_1\n- **Description**: part\n```\nopen\n",
+        ] {
+            let tmpdir = TempDir::new().expect("session directory");
+            write_accepted(&tmpdir, TWO_BLOCKS);
+            let gateway = FakeGateway {
+                combined: Some(answer),
+                ..FakeGateway::default()
+            };
+            assert_eq!(drive(&run_for(&tmpdir), &gateway).0, 3);
+            let kept = sidecar(&tmpdir);
+            for text in [answer, TWO_BLOCKS] {
+                assert!(kept.contains(text), "{kept}");
+            }
+
+            // The operator disposed of all that the sidecar held.
+            fs::remove_file(tmpdir.path().join("security-oos-observations.md")).expect("disposed");
+            fs::remove_file(tmpdir.path().join("oos-accepted-main-agent.md")).expect("pruned");
+            fs::write(
+                tmpdir.path().join("oos-issues-created.md"),
+                "- **Title**: Unrelated\n- **Filed URL**: https://github.com/o/r/issues/12\n",
+            )
+            .expect("sentinel");
+            let (code, payload) = drive(&run_for(&tmpdir), &gateway);
+            assert_eq!((code, payload.status.as_str()), (0, "already_filed"));
+            assert!(gateway.created.borrow().is_empty() && !unfinished(&tmpdir));
+        }
     }
 
     #[test]
