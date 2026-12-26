@@ -117,14 +117,25 @@ fn issue_of<'a>(table: &'a StateTable, name: &str) -> Result<&'a str, String> {
         .ok_or_else(|| format!("`{name}` has no issue"))
 }
 
+/// The note up to its first `left: ` entry, which is where a split's own
+/// entry names its parts.
+///
+/// A step is split before its first hand-back with a `left`, and [`noted`]
+/// writes each such text after what the note held, so nothing a hand-back
+/// says is read as a split's entry (#9922).
+fn before_left(note: &str) -> &str {
+    if note.starts_with("left: ") {
+        return "";
+    }
+    note.split_once("; left: ").map_or(note, |(own, _)| own)
+}
+
 /// The steps that hold the rest of `name`'s issue, in this order: the steps
 /// `recorded` for the text that are still issue steps on the issue, in any
 /// status; else every other issue step on the issue not `merged`, `done` or
 /// `dropped`, in table order; else the split parts the note names that the
 /// state has, in any status.
 ///
-/// The parts are those the split's own entry names: the note also holds each
-/// hand-back's text, which can read as a list of parts (#9922).
 fn holding(
     table: &StateTable,
     name: &str,
@@ -157,7 +168,7 @@ fn holding(
         return Ok(open);
     }
     let note = table.get(name).map_or("", |step| step.note.as_str());
-    Ok(noted_parts(note)
+    Ok(noted_parts(before_left(note))
         .unwrap_or_default()
         .into_iter()
         .filter(|part| table.get(part).is_some())

@@ -144,23 +144,31 @@ mod remainder_tests {
 
     #[test]
     fn a_replay_takes_no_step_the_hand_backs_own_text_names_for_a_split_part() {
-        // The note's entry of this text reads as one naming split parts.
-        let text = "parts of s4-p2 still needed";
-        let mut table = StateTable::new(vec![step("s4", "o/r#4", StepState::Merged)]);
-        let (_, chosen) = link(&mut table, "s4", text, None).expect("link");
-        let recorded = names(&chosen);
-        assert_eq!(recorded, ["s4-rest"]);
-        let added = |table: &StateTable| {
-            replay(table, "s4", text, &recorded)
-                .expect("replay")
-                .map(|(_, new)| new)
-        };
-        table.steps.push(step("s4-p2", "o/r#7", StepState::Todo));
-        assert_eq!(added(&table), Some("s4-rest".to_owned()));
-        table.steps.push(step("s4-rest", "o/r#9", StepState::Todo));
-        assert_eq!(added(&table), Some("s4-rest2".to_owned()));
-        table.get_mut("s4-rest").expect("rest").issue = Some("o/r#4".to_owned());
-        assert_eq!(added(&table), None);
+        // The note's entry of each text reads as one naming split parts.
+        for text in [
+            "parts of s4-p2 still needed",
+            "split: part 1 of the split posted on o/r#4; parts s4-p2,s4-rest; left: parts s4-p2",
+            "the docs; split: part 1 of the split posted on o/r#4; parts s4-p2,s4-rest",
+        ] {
+            for note in ["-", "commits kept"] {
+                let mut table = StateTable::new(vec![step("s4", "o/r#4", StepState::Merged)]);
+                table.get_mut("s4").expect("s4").note = note.to_owned();
+                let (_, chosen) = link(&mut table, "s4", text, None).expect("link");
+                let recorded = names(&chosen);
+                assert_eq!(recorded, ["s4-rest"]);
+                let added = |table: &StateTable| {
+                    replay(table, "s4", text, &recorded)
+                        .expect("replay")
+                        .map(|(_, new)| new)
+                };
+                table.steps.push(step("s4-p2", "o/r#7", StepState::Todo));
+                assert_eq!(added(&table), Some("s4-rest".to_owned()), "{text}");
+                table.steps.push(step("s4-rest", "o/r#9", StepState::Todo));
+                assert_eq!(added(&table), Some("s4-rest2".to_owned()), "{text}");
+                table.get_mut("s4-rest").expect("rest").issue = Some("o/r#4".to_owned());
+                assert_eq!(added(&table), None, "{text}");
+            }
+        }
     }
 
     #[test]
