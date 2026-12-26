@@ -1388,3 +1388,58 @@ fn emit_tally_rebuilds_oos_and_publishes_complete_parent_artifacts() {
     assert!(summary.contains("cursor-specialist-output.txt"));
     assert!(parent.join("review-round-summary.md").is_file());
 }
+
+#[test]
+fn emit_tally_refuses_a_source_with_an_unclosed_fence() {
+    for name in ["oos.md", "oos-aggregate-pool.md"] {
+        let sandbox = TempDir::new().expect("create sandbox");
+        let parent = sandbox.path().join("implement");
+        let review = parent.join("round-2");
+        fs::create_dir_all(&review).expect("create review directory");
+        let (tally, accepted, oos) = write_emit_tally_artifacts(&parent, &review);
+        let unclosed = concat!(
+            "### OOS_1: rejected\n```\nopen\n",
+            "Vote tally: Result=rejected Fileable=false\n",
+            "### OOS_2: quoted\n",
+            "Vote tally: Result=accepted Fileable=true\n",
+        );
+        let source = if name == "oos.md" {
+            oos.clone()
+        } else {
+            parent.join(name)
+        };
+        fs::write(&source, unclosed).expect("write unclosed source");
+        let output = run(
+            &[
+                "emit-tally",
+                "--tally-file",
+                tally.to_str().expect("tally path"),
+                "--accepted-findings-file",
+                accepted.to_str().expect("accepted path"),
+                "--oos-file",
+                oos.to_str().expect("OOS path"),
+                "--review-tmpdir",
+                review.to_str().expect("review path"),
+                "--implement-tmpdir",
+                parent.to_str().expect("implement path"),
+                "--round",
+                "2",
+                "--mode",
+                "diff",
+            ],
+            sandbox.path(),
+        );
+        assert_eq!(output.status.code(), Some(1), "{name}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("leaves a code fence unclosed"),
+            "{name}"
+        );
+        let sink = fs::read_to_string(review.join("oos-accepted-review.md")).unwrap_or_default();
+        assert!(!sink.contains("quoted"), "{name}");
+        assert_eq!(
+            fs::read_to_string(parent.join("security-oos-observations.md")).expect("sidecar"),
+            unclosed,
+            "{name}"
+        );
+    }
+}

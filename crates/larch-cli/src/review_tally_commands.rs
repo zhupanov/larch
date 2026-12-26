@@ -18,8 +18,9 @@ use std::{
 use indexmap::IndexMap;
 use larch_adapters::phase_detail;
 use larch_core::{
-    BlockBoundary, DuplicatePolicy, EmptyKeyPolicy, KvDocument, ParseOptions,
-    is_security_block_text, normalize_oos_block_header, parse_oos_blocks,
+    BlockBoundary, DuplicatePolicy, EmptyKeyPolicy, KvDocument, ParseOptions, has_unclosed_fence,
+    is_accepted_fileable_block, is_security_block_text, normalize_oos_block_header,
+    oos_block_identity, parse_oos_blocks,
     review::{
         ItemContext, LedgerRow, VoteCell, alias_ballot_id, code_review_classification_header,
         ledger_root, normalize_output_base, parse_judge_vote_text, proposer_map_item_mismatch,
@@ -36,6 +37,7 @@ use crate::{
     argparse_compat::split_inline_option,
     claude_commands::parse_uint,
     launcher_support::{append_confined_checked, write_confined_checked},
+    oos_commands::{SECURITY_SIDECAR_FILE, retain_privately},
     runtime_entrypoint::run_verified_larch,
 };
 
@@ -1026,24 +1028,8 @@ fn format_score(value: f64) -> String {
     }
 }
 
-fn is_fileable_artifact(text: &str) -> bool {
-    Regex::new(r"(?mi)^Vote tally:.*(?:^|[ \t])Fileable=true(?:[ \t]|$)")
-        .expect("fileable artifact regex")
-        .is_match(text)
-}
-
 fn aggregate_block_identity(block: &str) -> String {
-    let filed = Regex::new(r"(?m)^[ \t]*-[ \t]+\*\*Filed[ \t]*URL\*\*:[^\n]*(?:\n|$)")
-        .expect("filed url regex");
-    let tally = Regex::new(r"(?m)^Vote tally:.*(?:\n|$)").expect("vote tally regex");
-    let heading = Regex::new(r"^###\s+(?:OOS|FINDING)_\d+:").expect("identity heading regex");
-    let whitespace = Regex::new(r"\s+").expect("identity whitespace regex");
-    let text = filed.replace_all(block, "");
-    let text = tally.replace_all(&text, "");
-    let text = heading.replace(&text, "### ITEM:");
-    whitespace
-        .replace_all(text.trim(), " ")
-        .to_ascii_lowercase()
+    oos_block_identity(block).to_ascii_lowercase()
 }
 
 fn aggregate_blocks(text: &str) -> Vec<String> {
@@ -2210,7 +2196,7 @@ fn record_public_oos_artifact(
 }
 
 fn append_oos_pool_candidate(pool_file: &Path, artifact: &str) -> Result<(), String> {
-    if !is_fileable_artifact(artifact) {
+    if !is_accepted_fileable_block(artifact) {
         return Ok(());
     }
     let identity = aggregate_block_identity(artifact);
@@ -2533,11 +2519,30 @@ fn aggregate_parent(
     review_tmpdir.to_path_buf()
 }
 
+/// Refuse to select single blocks from a file that leaves a code fence unclosed.
+///
+/// Its records cannot be told apart, so the whole text is kept in `sidecar`.
+fn refuse_unclosed_fence(source: &Path, sidecar: &Path) -> Result<(), String> {
+    let text = read_text(source).unwrap_or_default();
+    if !has_unclosed_fence(&text) {
+        return Ok(());
+    }
+    let _added = retain_privately(sidecar, &[format!("{}\n", text.trim_end())])?;
+    Err(format!(
+        "{} leaves a code fence unclosed; kept in {SECURITY_SIDECAR_FILE}, no OOS record selected from it",
+        source.display()
+    ))
+}
+
 fn promote_aggregate_oos_pool(
     sink: &Path,
     pool: &Path,
     main_agent: Option<&Path>,
+    sidecar: &Path,
 ) -> Result<(), String> {
+    for source in main_agent.into_iter().chain([pool]) {
+        refuse_unclosed_fence(source, sidecar)?;
+    }
     let sink_text = read_text(sink).unwrap_or_default();
     let mut seen = aggregate_blocks(&sink_text)
         .iter()
@@ -2552,15 +2557,11 @@ fn promote_aggregate_oos_pool(
         );
     }
     if pool.is_file() {
-        let accepted =
-            Regex::new(r"(?mi)^Vote tally:.*\bResult=accepted\b").expect("pool accepted regex");
         candidates.extend(
             aggregate_blocks(&read_text(pool).unwrap_or_default())
                 .into_iter()
                 .filter(|block| {
-                    !is_security_block_text(block)
-                        && accepted.is_match(block)
-                        && is_fileable_artifact(block)
+                    !is_security_block_text(block) && is_accepted_fileable_block(block)
                 }),
         );
     }
@@ -2739,6 +2740,12 @@ pub fn emit_tally(arguments: &[OsString]) -> ExitCode {
         eprintln!("emit-tally: {error}");
         return ExitCode::from(1);
     }
+    let aggregate_parent = aggregate_parent(
+        &request.review_tmpdir,
+        &request.session_env_path,
+        &request.implement_tmpdir,
+    );
+    let sidecar = aggregate_parent.join(SECURITY_SIDECAR_FILE);
     let sink_has_content = is_regular_nonempty(&oos_accepted_file);
     let sink_count = non_security_oos_count(&oos_accepted_file);
     if sink_has_content && sink_count >= oos_accepted_count {
@@ -2750,6 +2757,10 @@ pub fn emit_tally(arguments: &[OsString]) -> ExitCode {
         return ExitCode::from(1);
     } else if request.oos_file.is_file() {
         if oos_accepted_count > 0 {
+            if let Err(error) = refuse_unclosed_fence(&request.oos_file, &sidecar) {
+                eprintln!("emit-tally: {error}");
+                return ExitCode::from(1);
+            }
             let serialized =
                 serialize_accepted_oos(&read_text(&request.oos_file).unwrap_or_default());
             if let Err(error) = write_text(&oos_accepted_file, &serialized.text) {
@@ -2771,15 +2782,11 @@ pub fn emit_tally(arguments: &[OsString]) -> ExitCode {
         eprintln!("emit-tally: {error}");
         return ExitCode::from(1);
     }
-    let aggregate_parent = aggregate_parent(
-        &request.review_tmpdir,
-        &request.session_env_path,
-        &request.implement_tmpdir,
-    );
     if let Err(error) = promote_aggregate_oos_pool(
         &oos_accepted_file,
         &aggregate_parent.join(OOS_AGGREGATE_POOL),
         Some(&aggregate_parent.join("oos-accepted-main-agent.md")),
+        &sidecar,
     ) {
         eprintln!("emit-tally: {error}");
         return ExitCode::from(1);

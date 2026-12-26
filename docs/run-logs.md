@@ -474,7 +474,8 @@ Under `larch-logs/design/<RUN_ID>/plan-review/round-<N>/`, each single-pass Step
 #### Voting
 
 - `oos.md`
-- `oos-accepted-design.md`
+- `oos-accepted-design.md` (public records only; absent when there is none, a
+  code fence is unclosed, or the items are not the records one by one)
 - `ballot.txt` (session snapshot; excluded from the published archive)
 - `voting-tally.md`
 

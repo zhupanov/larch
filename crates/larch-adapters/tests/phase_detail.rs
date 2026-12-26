@@ -145,10 +145,35 @@ fn design_round_metadata_excludes_uppercase_security_oos() {
     assert!(write_design_round_meta(&design).expect("write design metadata"));
     let metadata =
         fs::read_to_string(design.join("round-meta.json")).expect("read design metadata");
+    assert!(metadata.contains("\"OOS_PROPOSED_COUNT\": \"0\""));
     assert!(metadata.contains("\"OOS_ACCEPTED_COUNT\": \"0\""));
     assert!(metadata.contains("cursor-testing-output.txt"));
     assert!(metadata.contains("\"revise\""));
     assert!(design.join("panel-manifest.ndjson").is_file());
+}
+
+#[test]
+fn design_round_metadata_excludes_the_canonical_security_token() {
+    for (concern, proposed) in [
+        ("this is focus-area=security material", 0),
+        ("the `focus-area=security` token", 1),
+    ] {
+        let temporary = tempfile::tempdir().expect("temporary directory");
+        let design = temporary.path().join("round-1");
+        fs::create_dir_all(&design).expect("design round directory");
+        setup_design_round(&design);
+        write(
+            &design.join("findings-oos.md"),
+            &format!("### OOS_1: follow-up\n- **Concern**: {concern}\n"),
+        );
+        assert!(write_design_round_meta(&design).expect("write design metadata"));
+        let metadata =
+            fs::read_to_string(design.join("round-meta.json")).expect("read design metadata");
+        assert!(
+            metadata.contains(&format!("\"OOS_PROPOSED_COUNT\": \"{proposed}\"")),
+            "{metadata}"
+        );
+    }
 }
 
 #[test]

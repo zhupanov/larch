@@ -15,9 +15,12 @@
 //! accepted block keeps its exact source bytes: only line one is rewritten, to
 //! renumber the record into the sequence being filed.
 
-use crate::text::{split_lines_keep_ends, split_text_lines, trim_python_whitespace};
+use crate::text::{
+    balanced_fence_line_indices, fence_marker, split_lines_keep_ends, split_text_lines,
+    trim_python_whitespace, unclosed_fence_line,
+};
 use regex::{NoExpand, Regex};
-use std::sync::LazyLock;
+use std::{ops::Range, sync::LazyLock};
 
 /// Which canonical reviewer item a heading opened.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -117,70 +120,35 @@ static SECURITY_FIELD_RE: LazyLock<Regex> = LazyLock::new(|| {
     )
     .expect("security field expression")
 });
+static QUOTED_SECURITY_FIELD_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i-u:focus)[- \t]*(?i-u:area)[ \t]*[:=][ \t]*(?i-u:security)")
+        .expect("quoted security field expression")
+});
 static OOS_TAG_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?:^|[\s\x1c-\x1f])\[(?i-u:OUT_OF_SCOPE|OOS)\](?:[\s\x1c-\x1f]|$|[:-])")
         .expect("OOS tag expression")
 });
-static PRESENT_RESULT_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(^|[ \t])Result=").expect("present result expression"));
+static SECURITY_TOKEN_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i-u:focus-area)[\s\x1c-\x1f]*=[\s\x1c-\x1f]*(?i-u:security)")
+        .expect("security token expression")
+});
+static FILED_URL_LABEL_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^-[ \t]*\*\*Filed[ \t]*URL\*\*[ \t]*:").expect("filed URL label expression")
+});
+static FILED_URL_FIELD_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"^-[ \t]+\*\*Filed[ \t]URL\*\*[ \t]*:[ \t]+(https://[^\s\x1c-\x1f]+/issues/[0-9]+)(?:[ \t].*)?$",
+    )
+    .expect("filed URL field expression")
+});
+static VOTE_TALLY_LINE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(?i-u:Vote tally:)").expect("vote tally expression"));
 static ACCEPTED_RESULT_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(^|[ \t])Result=accepted([ \t]|$)").expect("accepted result expression")
+    Regex::new(r"[ \t](?i-u:Result=accepted)(?:[ \t]|$)").expect("accepted result expression")
 });
 static FILEABLE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?m)^(?i-u:Vote tally:).*(?:^|[ \t])(?i-u:Fileable=true)(?:[ \t]|$)")
-        .expect("fileable expression")
+    Regex::new(r"[ \t](?i-u:Fileable=true)(?:[ \t]|$)").expect("fileable expression")
 });
-
-/// Shortest run of backticks or tildes that can open a Markdown code fence.
-const FENCE_MIN_RUN: usize = 3;
-/// Widest indent a Markdown code fence may carry.
-const FENCE_MAX_INDENT: usize = 3;
-
-/// A Markdown code-fence opener: how far it is indented, and its exact run.
-struct FenceOpen<'a> {
-    indent: usize,
-    marker: &'a str,
-}
-
-/// Return the fence opener `line` carries, if any.
-///
-/// A fence indents at most three columns and repeats one backtick or tilde at
-/// least three times. The run is returned whole because a closer has to repeat
-/// it exactly, not merely start with it.
-fn fence_open(line: &str) -> Option<FenceOpen<'_>> {
-    let rest = line.trim_start_matches([' ', '\t']);
-    let indent = line.len() - rest.len();
-    if indent > FENCE_MAX_INDENT {
-        return None;
-    }
-    let marker_char = rest.chars().next()?;
-    if marker_char != '`' && marker_char != '~' {
-        return None;
-    }
-    let run = rest
-        .chars()
-        .take_while(|character| *character == marker_char)
-        .count();
-    if run < FENCE_MIN_RUN {
-        return None;
-    }
-    Some(FenceOpen {
-        indent,
-        marker: &rest[..run],
-    })
-}
-
-/// Report whether `line` closes a fence opened with exactly `marker`.
-fn closes_exact_fence(line: &str, marker: &str) -> bool {
-    let rest = line.trim_start_matches([' ', '\t']);
-    if line.len() - rest.len() > FENCE_MAX_INDENT {
-        return false;
-    }
-    rest.strip_prefix(marker).is_some_and(|tail| {
-        tail.chars()
-            .all(|character| character == ' ' || character == '\t')
-    })
-}
 
 /// Parse an exact `### FINDING_<n>:` or `### OOS_<n>:` heading line.
 #[must_use]
@@ -215,53 +183,25 @@ struct LineRecord {
     level_three: bool,
 }
 
-/// Track fence state across one line and report whether that line is fenced.
-///
-/// The opening and the closing line both count as fenced, so a heading written
-/// on either can never open a block.
-fn advance_fence(line: &str, fence: &mut Option<(char, usize)>) -> bool {
-    let was_open = fence.is_some();
-    let Some(open) = fence_open(line) else {
-        return was_open;
-    };
-    let marker_char = open
-        .marker
-        .chars()
-        .next()
-        .expect("a fence run is non-empty");
-    let Some((current_char, current_len)) = *fence else {
-        *fence = Some((marker_char, open.marker.len()));
-        return true;
-    };
-    let tail = &line[open.indent + open.marker.len()..];
-    if marker_char == current_char
-        && open.marker.len() >= current_len
-        && trim_python_whitespace(tail).is_empty()
-    {
-        *fence = None;
-    }
-    true
-}
-
 fn line_records(text: &str) -> Vec<LineRecord> {
-    let mut records = Vec::new();
+    let lines = split_text_lines(text);
+    let fenced = balanced_fence_line_indices(&lines);
     let mut offset = 0;
-    let mut fence: Option<(char, usize)> = None;
-    for raw in split_lines_keep_ends(text) {
-        let line = raw.trim_end_matches(['\r', '\n']);
-        let fenced = advance_fence(line, &mut fence);
-        records.push(LineRecord {
-            start: offset,
-            heading: if fenced {
-                None
-            } else {
-                parse_canonical_heading(line)
-            },
-            level_three: !fenced && is_level_three_heading(line),
-        });
-        offset += raw.len();
-    }
-    records
+    split_lines_keep_ends(text)
+        .into_iter()
+        .zip(&lines)
+        .enumerate()
+        .map(|(index, (raw, line))| {
+            let start = offset;
+            offset += raw.len();
+            let open = !fenced.contains(&index);
+            LineRecord {
+                start,
+                heading: open.then(|| parse_canonical_heading(line)).flatten(),
+                level_three: open && is_level_three_heading(line),
+            }
+        })
+        .collect()
 }
 
 fn is_level_three_heading(line: &str) -> bool {
@@ -304,77 +244,222 @@ pub fn parse_oos_blocks(text: &str, boundary: BlockBoundary) -> Vec<OosBlock> {
     blocks
 }
 
-/// Return where the fence opened at `open_start` ends, if a line closes it.
+/// Return the lines of `text` that sit outside every balanced code fence.
 ///
-/// A run longer than three shortens until a closer matches, because the
-/// Python owner's greedy fence group backtracks the same way: a run of four
-/// opens a four-character fence when one closes it, and a three-character
-/// fence when only a run of three does. Longest run first, so the greedier
-/// reading wins, exactly as the backtracking engine resolves it.
-fn fence_close_end(text: &str, starts: &[usize], open_start: usize) -> Option<usize> {
-    let open = fence_open(line_at(text, open_start))?;
-    for length in (FENCE_MIN_RUN..=open.marker.len()).rev() {
-        let marker = &open.marker[..length];
-        let body_start = open_start + open.indent + length;
-        let close_start = starts
-            .iter()
-            .filter(|start| **start >= body_start)
-            .find(|start| closes_exact_fence(line_at(text, **start), marker));
-        if let Some(&close_start) = close_start {
-            return Some(close_start + line_at(text, close_start).len());
-        }
-    }
-    None
+/// Every record field, tag, and tally is read through this one view, so text a
+/// record only quotes never acts as the record's own. An opener no closer
+/// matches fences nothing, which keeps what follows it visible.
+#[must_use]
+pub fn unfenced_lines(text: &str) -> Vec<&str> {
+    let lines = split_text_lines(text);
+    let fenced = balanced_fence_line_indices(&lines);
+    lines
+        .into_iter()
+        .enumerate()
+        .filter(|(index, _line)| !fenced.contains(index))
+        .map(|(_index, line)| line)
+        .collect()
 }
 
-/// Remove every balanced fenced code block, leaving the surrounding prose.
+/// Report whether `text` leaves a code fence unclosed.
 ///
-/// An opener with no closer is left alone, and scanning resumes one byte
-/// later, so a truncated fence hides nothing that follows it.
-fn strip_fenced_code_blocks(text: &str) -> String {
-    let mut starts: Vec<usize> = vec![0];
-    starts.extend(text.match_indices('\n').map(|(index, _)| index + 1));
-    let mut output = String::new();
-    let mut copied = 0;
-    let mut cursor = 0;
-    while let Some(&open_start) = starts.iter().find(|start| **start >= cursor) {
-        match fence_close_end(text, &starts, open_start) {
-            Some(close_end) => {
-                output.push_str(&text[copied..open_start]);
-                copied = close_end;
-                cursor = close_end;
-            }
-            None => cursor = open_start + 1,
+/// Where such a document's records begin is undecidable, so nothing may be
+/// published from it. That covers a document that ends inside a fence, and one
+/// whose fence hides a record heading and then a line that opens another fence
+/// of the same kind: the later fence's closer may have closed the earlier one.
+#[must_use]
+pub fn has_unclosed_fence(text: &str) -> bool {
+    let lines = split_text_lines(text);
+    unclosed_fence_line(&lines).is_some() || a_fence_swallows_a_record(&lines)
+}
+
+/// Report whether a fenced region hides a record heading and a later opener.
+///
+/// Only an opener the region's own closer rule could have paired counts, so a
+/// longer outer fence may quote a shorter one.
+fn a_fence_swallows_a_record(lines: &[&str]) -> bool {
+    let fenced = balanced_fence_line_indices(lines);
+    let marker_at = |index: usize| fence_marker(trim_python_whitespace(lines[index]));
+    let mut opener = None;
+    let mut heading_hidden = false;
+    for &index in &fenced {
+        if index == 0 || !fenced.contains(&(index - 1)) {
+            opener = index.checked_sub(1).and_then(marker_at);
+            heading_hidden = false;
+        }
+        if is_canonical_heading(lines[index], None) {
+            heading_hidden = true;
+        } else if heading_hidden
+            && let (Some((open, open_length, _)), Some((marker, length, suffix))) =
+                (opener, marker_at(index))
+            && marker == open
+            && length >= open_length
+            && !trim_python_whitespace(suffix).is_empty()
+        {
+            return true;
         }
     }
-    output.push_str(&text[copied..]);
+    false
+}
+
+/// Return the URL of every `- **Filed URL**:` field a record itself carries.
+///
+/// A field starts at column zero outside code fences. Embedded observation text
+/// is always indented, so it can never forge a filing receipt.
+#[must_use]
+pub fn filed_url_fields(text: &str) -> Vec<String> {
+    unfenced_lines(text)
+        .into_iter()
+        .filter_map(|line| FILED_URL_FIELD_RE.captures(line))
+        .map(|captures| captures[1].to_owned())
+        .collect()
+}
+
+/// Report whether a record carries a `- **Filed URL**:` field of any value.
+#[must_use]
+pub fn has_filed_url_field(text: &str) -> bool {
+    unfenced_lines(text)
+        .into_iter()
+        .any(|line| FILED_URL_LABEL_RE.is_match(line))
+}
+
+/// Return a record's content without its ordinal, tally, or filing receipt.
+///
+/// Two records are the same observation only when this whole text matches.
+/// Quoted receipts and tallies are content and stay.
+#[must_use]
+pub fn oos_block_identity(block: &str) -> String {
+    let lines = split_text_lines(block);
+    let fenced = balanced_fence_line_indices(&lines);
+    let kept: Vec<&str> = lines
+        .iter()
+        .enumerate()
+        .filter(|(index, line)| {
+            fenced.contains(index)
+                || !(FILED_URL_LABEL_RE.is_match(line) || VOTE_TALLY_LINE_RE.is_match(line))
+        })
+        .map(|(_index, line)| *line)
+        .collect();
+    let joined = kept.join("\n");
+    HEADER_TOKEN_RE
+        .replacen(trim_python_whitespace(&joined), 1, NoExpand("### ITEM:"))
+        .split_whitespace()
+        .collect::<Vec<&str>>()
+        .join(" ")
+}
+
+/// Return the byte range of every inline code span of one line, backticks included.
+///
+/// A span closes on a run as long as the one that opened it, and an unmatched
+/// run is text. Outside a span a backslash escapes the character after it, so
+/// an escaped backtick is text too.
+fn inline_code_spans(line: &str) -> Vec<Range<usize>> {
+    let run = |start: usize| {
+        line[start..]
+            .bytes()
+            .take_while(|byte| *byte == b'`')
+            .count()
+    };
+    let mut spans = Vec::new();
+    let mut cursor = 0;
+    while let Some(found) = line[cursor..].find(['`', '\\']) {
+        let open = cursor + found;
+        if line[open..].starts_with('\\') {
+            cursor = open + 1 + line[open + 1..].chars().next().map_or(0, char::len_utf8);
+            continue;
+        }
+        let length = run(open);
+        cursor = open + length;
+        let mut search = cursor;
+        while let Some(found) = line[search..].find('`') {
+            let start = search + found;
+            search = start + run(start);
+            if search - start == length {
+                spans.push(open..search);
+                cursor = search;
+                break;
+            }
+        }
+    }
+    spans
+}
+
+/// Replace every inline code span of one line that `dropped` accepts.
+fn drop_inline_code(line: &str, dropped: impl Fn(&str) -> bool) -> String {
+    let mut output = String::new();
+    let mut cursor = 0;
+    for span in inline_code_spans(line) {
+        output.push_str(&line[cursor..span.start]);
+        cursor = if dropped(&line[span.clone()]) {
+            output.push(' ');
+            span.end
+        } else {
+            span.start
+        };
+    }
+    output.push_str(&line[cursor..]);
     output
 }
 
-/// Return the line beginning at `start`, without its trailing newline.
-fn line_at(text: &str, start: usize) -> &str {
-    let rest = &text[start..];
-    rest.find('\n').map_or(rest, |index| &rest[..index])
+fn without_markup(text: &str) -> String {
+    text.replace(['`', '*', '\\'], "")
+}
+
+/// Return one line as the dedicated-field check reads it: without its markup.
+///
+/// A code span that holds both the label and the `security` value quotes the
+/// field, so it is dropped, whatever markup it holds inside. A label and a value
+/// marked up apart are the field.
+#[must_use]
+pub(super) fn field_text(line: &str) -> String {
+    without_markup(&drop_inline_code(line, |span| {
+        QUOTED_SECURITY_FIELD_RE.is_match(&without_markup(span))
+    }))
 }
 
 /// Report whether a block carries an explicit security tag.
 ///
-/// Fenced code is removed first: a reviewer quoting a security heading inside
-/// an example must not route the quoting block to the private channel.
+/// Three signals route a block privately: a tag opening its heading, a
+/// dedicated `focus-area` field line, and the canonical `focus-area=security`
+/// token anywhere in it. Fenced code is ignored for all three. A field or a
+/// token quoted whole in inline code is ignored too, so a quoted example does
+/// not route its quoter.
 #[must_use]
 pub fn is_security_block_text(text: &str) -> bool {
-    let without_fences = strip_fenced_code_blocks(text);
-    let lines = split_text_lines(&without_fences);
+    let lines = unfenced_lines(text);
     if lines
         .first()
         .is_some_and(|first| SECURITY_HEADER_RE.is_match(first))
     {
         return true;
     }
-    lines.iter().any(|line| {
-        let cleaned = line.replace(['`', '*'], "");
-        SECURITY_FIELD_RE.is_match(trim_python_whitespace(&cleaned))
-    })
+    if lines
+        .iter()
+        .any(|line| SECURITY_FIELD_RE.is_match(trim_python_whitespace(&field_text(line))))
+    {
+        return true;
+    }
+    let prose: Vec<String> = lines
+        .iter()
+        .map(|line| drop_inline_code(line, |_span| true).replace('*', ""))
+        .collect();
+    SECURITY_TOKEN_RE.is_match(&prose.join("\n"))
+}
+
+/// Return every record of `text` that must not be published.
+///
+/// A document that leaves a code fence unclosed is undecidable, so it is
+/// returned whole.
+#[must_use]
+pub fn private_records(text: &str) -> Vec<String> {
+    if has_unclosed_fence(text) {
+        return vec![text.to_owned()];
+    }
+    parse_oos_blocks(text, BlockBoundary::ItemHeading)
+        .into_iter()
+        .map(|block| block.block)
+        .filter(|block| is_security_block_text(block))
+        .collect()
 }
 
 /// Report whether a canonical block is eligible for OOS filing.
@@ -420,23 +505,16 @@ pub fn normalize_oos_block_header(seq: u64, block_text: &str) -> String {
     output
 }
 
-/// Report whether a review artifact marked this block fileable.
-fn artifact_marked_fileable(block: &str) -> bool {
-    FILEABLE_RE.is_match(block)
-}
-
 /// Report whether `block` carries an accepted, fileable vote tally.
-fn is_vote_tally_eligible(block: &str) -> bool {
-    let mut found_result = false;
-    let mut found_accepted = false;
-    for line in split_text_lines(block) {
-        if !line.starts_with("Vote tally: ") || !PRESENT_RESULT_RE.is_match(line) {
-            continue;
-        }
-        found_result = true;
-        found_accepted |= ACCEPTED_RESULT_RE.is_match(line);
-    }
-    found_result && found_accepted && artifact_marked_fileable(block)
+///
+/// Both decisions come from the final unfenced tally line. The tally writer
+/// appends that line after the reviewer's text, so an earlier one is quoted.
+#[must_use]
+pub fn is_accepted_fileable_block(block: &str) -> bool {
+    unfenced_lines(block)
+        .into_iter()
+        .rfind(|line| VOTE_TALLY_LINE_RE.is_match(line))
+        .is_some_and(|line| ACCEPTED_RESULT_RE.is_match(line) && FILEABLE_RE.is_match(line))
 }
 
 /// Report whether `block` re-parses as exactly one OOS-eligible record.
@@ -463,7 +541,7 @@ pub fn serialize_accepted_oos(text: &str) -> SerializedOos {
             result.held_security += 1;
             continue;
         }
-        if !is_vote_tally_eligible(&block.block) {
+        if !is_accepted_fileable_block(&block.block) {
             continue;
         }
         result.accepted += 1;
@@ -479,10 +557,10 @@ pub fn serialize_accepted_oos(text: &str) -> SerializedOos {
 #[cfg(test)]
 mod tests {
     use super::{
-        BlockBoundary, OosItemKind, count_non_security_blocks, is_canonical_heading,
-        is_oos_eligible_block, is_security_block_text, normalize_oos_block_header,
-        parse_canonical_heading, parse_oos_blocks, serialize_accepted_oos,
-        strip_fenced_code_blocks,
+        BlockBoundary, OosItemKind, count_non_security_blocks, filed_url_fields,
+        has_filed_url_field, has_unclosed_fence, is_canonical_heading, is_oos_eligible_block,
+        is_security_block_text, normalize_oos_block_header, parse_canonical_heading,
+        parse_oos_blocks, private_records, serialize_accepted_oos,
     };
 
     const ACCEPTED: &str = concat!(
@@ -555,12 +633,49 @@ mod tests {
     }
 
     #[test]
-    fn unclosed_fence_still_hides_the_rest_of_the_file() {
-        let text = "```\n### OOS_1: hidden\n";
-        assert_eq!(
-            parse_oos_blocks(text, BlockBoundary::ItemHeading),
-            [] as [crate::issue::oos_record::OosBlock; 0]
-        );
+    fn an_unclosed_fence_hides_no_record() {
+        let text = "### OOS_1: a\n```\n### OOS_2: [security] b\n";
+        assert!(has_unclosed_fence(text));
+        assert_eq!(parse_oos_blocks(text, BlockBoundary::ItemHeading).len(), 2);
+        assert_eq!(private_records(text), [text]);
+        assert!(!has_unclosed_fence("```\nx\n```\n"));
+    }
+
+    #[test]
+    fn a_later_records_code_block_does_not_close_an_unclosed_fence() {
+        let swallowed = "### OOS_1: a\n```\nopen\n### OOS_2: [security] b\n```rust\nx\n```\n";
+        assert!(has_unclosed_fence(swallowed));
+        assert_eq!(private_records(swallowed), [swallowed]);
+        for quoted in [
+            "### OOS_1: a\n````\n### OOS_2: q\n```rust\nx\n```\n````\n",
+            "### OOS_1: a\n~~~\n### OOS_2: q\n```rust\nx\n```\n~~~\n",
+            "### OOS_1: a\n```\n```rust\n### OOS_2: q\n```\n",
+            "### OOS_1: a\n```\n### OOS_2: q\n```\n```rust\nx\n```\n",
+        ] {
+            assert!(!has_unclosed_fence(quoted), "{quoted}");
+        }
+    }
+
+    #[test]
+    fn a_field_quoted_whole_in_inline_code_is_not_the_field() {
+        for text in [
+            "### OOS_1: t\n`focus-area=security`\n",
+            "### OOS_1: t\n`- **focus-area**: security` in prose is misread\n",
+        ] {
+            assert!(!is_security_block_text(text), "{text}");
+        }
+        for text in [
+            "### OOS_1: t\n`focus-area`: `security`\n",
+            "### OOS_1: t\n- **`focus-area`**: security\n",
+            "### OOS_1: t\nSee \\`focus-area=security\\` here\n",
+            "### OOS_1: t\nSee \\\\\\`focus-area=security` here\n",
+            "### OOS_1: t\n\\`focus-area: security\\`\n",
+        ] {
+            assert!(is_security_block_text(text), "{text}");
+        }
+        assert!(!is_security_block_text(
+            "### OOS_1: t\nSee \\\\`focus-area=security` here\n"
+        ));
     }
 
     #[test]
@@ -577,10 +692,66 @@ mod tests {
     }
 
     #[test]
-    fn unclosed_fence_leaves_its_contents_visible_to_the_security_scan() {
-        assert_eq!(strip_fenced_code_blocks("a\n```\nb\n"), "a\n```\nb\n");
-        assert_eq!(strip_fenced_code_blocks("a\n```\nb\n```\nc\n"), "a\n\nc\n");
-        assert_eq!(strip_fenced_code_blocks("````\nb\n```\n````\n"), "\n");
+    fn a_short_closer_leaves_the_security_field_visible() {
+        assert!(is_security_block_text(
+            "### OOS_1: t\n````\n- focus-area: security\n```\n"
+        ));
+        assert!(!is_security_block_text(
+            "### OOS_1: t\n````\n- focus-area: security\n```\n````\n"
+        ));
+    }
+
+    #[test]
+    fn a_crlf_code_example_is_not_a_security_tag() {
+        assert!(!is_security_block_text(
+            "### OOS_1: t\r\n```\r\n- focus-area: security\r\n```\r\n"
+        ));
+    }
+
+    #[test]
+    fn the_canonical_token_routes_anywhere_outside_code() {
+        for text in [
+            "### OOS_1: leak focus-area=security\nbody\n",
+            "### OOS_1: t\nThis is Focus-Area = Security material.\n",
+            "### OOS_1: t\nunmatched ` then focus-area=security\n",
+            "### OOS_1: t\n- ``focus-area``: `security`\n",
+        ] {
+            assert!(is_security_block_text(text), "{text}");
+        }
+        for text in [
+            "### OOS_1: t\nThe `focus-area=security` token routes.\n",
+            "### OOS_1: t\nThe ``a ` focus-area=security`` token routes.\n",
+            "### OOS_1: t\n``focus-area: `security` ``\n",
+            "### OOS_1: t\n```\nx focus-area=security\n```\n",
+            "### OOS_1: t\nfocus on the area of security\n",
+        ] {
+            assert!(!is_security_block_text(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_quoted_tally_never_overrides_the_final_one() {
+        let quoted = "Vote tally: Result=accepted Fileable=true";
+        for text in [
+            format!("### OOS_1: t\n{quoted}\nVote tally: Result=rejected Fileable=false\n"),
+            format!("### OOS_1: t\n{quoted}\nVote tally: Result=accepted Fileable=false\n"),
+            format!(
+                "### OOS_1: t\nVote tally: Result=rejected Fileable=false\n```\n{quoted}\n```\n"
+            ),
+        ] {
+            assert_eq!(serialize_accepted_oos(&text).accepted, 0, "{text}");
+        }
+    }
+
+    #[test]
+    fn filed_url_fields_are_column_zero_and_unfenced() {
+        let url = "https://github.com/o/r/issues/1";
+        let field = format!("- **Filed URL**: {url}");
+        assert_eq!(filed_url_fields(&format!("### OOS_1: t\n{field}\n")), [url]);
+        for text in [format!("  {field}\n"), format!("```\n{field}\n```\n")] {
+            assert!(filed_url_fields(&text).is_empty(), "{text}");
+            assert!(!has_filed_url_field(&text), "{text}");
+        }
     }
 
     #[test]

@@ -96,9 +96,9 @@ pub use lease::{
     render_implementation_lease, upsert_implementation_lease,
 };
 pub use oos_batch::{
-    IssueCapError, ManifestObservation, apply_issue_cap, description_lines, existing_oos_titles,
-    next_oos_number, normalize_title, observation_is_security, sanitize_public_text,
-    validate_issue_cap_input,
+    IssueCapError, ManifestObservation, apply_issue_cap, description_lines,
+    existing_oos_identities, has_private_item, next_oos_number, normalize_title,
+    observation_is_security, sanitize_public_text, validate_issue_cap_input,
 };
 pub use oos_conflict::{
     ConflictPlan, FILE_CONFLICT_DEFAULT_CLUSTER_CAP, FILE_CONFLICT_DEFAULT_GLOBAL_CAP,
@@ -128,8 +128,10 @@ pub use oos_priority::{
 };
 pub use oos_record::{
     BlockBoundary, CanonicalHeading, OosBlock, OosItemKind, SerializedOos,
-    count_non_security_blocks, is_canonical_heading, is_oos_eligible_block, is_security_block_text,
-    normalize_oos_block_header, parse_canonical_heading, parse_oos_blocks, serialize_accepted_oos,
+    count_non_security_blocks, has_filed_url_field, has_unclosed_fence, is_accepted_fileable_block,
+    is_canonical_heading, is_oos_eligible_block, is_security_block_text,
+    normalize_oos_block_header, oos_block_identity, parse_canonical_heading, parse_oos_blocks,
+    private_records, serialize_accepted_oos,
 };
 pub use report_core::{
     BODY_CAP, CategoryCount, CategoryIndex, CategoryLabel, CategoryMode, CoverageStats,

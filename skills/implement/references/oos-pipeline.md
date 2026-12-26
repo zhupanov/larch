@@ -44,11 +44,13 @@ The design artifact resolves from `$DESIGN_TMPDIR/oos-accepted-design.md` when t
 
 External implementer `oos_observations[]` reach the main-agent artifact through the Rust `oos materialize-manifest` owner. Prompt-side code must not parse the manifest JSON.
 
-Security-routed observations remain in `$IMPLEMENT_TMPDIR/security-oos-observations.md`. They never enter public filing. A dedicated `- **focus-area**:` field whose value begins with `security`, including a suffix such as `security-hardening`, selects that route. Description prose that merely mentions `focus-area = security` does not. Private disposition follows `${CLAUDE_PLUGIN_ROOT}/docs/security/workflow-trust-and-mutations.md`.
+Security-routed observations remain in `$IMPLEMENT_TMPDIR/security-oos-observations.md`. They never enter public filing. Three signals select that route: a dedicated `- **focus-area**:` field whose value begins with `security`, including a suffix such as `security-hardening`; a heading or manifest title that starts with `[security]`; and the token `focus-area=security` anywhere in the record, spaces around `=` allowed. Fenced code never selects it, and neither does the token or a whole field quoted inside inline code. Observations collapse only when their whole content is identical before redaction, so two with the same title are both kept. Private disposition follows `${CLAUDE_PLUGIN_ROOT}/docs/security/workflow-trust-and-mutations.md`.
+
+An accepted file can also hold such a record, because implementers write it directly. The driver copies each one without a `Filed URL` to the sidecar and files the public records. The checkpoint then reports `security_sidecar_present`. Remove a disposed record from the accepted file before you clear the sidecar, or the next run keeps it again.
 
 ### 2. Recover durable evidence
 
-Before creating anything, the driver reads `$IMPLEMENT_TMPDIR/oos-issues-created.md`, the run-scoped `oos-issues.ndjson`, and structured `- **Filed URL**:` fields in accepted blocks.
+Before creating anything, the driver reads `$IMPLEMENT_TMPDIR/oos-issues-created.md`, the run-scoped `oos-issues.ndjson`, and structured `- **Filed URL**:` fields in accepted blocks. A field counts only at column zero outside code fences, so a quoted or indented one is no receipt.
 
 It matches persisted evidence by filed URL or source-scoped stable ID first, then by normalized title. Combining and capping may bind several source IDs to one filed issue. A retry files only unmatched blocks. When only sentinel evidence survives, the driver materializes strict filed-URL evidence before the checkpoint.
 
@@ -56,7 +58,18 @@ This recovery is deterministic. The Rust filer does not invoke `/issue` semantic
 
 ### 3. Combine and cap the pending batch
 
-The driver writes `$IMPLEMENT_TMPDIR/oos-combined.md`. For two or more pending blocks, it asks the bounded shared Codex launcher to combine related observations. Missing Codex, a failed launch, invalid output, or output that increases the item count keeps the original batch and records a warning.
+The driver collapses pending blocks only when their whole content is identical, and the survivor keeps every source ID.
+
+The driver screens before it creates anything. It holds the whole pass when:
+
+- an accepted file leaves a code fence unclosed;
+- the combine answer carries a security signal or an unclosed fence, even when the launcher failed, or cannot be read;
+- before combining, the batch carries a security signal or the items the publisher reads are not its records one by one;
+- a final title or body part carries a security signal after capping, sanitizing, and splitting.
+
+A hold files nothing, keeps the text in `security-oos-observations.md`, and returns status `security_sidecar_present`. A rerun holds again until the sidecar is cleared. When the sidecar cannot be read or written, the driver files nothing and returns `security_hold_failed`.
+
+The driver writes `$IMPLEMENT_TMPDIR/oos-combined.md`. For two or more pending blocks, it asks the bounded shared Codex launcher to combine related observations. Missing Codex, a failed launch, other invalid output, or output that increases the item count keeps the original batch and records a warning.
 
 The Rust issue-cap owner then applies `OOS_ISSUES_PER_RUN_CAP` in process. A cap refusal fails closed before issue creation. Rollups preserve every source block and inherit `oos-correctness` priority when any source has `focus-area: correctness` or `focus-area: regression`.
 
