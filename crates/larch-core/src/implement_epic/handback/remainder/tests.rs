@@ -146,6 +146,44 @@ mod remainder_tests {
     }
 
     #[test]
+    fn a_replay_takes_no_step_the_hand_backs_own_text_names_for_a_split_part() {
+        // The note's entry of this text reads as one naming split parts.
+        let text = "parts of s7 still needed";
+        let mut table = StateTable::new(vec![step("s4", "o/r#4", StepState::Merged)]);
+        let (_, chosen) = link(&mut table, "s4", text, None).expect("link");
+        let recorded = names(&chosen);
+        assert_eq!(recorded, ["s4-rest"]);
+        let added = |table: &StateTable| {
+            replay(table, "s4", text, &recorded)
+                .expect("replay")
+                .map(|(_, new)| new)
+        };
+        table.steps.push(step("s7", "o/r#7", StepState::Todo));
+        assert_eq!(added(&table), Some("s4-rest".to_owned()));
+        table.steps.push(step("s4-rest", "o/r#9", StepState::Todo));
+        assert_eq!(added(&table), Some("s4-rest2".to_owned()));
+        table.get_mut("s4-rest").expect("rest").issue = Some("o/r#4".to_owned());
+        assert_eq!(added(&table), None);
+    }
+
+    #[test]
+    fn a_replay_asks_for_no_step_while_a_split_part_holds_the_rest() {
+        let mut table = StateTable::new(vec![
+            step("s4", "o/r#4", StepState::Merged),
+            step("s4-p2", "o/r#20", StepState::Merged),
+        ]);
+        table.get_mut("s4").expect("s4").note =
+            "split: part 1 of the split posted on o/r#4; parts s4-p2; left: parts s4-p2".to_owned();
+        let (line, chosen) = link(&mut table, "s4", "parts still needed", None).expect("link");
+        assert_eq!(line, "remainder linked s4-p2");
+        let recorded = names(&chosen);
+        assert_eq!(
+            replay(&table, "s4", "parts still needed", &recorded),
+            Ok(None)
+        );
+    }
+
+    #[test]
     fn a_bar_in_the_text_is_written_as_a_slash_in_the_note() {
         assert_eq!(
             noted("-", "a | b", &list(&["s7"])),

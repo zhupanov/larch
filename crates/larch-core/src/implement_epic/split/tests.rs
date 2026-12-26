@@ -201,6 +201,17 @@ mod split_tests {
     }
 
     #[test]
+    fn a_part_step_is_named_after_its_split_step() {
+        assert!(is_part_step("s4", "s4-p2"));
+        assert!(is_part_step("s4-p2", "s4-p2-p3"));
+        for other in [
+            "s4", "s4-rest", "s4-p1", "s4-p02", "s4-p", "s5-p2", "s4-p2-p3",
+        ] {
+            assert!(!is_part_step("s4", other), "{other}");
+        }
+    }
+
+    #[test]
     fn the_step_and_its_part_names_are_checked() {
         let parts = parse(SPLIT).expect("split");
         let mut table = table();

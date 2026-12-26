@@ -497,6 +497,49 @@ mod reply_left_tests {
         }
     }
 
+    /// #9922: a step of another issue under the proposed name holds nothing,
+    /// though the note's entry reads as one naming split parts; a true split
+    /// part holds the rest.
+    fn parts_replayed(kind: ForgeKind) {
+        const LEFT: &str = "parts still needed";
+        let world = world(kind, Vec::new());
+        write_handback(&world, "s4", &merged(kind, LEFT));
+        let add = |name: &str| {
+            format!(
+                "remainder add {name} {i} s4 the rest of {i} after step s4: {LEFT}",
+                i = issue(kind, 4)
+            )
+        };
+        assert_eq!(
+            lines(record(&world, "s4", None)).last(),
+            Some(&add("s4-rest"))
+        );
+        add_step(&world, step(kind, "s4-rest", 9, StepState::Todo));
+        let replay = lines(record(&world, "s4", None));
+        assert_eq!(replay.last(), Some(&add("s4-rest2")), "{replay:?}");
+
+        let world = self::world(kind, vec![step(kind, "s4-p2", 20, StepState::Merged)]);
+        let split = format!(
+            "split: part 1 of the split posted on {}; parts s4-p2; left: parts s4-p2",
+            issue(kind, 4)
+        );
+        set_note(&world, "s4", &split);
+        write_handback(&world, "s4", &merged(kind, LEFT));
+        assert_eq!(
+            lines(record(&world, "s4", None)).last().map(String::as_str),
+            Some("remainder linked s4-p2")
+        );
+        let replay = lines(record(&world, "s4", None));
+        assert_eq!(replay.len(), 1, "{replay:?}");
+    }
+
+    #[test]
+    fn a_replay_takes_only_a_true_split_part_for_the_rest_on_both_forges() {
+        for kind in KINDS {
+            parts_replayed(kind);
+        }
+    }
+
     /// #9208 acceptance 5: the end-of-session sweep over a run whose owner
     /// left one job prints `stopped <step> <job>` and notes it in the step's
     /// log; a job that outlives its KILL prints `unanswered <step> <job>

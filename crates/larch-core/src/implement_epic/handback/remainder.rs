@@ -6,7 +6,10 @@
 //! rest, and `<step dir>/left.tsv` keeps that record where a later note
 //! replaced by the session cannot lose it.
 
-use super::super::table::{StateTable, Step, StepKind, StepState};
+use super::super::{
+    split::is_part_step,
+    table::{StateTable, Step, StepKind, StepState},
+};
 use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
 
@@ -138,6 +141,9 @@ pub fn split_parts(note: &str) -> Vec<String> {
 /// status; else every other issue step on the issue not `merged`, `done` or
 /// `dropped`, in table order; else the split parts the note names that the
 /// state has, in any status.
+///
+/// The note also holds a hand-back's own text, which can read as a list of
+/// parts, so only a step named as a part of this step's split is one (#9922).
 fn holding(
     table: &StateTable,
     name: &str,
@@ -172,7 +178,7 @@ fn holding(
     let note = table.get(name).map_or("", |step| step.note.as_str());
     Ok(split_parts(note)
         .into_iter()
-        .filter(|part| table.get(part).is_some())
+        .filter(|part| is_part_step(name, part) && table.get(part).is_some())
         .collect())
 }
 

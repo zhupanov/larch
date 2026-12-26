@@ -202,6 +202,15 @@ pub fn part_step(step: &str, part: u32) -> String {
     format!("{step}-p{part}")
 }
 
+/// Whether `name` is the step name of a part a split of `step` files: the
+/// first part is `step` itself.
+#[must_use]
+pub fn is_part_step(step: &str, name: &str) -> bool {
+    name.rsplit_once("-p")
+        .and_then(|(_, part)| part.parse().ok())
+        .is_some_and(|part| part > 1 && part_step(step, part) == name)
+}
+
 /// The hidden marker line under the split's comment on the step's issue.
 #[must_use]
 pub fn split_marker(step: &str) -> String {
