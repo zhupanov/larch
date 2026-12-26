@@ -686,7 +686,8 @@ fn same_file(one: &Path, other: &Path) -> bool {
 }
 
 /// Refuse a launch whose settings sign in by something else than the selected
-/// login. `home` is the one the child reads its settings from. The operator's settings are never changed or switched off.
+/// login. `home` is the one the child reads its settings from. The operator's
+/// settings are never changed or switched off.
 fn check_settings(
     vendor: &dyn AccountVendor,
     home: &Path,
