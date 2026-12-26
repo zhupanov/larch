@@ -42,7 +42,7 @@ use larch_core::{
     count_non_security_oos_blocks, count_rejected_oos_markers_from_ndjson, existing_oos_identities,
     next_oos_number, normalize_oos_block_header, normalize_title, parse_conflict_cap,
     parse_issue_input, plan_file_conflict_deps, python_str, read_universal_newlines,
-    render_deps_tsv, serialize_accepted_oos, universal_newlines,
+    render_deps_tsv, review::read_finding_text, serialize_accepted_oos, universal_newlines,
 };
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -296,12 +296,8 @@ pub fn materialize(manifest: &Path, tmpdir: &Path, count_only: bool) -> Result<u
 
 /// Append the private entries the sidecar file does not hold yet.
 pub fn retain_privately(sidecar: &Path, entries: &[String]) -> Result<bool, String> {
-    let existing = match fs::read(sidecar) {
-        Ok(bytes) => universal_newlines(&String::from_utf8_lossy(&bytes)).into_owned(),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(error) => return Err(error.to_string()),
-    };
-    let Some(text) = with_private_entries(&existing, entries) else {
+    let existing = read_finding_text(sidecar).map_err(|error| error.to_string())?;
+    let Some(text) = with_private_entries(&universal_newlines(&existing), entries) else {
         return Ok(false);
     };
     atomic_write(sidecar, &text)?;
