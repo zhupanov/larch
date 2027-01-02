@@ -319,6 +319,7 @@ mod review_engine_searching_tests {
             "**Declined:** none",
             "**Declined**: None.",
             "> declined: a part",
+            "\u{ab}declined: a part\u{bb}",
             "```\ndeclined: a part\n```",
         ] {
             assert!(!declines(&marked(body)), "{body}");

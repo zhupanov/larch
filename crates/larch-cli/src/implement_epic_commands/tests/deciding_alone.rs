@@ -865,6 +865,11 @@ pub(super) mod deciding_alone_tests {
             let host = Host::new(kind, &[("a", ""), ("b", "")]).begun();
             let why = "the review of step a can't go on after 3 calls: everyone who may do some work declined a part of it: the search";
             let handed = format!("escalate infra {why}");
+            // Of another step it is taken for what passes.
+            assert_eq!(deciding_alone::takes(&host.run, "b", &handed), Ok(true));
+            let rows = host.run.waiting().expect("the rows");
+            assert!(deciding::is_passing(&rows[0].why), "{}", rows[0].why);
+            deciding_alone::withdraw(&host.run, &rows[0], "seen").expect("taken back");
             assert_eq!(deciding_alone::takes(&host.run, "a", &handed), Ok(true));
             deciding_alone::settle_rows(&host.run, &Pace::fake(Host::now())).expect("settled");
             assert_eq!(questions(&host), 0);

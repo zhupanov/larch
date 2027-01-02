@@ -180,7 +180,8 @@ pub fn is_whole(run: &Run, step: &str) -> Result<bool, String> {
 }
 
 /// What waits for the reviewers of `step`.
-fn what(step: &str) -> String {
+#[must_use]
+pub fn what(step: &str) -> String {
     format!("the review of step {step}")
 }
 

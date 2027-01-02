@@ -13,7 +13,7 @@ use super::{
     checkpoint, declined, holding, landing, ledger, outcomes, posting,
     recording::StateLock,
     recovering::{self, is_answered, loop_of},
-    review_first::child_panel::SIGNED_OUT,
+    review_first::child_panel::{self, SIGNED_OUT},
     rule_change,
     session_requests::dir_of,
     settling_merged,
@@ -704,8 +704,10 @@ pub(super) fn takes(run: &Run, step: &str, line: &str) -> Result<bool, String> {
         if is_signed_out(why) {
             return ask_login(run, step, why).map(|()| true);
         }
-        // That doesn't pass: the step is given up.
-        if outages::is_declined_by_all(why) {
+        // That doesn't pass: the step is given up. Another step's review is no reason.
+        if outages::is_declined_by_all(why)
+            && why.starts_with(&outages::begins(&child_panel::what(step)))
+        {
             ask_once(run, &[step.to_owned()], why)?;
             return Ok(true);
         }

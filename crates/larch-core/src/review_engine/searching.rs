@@ -425,7 +425,12 @@ pub fn declines(answer: &str) -> bool {
     let mut plain = (lines.iter().enumerate()).filter(|(at, _)| !fenced.contains(at));
     plain.any(|(_, line)| {
         // A bullet and bold letters change nothing. A quote is of something else.
-        let of_quote = |it| ['>', '`', '"', '\'', '\u{201c}', '\u{2018}'].contains(&it);
+        let of_quote = |it| {
+            [
+                '>', '`', '"', '\'', '\u{201c}', '\u{201e}', '\u{2018}', '\u{ab}', '\u{2039}',
+            ]
+            .contains(&it)
+        };
         let line = line.trim_start_matches(|it: char| !it.is_alphanumeric() && !of_quote(it));
         let what = line.to_lowercase().strip_prefix(DECLINES).and_then(|rest| {
             let what = rest.trim_start_matches(['*', '_', ' ']).strip_prefix(':')?;
