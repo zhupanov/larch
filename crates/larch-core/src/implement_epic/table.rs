@@ -438,10 +438,9 @@ pub fn is_change_ref(text: &str) -> bool {
 pub fn reference_parts(text: &str, separator: char) -> Option<(&str, u64)> {
     let (project, number) = text.rsplit_once(separator)?;
     let number = number.parse::<u64>().ok().filter(|number| *number > 0)?;
-    // A repository's name can begin with a dot, as `.github` does.
-    let (owner, rest) = project.split_once('/')?;
-    let is_name = |it: &str| !matches!(it, "." | "..") && is_token(&format!("0{it}"));
-    let valid = is_token(owner) && rest.split('/').all(|it| !it.is_empty() && is_name(it));
+    // As the forge's own parser takes them: one can begin with a dot, as `.github` does.
+    let is_name = |it: &str| !matches!(it, "" | "." | "..") && is_token(&format!("0{it}"));
+    let valid = project.contains('/') && project.split('/').all(is_name);
     valid.then_some((project, number))
 }
 
@@ -1358,11 +1357,16 @@ mod tests {
     /// A repository's name can begin with a dot, as `.github` does.
     #[test]
     fn an_epic_of_any_repository_has_its_digest_elsewhere() {
-        for epic in ["acme/.github#42", "acme/_docs#42", "acme/app#42"] {
+        for epic in [
+            "acme/.github#42",
+            "acme/_docs#42",
+            ".acme/app#42",
+            "acme/app#42",
+        ] {
             assert_eq!(epic_mark(epic, "acme/app2"), epic_digest(epic));
             assert_eq!(epic_mark(epic, project_of(epic).expect("project")), epic);
         }
-        for none in ["acme/..#4", ".acme/app#4", "acme/#4", "acme#4"] {
+        for none in ["acme/..#4", "../app#4", "acme/#4", "/app#4", "acme#4"] {
             assert!(!is_issue_ref(none), "{none}");
         }
     }

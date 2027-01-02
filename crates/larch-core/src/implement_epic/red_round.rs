@@ -331,7 +331,7 @@ fn awaited(check: &Check, waited: i64) -> bool {
 }
 
 /// The name of a job, by which it is known again at another head. One that looks like a
-/// secret has its digest in it, which tells it from another.
+/// secret has the digest of its [`Check::label`] in it, which tells it from another.
 #[must_use]
 pub fn name_of(check: &Check) -> String {
     let name = if check.workflow.is_empty() {
@@ -343,7 +343,7 @@ pub fn name_of(check: &Check) -> String {
     if public == name {
         public
     } else {
-        format!("{public}, {}", Digest::of(&name))
+        format!("{public}, {}", Digest::of(&check.label()))
     }
 }
 
@@ -351,7 +351,7 @@ pub fn name_of(check: &Check) -> String {
 /// job `name`.
 #[must_use]
 pub fn is_label(label: &str, name: &str) -> bool {
-    word(name) == label
+    word(name) == label || name.ends_with(&format!(", {}", Digest::of(label)))
 }
 
 impl Steps {

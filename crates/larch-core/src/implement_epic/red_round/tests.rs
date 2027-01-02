@@ -733,9 +733,14 @@ mod red_round_tests {
         assert!(!kept.contains("integration-tests"), "{kept}");
         // So do the jobs of another name, which an answer goes by.
         let named = |name: &str| Check {
-            name: format!("task-integration-tests-{name}"),
+            name: format!("task-integration-tests-{name} build"),
             ..check("1", FAILED)
         };
+        for name in ["linux", "windows"] {
+            // The landing knows each by its label.
+            let is_own = is_label(&named("linux").label(), &name_of(&named(name)));
+            assert_eq!(is_own, name == "linux");
+        }
         let both = [named("linux"), named("windows")].map(|it| name_of(&it));
         assert_ne!(both[0], both[1]);
         assert!(!both.concat().contains("integration-tests"), "{both:?}");

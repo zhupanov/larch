@@ -641,50 +641,85 @@ mod repair_children_tests {
         }
     }
 
-    /// What only the filing finds to be for members isn't named either: in the driver's own
-    /// words, or where the issue was still for everyone when it was first looked at.
-    #[test]
-    fn a_repair_names_no_issue_that_turns_out_to_be_for_members() {
-        for kind in KINDS {
-            let mut rounds = Rounds::new(kind, some(1, 2, &[]), Vec::new());
-            let n = names(kind);
-            let forge = Arc::clone(&rounds.epic.world.forge);
-            let at = |number: u32| format!("{}#{number}", n.app);
-            forge.add_issue(&at(11), "pages", "text");
+    /// Make `issue` one for members as the forge is next asked for an issue's parent.
+    fn closes_late(rounds: &Rounds, issue: &str) {
+        let (forge, issue) = (Arc::clone(&rounds.epic.world.forge), issue.to_owned());
+        let closes = move || {
             let mut state = forge.state();
-            let issue = state.issues.get_mut(&at(11)).expect("issue");
+            state.issues.get_mut(&issue).expect("issue").members_only = true;
+        };
+        let mut state = rounds.epic.world.forge.state();
+        (state.before).insert("parent_of".to_owned(), CallHook(Box::new(closes)));
+    }
+
+    /// Nor do the driver's own words name one, whichever group they are of.
+    #[test]
+    fn a_repair_has_no_words_that_name_an_issue_for_members() {
+        for kind in KINDS {
+            let rounds = Rounds::new(kind, some(1, 4, &[]), Vec::new());
+            let n = names(kind);
+            let there = format!("{}#11", n.app);
+            let forge = &rounds.epic.world.forge;
+            forge.add_issue(&there, "pages", "text");
+            let mut state = forge.state();
+            let issue = state.issues.get_mut(&there).expect("issue");
             (issue.members_only, issue.open) = (true, false);
             drop(state);
-            let own = |number: u32, round: u8, more: &[&str]| {
-                group(&format!("{number} in {}", n.app), round, &[1], more)
+            let own = |number: u32, more: &[&str]| {
+                group(&format!("{number} in {}", n.app), 1, &[number], more)
             };
             let needs = "needs: 2: the reader that #11 describes";
-            let second = group(&format!("2 in {}", n.app), 1, &[2], &["changes: b.rs"]);
-            let first = own(1, 1, &["changes: a.rs", "same as: #11: the same", needs]);
-            rounds.answer(&[first, second]).expect("filed");
-            let (one, other) = (rounds.step(1, 1), rounds.step(1, 2));
-            let body = rounds.body(&one);
-            assert!(!body.contains("#11"), "{body}");
-            let blocker = other.issue.clone().expect("issue");
-            assert!(body.contains(&format!("{blocker}:\n")), "{body}");
+            let titled = own(4, &["changes: d.rs"]).replace("title: ", "title: as #11 says, ");
+            assert!(titled.contains("#11"), "{titled}");
+            let groups = [
+                own(1, &["changes: a.rs", "same as: #11: the same", needs]),
+                own(2, &["changes: b.rs"]),
+                own(3, &["changes: c.rs", needs]),
+                titled,
+            ];
+            rounds.answer(&groups).expect("filed");
+            let blocker = rounds.step(1, 2).issue.expect("issue");
+            for number in 1..=4 {
+                let step = rounds.step(1, number);
+                let body = rounds.body(&step);
+                assert!(!body.contains("#11"), "{body}");
+                assert_eq!(body.contains(&format!("{blocker}:\n")), number % 2 == 1);
+                let issue = step.issue.expect("issue");
+                let title = rounds.epic.world.forge.state().issues[&issue].title.clone();
+                assert!(!title.contains("#11"), "{title}");
+            }
+        }
+    }
 
-            rounds.set(&other.name, StepState::Doing);
+    /// Nor is one named that was for everyone when the filing first looked at it.
+    #[test]
+    fn a_repair_names_no_issue_that_is_for_members_by_now() {
+        for kind in KINDS {
+            let mut rounds = Rounds::new(kind, some(1, 1, &[]), Vec::new());
+            let n = names(kind);
+            let heading = format!("1 in {}", n.app);
+            rounds
+                .answer(&[group(&heading, 1, &[1], &["changes: a.rs"])])
+                .expect("filed");
+            let old = rounds.step(1, 1);
+            rounds.set(&old.name, StepState::Doing);
             rounds.again(2, some(2, 1, &[]));
-            let closes = {
-                let (forge, blocker) = (Arc::clone(&forge), blocker.clone());
-                move || {
-                    let mut state = forge.state();
-                    state.issues.get_mut(&blocker).expect("issue").members_only = true;
-                }
-            };
-            (forge.state().before).insert("parent_of".to_owned(), CallHook(Box::new(closes)));
-            let number = blocker.rsplit('#').next().expect("number");
-            let same = format!("same as: #{number}: the same");
-            let third = own(1, 2, &["changes: c.rs", &same]);
-            rounds.answer(&[third]).expect("filed");
-            assert!(!forge.state().before.contains_key("parent_of"));
+            let issue = old.issue.expect("issue");
+            closes_late(&rounds, &issue);
+            let number = issue.rsplit('#').next().expect("number");
+            let more = [
+                "changes: c.rs".to_owned(),
+                format!("same as: #{number}: the same"),
+                format!("needs: {}: what #{number} adds", old.name),
+            ];
+            let more = more.each_ref().map(String::as_str);
+            (rounds.answer(&[group(&heading, 2, &[1], &more)])).expect("filed");
+            let state = rounds.epic.world.forge.state();
+            assert!(!state.before.contains_key("parent_of"));
+            drop(state);
             let new = rounds.step(2, 1);
-            assert_ne!(new.name, other.name);
+            assert_ne!(new.name, old.name);
+            assert_eq!(new.blocked_by, [old.name]);
             let body = rounds.body(&new);
             assert!(!body.contains(&format!("#{number}")), "{body}");
         }
@@ -920,8 +955,12 @@ mod repair_children_tests {
     /// reads that, and an issue for members is not named to others.
     #[test]
     fn a_defect_found_again_in_repaired_code_gets_a_new_child() {
-        let each = |it| [(it, false, false), (it, true, false), (it, false, true)];
-        for (kind, private, is_closed) in KINDS.into_iter().flat_map(each) {
+        let each = |it| {
+            let open = [(it, false, None), (it, true, None)];
+            let closed = [false, true].map(|is_late| (it, false, Some(is_late)));
+            open.into_iter().chain(closed)
+        };
+        for (kind, private, closes) in KINDS.into_iter().flat_map(each) {
             let mut rounds = Rounds::new(kind, some(1, 1, &[]), Vec::new());
             let n = names(kind);
             let one = |round| group(&format!("1 in {}", n.app), round, &[1], &["changes: a.rs"]);
@@ -935,16 +974,26 @@ mod repair_children_tests {
             again[0].private = private;
             rounds.again(2, again);
             let issue = old.issue.clone().expect("issue");
-            let mut state = rounds.epic.world.forge.state();
-            (state.issues.get_mut(&issue).expect("issue")).members_only = is_closed;
-            drop(state);
-            let (next, lines) = rounds.answer(&[one(2)]).expect("filed");
+            let mut second = one(2);
+            if closes == Some(true) {
+                let number = issue.rsplit('#').next().expect("number");
+                let more = ["changes: a.rs", &format!("same as: #{number}: the same")];
+                second = group(&format!("1 in {}", n.app), 2, &[1], &more);
+                closes_late(&rounds, &issue);
+            } else if closes == Some(false) {
+                let mut state = rounds.epic.world.forge.state();
+                (state.issues.get_mut(&issue).expect("issue")).members_only = true;
+            }
+            let (next, lines) = rounds.answer(&[second]).expect("filed");
             assert_eq!(next, Next::Filed);
             let new = rounds.step(2, 1);
             assert_ne!(new.name, old.name, "{lines:?}");
             assert_eq!(rounds.step(1, 1), old);
             let body = rounds.body(&new);
-            if is_closed {
+            if closes.is_some() {
+                let state = rounds.epic.world.forge.state();
+                assert!(!state.before.contains_key("parent_of"));
+                drop(state);
                 assert!(!body.contains(&issue) && !body.contains(&pr), "{body}");
                 assert!(body.contains("An earlier repair didn't hold, "), "{body}");
                 continue;

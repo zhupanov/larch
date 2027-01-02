@@ -21,6 +21,7 @@ pub mod review_engine_keeping_tests {
             panel_answer::no_key_mark,
             table::{epic_digest, run_slug},
         },
+        redact,
         review_engine::{
             call::{CallId, Duty},
             conversation::{ATTEMPTS, Began, Launch, Launched, Ran, Reply, RunsOn, Spent},
@@ -569,7 +570,9 @@ pub mod review_engine_keeping_tests {
             let keeping = keeper(here.path());
             // `start-run` begins the name of a run's directory with the epic's.
             // It is posted also where it looks like a key.
-            let run = format!("\"{}-task-20270102T030405Z\"", run_slug(SUBJECT));
+            let run = format!("{}-task-of-pages-20270102T030405Z", run_slug(SUBJECT));
+            assert_ne!(redact(&run).text(), run);
+            let run = format!("\"{run}\"");
             let conversation = |keeper: &Keeper<'_>| {
                 keeper.conversations().expect("conversations")[0].join(CONVERSATION)
             };
@@ -616,6 +619,11 @@ pub mod review_engine_keeping_tests {
             runtime
                 .block_on(posted)
                 .expect("posted in the epic's own project");
+            let there = tempfile::tempdir().expect("directory");
+            let lines = runtime.block_on(keeper(there.path()).fetch(forge, TARGET));
+            assert_eq!(lines.expect("fetched").len(), 3);
+            let text = fs::read_to_string(conversation(&keeper(there.path())));
+            assert!(text.expect("a conversation").contains(&run));
         });
     }
 
