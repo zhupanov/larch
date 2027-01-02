@@ -1536,9 +1536,9 @@ pub mod child_review_tests {
                 let asks = request(&child.first());
                 let head = child.pushes(&pr, &format!("fn login() {{ keep({round}) }}\n"));
                 let fixed = repaired(&Cause::job(failed).to_string(), &head);
-                let taken = child.answers(&asks.id, &fixed).expect("taken");
+                let after = child.answers(&asks.id, &fixed).expect("taken");
                 if round == 3 {
-                    agreed(&taken, 3);
+                    agreed(&after, 3);
                 } else {
                     child.checked(&head, "job build");
                 }

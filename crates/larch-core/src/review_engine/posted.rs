@@ -503,8 +503,9 @@ pub fn conversation_comments(conversation: &Conversation) -> Result<Vec<String>,
     )
 }
 
-/// `text`, a record's of a review of the epic `subject`, as a comment in `project` holds it:
-/// there [`epic_mark`] names the epic, also where a run's name begins with it. Names and
+/// `text`, a record's of a review of the epic `subject`, as a comment in `project` holds it.
+///
+/// There [`epic_mark`] names the epic, also where a run's name begins with it. Names and
 /// digests are those of `text`, which [`restore`] gives back.
 #[must_use]
 pub fn told_in(text: &str, subject: &str, project: &str) -> String {

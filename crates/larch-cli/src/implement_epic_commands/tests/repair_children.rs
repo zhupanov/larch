@@ -619,6 +619,7 @@ mod repair_children_tests {
                 let mut state = forge.state();
                 let issue = state.issues.get_mut(&at(number)).expect("issue");
                 (issue.members_only, issue.open) = (true, number == 12);
+                drop(state);
             }
             let own = |number: u32, more: &[&str]| {
                 group(&format!("{number} in {}", n.app), 1, &[number], more)
