@@ -63,7 +63,7 @@ impl Developer {
         }
         fs::write(
             root.join(".config/larch/larch.toml"),
-            "[accounts.own]\nclaude = \"~/claude\"\ncodex = { home = \"~/codex\" }\ncursor = { home = \"~/cursor\" }\n",
+            "[accounts.own]\ntype = \"private\"\nclaude = \"~/claude\"\ncodex = { home = \"~/codex\" }\ncursor = { home = \"~/cursor\" }\n",
         )
         .expect("accounts");
         fs::write(

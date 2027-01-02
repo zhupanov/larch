@@ -16,6 +16,7 @@ use crate::{
 };
 use larch_adapters::{
     SystemProcessIdentityHost,
+    accounts::process_account_decision,
     bgjob_recovery::{
         BgjobRecoveryOutcome, RecoveryRequest, append_teardown_diagnostic_at, open_verified_log,
         read_completed_result, read_result, recover_abandoned_entry, recover_claimed_slot,
@@ -33,12 +34,13 @@ use larch_core::{
     DaemonStatus, DaemonTermination, ENV_BGJOB_CAFFEINATE, EVIDENCE_NOT_STORED, JobSpec,
     JobStopRequest, LaunchGate, MonitorLivenessState, OwnerIdentity, PROBE_ATTEMPTS, ParseOptions,
     ProcessBirthIdentity, ProcessIdentityHost, RecordedProcessIdentity, RegistryEntry, RegistryRow,
-    RegistryScan, SlotLock, StrandedEntry, ValidationResult, bgjob_dir, check_monitor_liveness,
-    checked_dir, child_liveness, clear_completion_residue, collect_process_group_members_checked,
-    daemon_liveness, daemon_poll_interval_s, daemon_status_path, daemon_status_rows, ensure_under,
-    entry_stop_grace, epic_stop_grace_from_env, epoch_now, finish_completion_transaction,
-    is_epic_command, is_same_job, job_budget, job_groups, log_paths, log_tail_bytes, merge_rows,
-    ordered_rows, ordinary_stop_grace, orphan_diagnostic, owner_grace_s, owner_pid_candidate,
+    RegistryScan, SlotLock, StrandedEntry, ValidationResult, accounts::LARCH_ACCOUNT_SELECTED_ENV,
+    bgjob_dir, check_monitor_liveness, checked_dir, child_liveness, clear_completion_residue,
+    collect_process_group_members_checked, daemon_liveness, daemon_poll_interval_s,
+    daemon_status_path, daemon_status_rows, ensure_under, entry_stop_grace,
+    epic_stop_grace_from_env, epoch_now, finish_completion_transaction, is_epic_command,
+    is_same_job, job_budget, job_groups, log_paths, log_tail_bytes, merge_rows, ordered_rows,
+    ordinary_stop_grace, orphan_diagnostic, owner_grace_s, owner_pid_candidate,
     parse_daemon_status, parse_single_kv_row, patience, phase_barrier,
     prepare_completion_transaction, private_atomic_write, read_confined_regular_tail,
     read_confined_result_env, read_for_at, read_live_process_identity, read_merge_result_env,
@@ -853,6 +855,7 @@ pub fn spawn_daemon(
     for (key, value) in extra_env {
         command.env(key, value);
     }
+    command.env(LARCH_ACCOUNT_SELECTED_ENV, submitted_account());
     // Rehydration is job input, never authority to select an internal role.
     command
         .env(ENV_DAEMON_ROLE, "1")
@@ -893,6 +896,13 @@ pub fn spawn_daemon(
         "{BGJOB_STATUS_KEY}={BGJOB_STATUS_STARTED} STEP={} PGID={pgid}\n",
         spec.step
     ))
+}
+
+/// What holds each command of a job to the account the job was submitted
+/// under. Without a decision no account matches it, whatever changes until the
+/// job starts.
+fn submitted_account() -> String {
+    process_account_decision().map_or_else(|_| "undecided".to_owned(), |made| made.mark())
 }
 
 /// This executable, which a daemon runs again.

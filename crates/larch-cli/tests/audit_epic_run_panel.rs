@@ -894,7 +894,7 @@ fn a_kept_session_goes_on_only_under_the_login_that_holds_it() {
     }
     let accounts = labels.map(|label| {
         format!(
-            "[accounts.{label}]\nclaude = \"~/{label}-claude\"\ncodex = {{ home = \"~/{label}\" }}\n"
+            "[accounts.{label}]\ntype = \"private\"\nclaude = \"~/{label}-claude\"\ncodex = {{ home = \"~/{label}\" }}\n"
         )
     });
     world.write("home/.config/larch/larch.toml", &accounts.concat());
@@ -906,6 +906,10 @@ fn a_kept_session_goes_on_only_under_the_login_that_holds_it() {
   who=$(cat "$HOME/who" 2>/dev/null || echo "${CODEX_HOME##*/}")
   for message in 0 1 2; do read -r line; done
   echo '{"id":1,"result":{"account":{"type":"chatgpt","email":"'$who'@b.c","planType":"pro"}}}';;"#,
+    );
+    world.clis.fake(
+        "claude",
+        r#""auth status") echo '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","email":"'"${CLAUDE_CONFIG_DIR##*/}"'@b.c"}';;"#,
     );
     let resumes = |label: &str| {
         let vote = world.path("run/vote-2-codex.md");

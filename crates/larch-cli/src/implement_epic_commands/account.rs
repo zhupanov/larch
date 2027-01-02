@@ -14,14 +14,18 @@ use super::{
 };
 use crate::child_process::ShutdownScope;
 use larch_adapters::{
-    account_health::{AccountAdmission, admit_accounts, evidence_path, lock_accounts},
+    account_health::{
+        AccountAdmission, admit_accounts, evidence_path, identity_holders, lock_accounts,
+    },
     accounts::{AccountError, evidence_scope},
     runtime::LarchRuntime,
     vendor_auth::ProbeUpdateLock,
 };
 use larch_core::{
     account_vendor, account_vendors,
-    accounts::{AccountDecision, AccountRole, AccountRoute, VendorAccount, VendorHome},
+    accounts::{
+        AccountDecision, AccountKind, AccountRole, AccountRoute, VendorAccount, VendorHome,
+    },
     hex_lower,
     implement_epic::{panel_pins::Cli, panel_sessions},
 };
@@ -54,6 +58,14 @@ const AUDITS: &str = "audits";
 /// fact that says so.
 const RUNNING: &str = "running-";
 const SELECTION: &str = "selection";
+/// Names the fact whether the work is a private or a corporate account's. It
+/// stays, also when another account takes the earlier one's place.
+const KIND: &str = "type";
+/// Names the fact that the epic began under the account it is held to. A
+/// replacement takes it away, and a record of before there were types has none.
+const NEVER_REPLACED: &str = "never-replaced";
+/// The identities confirmed for the accounts, in larch's state directory.
+const EVIDENCE: &str = "accounts.json";
 /// Names the lock that the epic's loop holds while it runs.
 const LOOP: &str = "loop";
 const UNCONFIGURED: &str = "unconfigured";
@@ -62,6 +74,15 @@ const UNCONFIGURED: &str = "unconfigured";
 /// of several steps at once never write over each other.
 pub struct EpicAccount {
     directory: PathBuf,
+}
+
+/// What is known of the type of the account that work began under.
+enum Began {
+    /// It began under no account, or not yet.
+    Free,
+    Under(AccountKind),
+    /// Under an account of which nothing tells the type any more.
+    Untold,
 }
 
 fn digest(text: &str) -> String {
@@ -97,6 +118,8 @@ impl EpicAccount {
     /// # Errors
     /// As [`Self::of`].
     pub fn of_audit(run: &Path) -> Result<Self, String> {
+        // One audit by any spelling of its directory.
+        let run = fs::canonicalize(run).unwrap_or_else(|_| run.to_path_buf());
         Self::under(AUDITS, &run.to_string_lossy())
     }
 
@@ -112,15 +135,19 @@ impl EpicAccount {
 
     /// Say that this process works under the account of `accounts`, until the
     /// guard is dropped. Without configured accounts there is nothing to say.
+    /// The record is a private or a corporate account's from then on.
     ///
     /// # Errors
-    /// Returns when it can't be recorded.
+    /// Refuses an account of the other type, or returns when it can't be
+    /// recorded.
     pub fn running(&self, accounts: &Decision) -> Result<Option<Running>, String> {
         let decision = accounts.as_ref().map_err(ToString::to_string)?;
         if !decision.is_managed() {
+            self.unbound_kind(decision)?;
             return Ok(None);
         }
         let _lock = self.lock()?;
+        self.keep_kind(decision)?;
         let processes = SystemProcesses::new();
         for (path, line) in self.runners()? {
             // What a killed call left.
@@ -328,14 +355,113 @@ impl EpicAccount {
         let mine = selection(decision);
         let mut lacking = Vec::new();
         match self.read(SELECTION)? {
-            None => lacking.push((SELECTION.to_owned(), mine)),
+            None => {
+                if decision.is_managed() {
+                    lacking.push((NEVER_REPLACED.to_owned(), "yes".to_owned()));
+                }
+                lacking.push((SELECTION.to_owned(), mine));
+            }
             Some(kept) if kept == mine => {}
-            Some(_) => return Err(ANOTHER_BEGAN.to_owned()),
+            Some(_) => {
+                self.require_kind(decision)?;
+                return Err(ANOTHER_BEGAN.to_owned());
+            }
         }
+        lacking.extend(self.unbound_kind(decision)?);
         if !decision.is_managed() {
             lacking.extend(self.unbound_ordinary(decision)?);
         }
         Ok(lacking)
+    }
+
+    /// The type of `decision`'s account, where the record has none yet. A
+    /// record of before there were types gets one only once it is shown to be
+    /// that account's: its name alone may be another account's by now.
+    fn unbound_kind(&self, decision: &AccountDecision) -> Result<Vec<Fact>, String> {
+        match (self.read(KIND)?, decision.kind) {
+            (None, Some(kind)) => match self.began(decision)? {
+                Began::Under(began) if began != kind => Err(ANOTHER_KIND.to_owned()),
+                Began::Untold => Ok(Vec::new()),
+                _ => Ok(vec![(KIND.to_owned(), kind.as_str().to_owned())]),
+            },
+            (None, None) => Ok(Vec::new()),
+            (Some(kept), Some(kind)) if kept == kind.as_str() => Ok(Vec::new()),
+            (Some(_), _) => Err(ANOTHER_KIND.to_owned()),
+        }
+    }
+
+    /// Refuse an account that isn't shown to be of the type the epic began
+    /// under. One that began without accounts has no type.
+    fn require_kind(&self, decision: &AccountDecision) -> Result<(), String> {
+        match self.began(decision)? {
+            Began::Free => Ok(()),
+            Began::Untold => Err(UNTOLD_KIND.to_owned()),
+            Began::Under(kind) if Some(kind) == decision.kind => Ok(()),
+            Began::Under(_) => Err(ANOTHER_KIND.to_owned()),
+        }
+    }
+
+    /// What is known of the type the work began under. A record of before
+    /// there were types has the digest of its account's name, which another
+    /// account can have since, and those of its logins' identities.
+    fn began(&self, decision: &AccountDecision) -> Result<Began, String> {
+        if let Some(kept) = self.read(KIND)? {
+            return Ok(AccountKind::named(&kept).map_or(Began::Untold, Began::Under));
+        }
+        let Some(selected) = self.read(SELECTION)?.filter(|kept| kept != UNCONFIGURED) else {
+            return Ok(Began::Free);
+        };
+        // These two names said what an account was.
+        let named = AccountKind::ALL.into_iter();
+        if let Some(kind) = named
+            .into_iter()
+            .find(|kind| digest(kind.as_str()) == selected)
+        {
+            return Ok(Began::Under(kind));
+        }
+        let state = self.directory.parent().and_then(Path::parent);
+        let evidence = state
+            .ok_or("larch's state has no directory")?
+            .join(EVIDENCE);
+        let mut kinds = Vec::new();
+        for vendor in account_vendors() {
+            let Some(identity) = self.read(&format!("identity-{}", vendor.key()))? else {
+                continue;
+            };
+            let holders = identity_holders(&evidence, vendor.key(), &identity)?;
+            kinds.extend(holders.iter().filter_map(|label| decision.kinds.get(label)));
+        }
+        kinds.sort_unstable();
+        kinds.dedup();
+        Ok(match kinds[..] {
+            [kind] => Began::Under(kind),
+            _ => Began::Untold,
+        })
+    }
+
+    /// Hold this record of an audit to the type of this process's account, and
+    /// refuse to audit `epic` where that one began under the other type.
+    /// Where no account can be selected nothing is recorded: no reviewer is
+    /// called then.
+    ///
+    /// # Errors
+    /// Refuses the other type, or returns when it can't be recorded.
+    pub fn begin_audit(&self, accounts: &Decision, epic: &Self) -> Result<(), String> {
+        let Ok(decision) = accounts else {
+            return Ok(());
+        };
+        self.keep(|| {
+            if matches!(epic.began(decision)?, Began::Under(kind) if Some(kind) != decision.kind) {
+                return Err(ANOTHER_KIND.to_owned());
+            }
+            self.unbound_kind(decision)
+        })
+    }
+
+    /// Record the type of `decision`'s account where there is none yet.
+    fn keep_kind(&self, decision: &AccountDecision) -> Result<(), String> {
+        let mut lacking = self.unbound_kind(decision)?.into_iter();
+        lacking.try_for_each(|(name, text)| self.write(&name, &text))
     }
 
     /// Hold an epic without configured accounts to each vendor's home and way
@@ -433,20 +559,41 @@ impl EpicAccount {
         Ok(lacking)
     }
 
-    /// Put this process's account in the epic's place for the earlier one, by
-    /// the operator's word. No conversation of the earlier one goes on.
+    /// Refuse a replacement by an account of the other type, and change nothing.
     ///
     /// # Errors
-    /// As [`Self::bind`].
+    /// As [`Self::replace`].
+    pub fn may_replace(&self, accounts: &Decision) -> Result<(), String> {
+        self.require_kind(accounts.as_ref().map_err(ToString::to_string)?)
+    }
+
+    /// Put this process's account in the epic's place for the earlier one, by
+    /// the operator's word. No conversation of the earlier one goes on, and an
+    /// account of the other type is never put there.
+    ///
+    /// # Errors
+    /// As [`Self::bind`], and refuses an account of the other type.
     pub fn replace(&self, accounts: &Decision) -> Result<(), String> {
         let decision = accounts.as_ref().map_err(ToString::to_string)?;
+        let _lock = self.lock()?;
+        self.require_kind(decision)?;
+        // Before what shows the type of an older record goes.
+        if let Some(kind) = decision
+            .kind
+            .filter(|_| !self.directory.join(KIND).exists())
+        {
+            self.write(KIND, kind.as_str())?;
+        }
         // The selection last, so that a replacement cut short still refuses
         // the new account.
         match fs::read_dir(&self.directory) {
             Ok(entries) => {
                 for entry in entries {
                     let entry = entry.map_err(|error| failed(&error))?;
-                    if entry.file_name() != SELECTION && entry.file_name() != LOOP {
+                    if ![SELECTION, KIND, LOOP]
+                        .iter()
+                        .any(|kept| entry.file_name() == *kept)
+                    {
                         fs::remove_file(entry.path()).map_err(|error| failed(&error))?;
                     }
                 }
@@ -511,6 +658,13 @@ impl EpicAccount {
 
 /// The refusal of a session of another account than the epic's.
 const ANOTHER_BEGAN: &str = "this epic began under another account; go on from a session of that account, or, if the operator says to replace it, run `reviewers --run <run> --replace-account` first";
+
+/// The refusal of a session whose account is of another type than the one the
+/// work began under. Nothing lifts it.
+const ANOTHER_KIND: &str = "this work began under an account of another type, private or corporate, and larch never mixes them; go on from a session of an account of the type it began under";
+
+/// The refusal where the type of the account the work began under can't be told.
+const UNTOLD_KIND: &str = "larch can't tell whether this epic began under a private or a corporate account, since that account is no longer in ~/.config/larch/larch.toml; add it there again with the logins it had, then replace it";
 
 /// How the line begins of a call that an account's login stops.
 pub const INFRASTRUCTURE: &str = "infrastructure: ";
@@ -758,11 +912,15 @@ fn last_session(step_dir: &Path, cli: Cli) -> Option<String> {
 mod tests {
     use super::super::locks::stand_ins::StandIn;
     use super::{
-        AUDITS, AccountAdmission, Cli, Decision, EPICS, EpicAccount, SystemProcesses,
-        held_by_another, in_use_at,
+        AUDITS, AccountAdmission, Cli, Decision, EPICS, EVIDENCE, EpicAccount, KIND,
+        NEVER_REPLACED, SystemProcesses, held_by_another, in_use_at,
     };
-    use larch_core::accounts::{AccountDecision, AccountRoute, VendorAccount, VendorHome};
-    use std::{collections::BTreeMap, fs, path::Path, sync::Barrier};
+    use larch_core::accounts::{
+        AccountDecision, AccountKind, AccountRoute, VendorAccount, VendorHome,
+    };
+    use std::{
+        collections::BTreeMap, fs, os::unix::fs::PermissionsExt as _, path::Path, sync::Barrier,
+    };
 
     #[expect(
         clippy::unnecessary_wraps,
@@ -775,14 +933,129 @@ mod tests {
         })
     }
 
+    /// As [`under`], a private account.
+    fn private(label: &str) -> Decision {
+        of_kind(label, AccountKind::Private, &[])
+    }
+
+    /// As [`under`], an account of `kind` among the configured `kinds`.
+    fn of_kind(label: &str, kind: AccountKind, kinds: &[(&str, AccountKind)]) -> Decision {
+        let kinds = kinds
+            .iter()
+            .map(|(label, kind)| ((*label).to_owned(), *kind));
+        under(Some(label)).map(|decision| AccountDecision {
+            kind: Some(kind),
+            kinds: kinds.collect(),
+            ..decision
+        })
+    }
+
+    #[test]
+    fn an_epic_never_goes_on_under_an_account_of_the_other_type() {
+        let state = tempfile::tempdir().expect("state");
+        let epic = |name: &str| EpicAccount::at(state.path().join(EPICS).join(name));
+        let (own, work) = (AccountKind::Private, AccountKind::Corporate);
+        let refused = |epic: &EpicAccount, accounts: &Decision| {
+            for why in [epic.bind(accounts), epic.replace(accounts)] {
+                let why = why.expect_err("the other type");
+                assert!(why.contains("never mixes"), "{why}");
+                assert!(!why.contains("--replace-account"), "{why}");
+            }
+        };
+        let one = epic("one");
+        one.bind(&of_kind("a", own, &[])).expect("the first");
+        refused(&one, &of_kind("b", work, &[]));
+        refused(&one, &under(None));
+        let why = one.bind(&of_kind("c", own, &[])).expect_err("another one");
+        assert!(why.contains("--replace-account"), "{why}");
+        assert_eq!(one.read(NEVER_REPLACED), Ok(Some("yes".to_owned())));
+        one.replace(&of_kind("c", own, &[])).expect("the same type");
+        one.bind(&of_kind("c", own, &[])).expect("replaced");
+        assert_eq!(one.read(NEVER_REPLACED), Ok(None));
+        refused(&one, &of_kind("b", work, &[]));
+        // The same account, called the other type since.
+        refused(&one, &of_kind("c", work, &[]));
+
+        // Records of before there were types.
+        let evidence = r#"{"schema":1,"accounts":{"gone":{"codex":"else"},"renamed":{"codex":"who known"},"same":{"codex":"who same"}}}"#;
+        let path = state.path().join(EVIDENCE);
+        fs::write(&path, evidence).expect("evidence");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).expect("private");
+        for (name, kinds, kind) in [
+            // Another account has the name by now.
+            ("gone", vec![("gone", own)], None),
+            ("known", vec![("renamed", work)], Some(work)),
+            ("corporate", vec![], Some(work)),
+        ] {
+            let old = epic(name);
+            old.bind(&under(Some(name))).expect("an earlier larch");
+            old.bind_identities(&AccountAdmission {
+                identities: BTreeMap::from([("codex", format!("who {name}"))]),
+                ..AccountAdmission::default()
+            })
+            .expect("its login");
+            for new in [own, work] {
+                let replaced = old.replace(&of_kind("new", new, &kinds));
+                assert_eq!(replaced.is_ok(), kind == Some(new), "{name}: {replaced:?}");
+                if replaced.is_ok() {
+                    break;
+                }
+            }
+        }
+        let same = epic("same");
+        same.bind(&under(Some("same"))).expect("an earlier larch");
+        let now = of_kind("same", work, &[("same", work)]);
+        same.bind(&now).expect("the same name");
+        assert_eq!(same.read(KIND), Ok(None), "the name alone shows nothing");
+        same.bind_identities(&AccountAdmission {
+            identities: BTreeMap::from([("codex", "who same".to_owned())]),
+            ..AccountAdmission::default()
+        })
+        .expect("its login");
+        same.bind(&now).expect("the same account");
+        refused(&same, &of_kind("same", own, &[]));
+        // One without accounts has no type until it is given an account.
+        let free = epic("free");
+        free.bind(&under(None)).expect("none");
+        free.replace(&of_kind("a", own, &[])).expect("an account");
+        refused(&free, &under(None));
+    }
+
+    #[test]
+    fn an_audit_never_calls_under_an_account_of_the_other_type() {
+        let state = tempfile::tempdir().expect("state");
+        let audit = EpicAccount::at(state.path().join(AUDITS).join("one"));
+        let running = |kind| audit.running(&of_kind("a", kind, &[])).map(drop);
+        assert!(audit.running(&under(None)).expect("free").is_none());
+        running(AccountKind::Corporate).expect("the first");
+        running(AccountKind::Corporate).expect("the same type");
+        running(AccountKind::Private).expect_err("the other type");
+        assert!(audit.running(&under(None)).is_err(), "no account");
+
+        // Bound at its start, and by the epic it is about.
+        let epic = EpicAccount::at(state.path().join(EPICS).join("one"));
+        epic.bind(&of_kind("a", AccountKind::Private, &[]))
+            .expect("bound");
+        let other = EpicAccount::at(state.path().join(AUDITS).join("two"));
+        let begin = |kind| other.begin_audit(&of_kind("b", kind, &[]), &epic);
+        begin(AccountKind::Corporate).expect_err("the epic's is private");
+        other
+            .begin_audit(&under(None), &epic)
+            .expect_err("no account");
+        begin(AccountKind::Private).expect("the epic's type");
+        other
+            .running(&of_kind("b", AccountKind::Corporate, &[]))
+            .map(drop)
+            .expect_err("bound");
+    }
+
     #[test]
     fn an_epic_goes_on_only_under_the_account_and_identity_it_began_with() {
         let state = tempfile::tempdir().expect("state");
         let epic = EpicAccount::at(state.path().join(EPICS).join("one"));
-        epic.bind(&under(Some("work"))).expect("the first call");
-        epic.bind(&under(Some("work"))).expect("the same account");
-        epic.bind(&under(Some("home")))
-            .expect_err("another account");
+        epic.bind(&private("work")).expect("the first call");
+        epic.bind(&private("work")).expect("the same account");
+        epic.bind(&private("home")).expect_err("another account");
         epic.bind(&under(None)).expect_err("no account");
         let kept = fs::read_to_string(state.path().join("epics/one/selection")).expect("record");
         assert!(!kept.contains("work"));
@@ -794,10 +1067,10 @@ mod tests {
         epic.bind_identities(&signed_in("one")).expect("first");
         epic.bind_identities(&signed_in("one")).expect("repaired");
         epic.bind_identities(&signed_in("two")).expect_err("else");
-        epic.replace(&under(Some("home"))).expect("the operator");
-        epic.bind(&under(Some("home"))).expect("replaced");
+        epic.replace(&private("home")).expect("the operator");
+        epic.bind(&private("home")).expect("replaced");
         epic.bind_identities(&signed_in("two")).expect("replaced");
-        epic.bind(&under(Some("work"))).expect_err("the earlier");
+        epic.bind(&private("work")).expect_err("the earlier");
     }
 
     /// First calls of two accounts at once: the epic is one's, and each call of
@@ -870,7 +1143,7 @@ mod tests {
             &mut changes,
         )
         .expect_err("a failed write");
-        assert_eq!(facts().len(), 2);
+        assert_eq!(facts().len(), 3);
         epic.undo(changes).expect("undone");
         assert_eq!(facts(), Vec::<String>::new());
 
@@ -916,7 +1189,7 @@ mod tests {
         };
         assert!(!in_use("work"));
         epic.bind_start(
-            || under(Some("work")),
+            || private("work"),
             &AccountAdmission::default(),
             &lock,
             &mut Vec::new(),
@@ -928,7 +1201,7 @@ mod tests {
         let line = |start: &str| format!("{parent}\t{start}\t/loop\tmark\n");
         fs::write(&lock, line("-")).expect("lock");
         assert!(in_use("work") && !in_use("home"));
-        epic.replace(&under(Some("home"))).expect("replaced");
+        epic.replace(&private("home")).expect("replaced");
         assert!(in_use("home") && !in_use("work"));
         fs::write(&lock, "999999999\t-\t/loop\tmark\n").expect("lock");
         assert!(!in_use("home"), "its process is gone");
@@ -990,11 +1263,11 @@ mod tests {
                 .expect("retire");
             held_by_another(step.path(), "codex", id)
         };
-        epic.bind(&under(Some("work"))).expect("bind");
+        epic.bind(&private("work")).expect("bind");
         session(0, old);
         epic.keep_conversation(old).expect("keep");
         assert!(!retired(old));
-        epic.replace(&under(Some("home"))).expect("replace");
+        epic.replace(&private("home")).expect("replace");
         assert!(retired(old));
         session(2, new);
         epic.keep_conversation(new).expect("keep");

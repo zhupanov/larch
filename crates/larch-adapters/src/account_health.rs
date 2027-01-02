@@ -8,14 +8,19 @@
 
 use crate::{
     PathIntent, TemporaryRoot,
-    accounts::{AccountError, PrivateRecord, decided_home, require_account, vendor_scope},
+    accounts::{
+        AccountError, PrivateRecord, decided_home, find_on_path, require_account, vendor_scope,
+    },
     atomic_write_utf8_in,
     vendor_auth::ProbeUpdateLock,
 };
 use larch_core::{
     ChildEnvironment, ExternalProcessRunner, ExternalProgram, ProcessCancellation, ProcessRequest,
     VendorProgram, account_vendor,
-    accounts::{AccountDecision, AccountHealth, AccountIdentity, AccountVendor, judge},
+    accounts::{
+        AccountDecision, AccountHealth, AccountIdentity, AccountRole, AccountVendor,
+        CLAUDE_HOST_ENV, judge,
+    },
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -26,6 +31,7 @@ use std::{
     num::NonZeroUsize,
     path::{Path, PathBuf},
     pin::Pin,
+    sync::{Mutex, PoisonError},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -173,17 +179,17 @@ pub async fn inspect_vendors(
     }
     // Held from the reading to the writing, and never while a vendor answers.
     let _lock = lock_evidence(evidence)?;
-    let mut identities = read_evidence(evidence)?;
+    let mut recorded = read_evidence(evidence)?;
     let mut reports = Vec::new();
     let mut changed = false;
-    // An entry the operator renamed or removed holds no login any more.
+    // An entry the operator renamed or removed holds no login any more. What
+    // is recorded of it stays: this decision may be of an earlier file.
+    let mut identities = recorded.clone();
     identities.retain(|label, vendors| {
         let configured = decision.configured.get(label);
-        let before = vendors.len();
         vendors.retain(|key, _| {
             configured.is_some_and(|keys| keys.iter().any(|configured| configured == key))
         });
-        changed |= vendors.len() != before;
         !vendors.is_empty()
     });
     for (vendor, printed) in answers {
@@ -206,11 +212,10 @@ pub async fn inspect_vendors(
                 .any(|(other, vendors)| other != label && vendors.get(key) == Some(seen))
         });
         if let Some(seen) = seen.filter(|_| !duplicate) {
-            let earlier = identities
-                .entry(label.clone())
-                .or_default()
-                .insert(key.to_owned(), seen);
-            changed |= earlier.is_none();
+            for identities in [&mut identities, &mut recorded] {
+                let vendors = identities.entry(label.clone()).or_default();
+                changed |= vendors.insert(key.to_owned(), seen.clone()).is_none();
+            }
         }
         reports.push(AccountReport {
             key,
@@ -221,7 +226,7 @@ pub async fn inspect_vendors(
         });
     }
     if changed {
-        write_evidence(evidence, identities)?;
+        write_evidence(evidence, recorded)?;
     }
     Ok(reports)
 }
@@ -378,10 +383,70 @@ fn confirmation(decision: &AccountDecision, scope: &str) -> String {
     format!("{} {scope}", decision.label.as_deref().unwrap_or_default())
 }
 
+/// Whether the identity of `decision`'s login to `vendor` is recorded.
+fn has_identity(evidence: &Path, decision: &AccountDecision, vendor: &str) -> bool {
+    let label = decision.label.as_deref().unwrap_or_default();
+    read_evidence(evidence).is_ok_and(|accounts| {
+        let vendors = accounts.get(label);
+        vendors.is_some_and(|vendors| vendors.contains_key(vendor))
+    })
+}
+
+/// How often the host's login is asked when its answer can't be read.
+const HOST_ASKS: u32 = 2;
+
+/// Confirm who the host's own login is before another vendor is used beside
+/// it: a session may have been signed in anew as someone of the other kind,
+/// and no file shows that.
+///
+/// That no one is signed in, or that the host isn't installed, is an answer
+/// only outside a session, which something signs in.
+async fn confirm_host<R: ExternalProcessRunner>(
+    runner: &R,
+    decision: &Result<AccountDecision, AccountError>,
+    evidence: Option<&Path>,
+    cancellation: &dyn ProcessCancellation,
+) -> Result<(), String> {
+    let program = VendorProgram::Claude;
+    let host = account_vendor(program);
+    let in_session = env::var_os(CLAUDE_HOST_ENV).is_some_and(|set| !set.is_empty());
+    let path = env::var_os(ChildEnvironment::Path.name()).unwrap_or_default();
+    if !in_session && find_on_path(host, &path).is_none() {
+        return Ok(());
+    }
+    let mut refused = Ok(());
+    for _ in 0..HOST_ASKS {
+        let signed_in = Mutex::new(None);
+        let asked = |_: &'static dyn AccountVendor| -> Answer<'_> {
+            Box::pin(async {
+                let printed = ask(runner, program, cancellation).await;
+                let said = printed
+                    .as_ref()
+                    .and_then(|printed| host.read_inspection(printed).signed_in);
+                *signed_in.lock().unwrap_or_else(PoisonError::into_inner) = said;
+                printed
+            })
+        };
+        let admission = admit_vendors(&[host], decision, evidence, &asked).await;
+        let Some(why) = admission.refused.get(host.key()) else {
+            return Ok(());
+        };
+        refused = Err(why.clone());
+        let said = *signed_in.lock().unwrap_or_else(PoisonError::into_inner);
+        match said {
+            Some(false) if !in_session => return Ok(()),
+            Some(_) => break,
+            None => {}
+        }
+    }
+    refused
+}
+
 /// Confirm the login of one managed launch, unless nothing changed since it
 /// was last confirmed.
 ///
-/// A vendor whose login no file shows is asked before each launch.
+/// A vendor whose login no file shows is asked before each launch, and so is
+/// one whose confirmed identity is lost.
 ///
 /// # Errors
 ///
@@ -395,9 +460,15 @@ pub async fn confirm_login<R: ExternalProcessRunner>(
     let vendor = account_vendor(program);
     let evidence = evidence_path(&|name| env::var_os(name));
     let decision = Ok(decision);
+    if vendor.role() == AccountRole::External
+        && decision.as_ref().is_ok_and(AccountDecision::is_managed)
+    {
+        confirm_host(runner, &decision, evidence.as_deref(), cancellation).await?;
+    }
     if let (Some(home), Some(evidence)) = (decided_home(&decision, vendor), &evidence)
         && vendor.credential_file(&home).is_some()
         && let Ok(decision) = &decision
+        && has_identity(evidence, decision, vendor.key())
         && let Ok(record) = PrivateRecord::confirmed_login(evidence, vendor.key(), &home)
     {
         let path = env::var(ChildEnvironment::Path.name()).ok();
@@ -496,6 +567,21 @@ pub fn lock_accounts(directory: &Path) -> Result<ProbeUpdateLock, String> {
         .confine(root.path().join("accounts.lock"), PathIntent::Cache)
         .map_err(|_| failed("unsafe file"))?;
     ProbeUpdateLock::acquire(&lock).map_err(|_| failed("no lock"))
+}
+
+/// The accounts recorded to be signed in to `vendor` as `identity`, by the
+/// operator's private evidence at `path`. One of them may be configured no more.
+///
+/// # Errors
+///
+/// Returns when that can't be read.
+pub fn identity_holders(path: &Path, vendor: &str, identity: &str) -> Result<Vec<String>, String> {
+    let identities = read_evidence(path)?.into_iter();
+    let holders = identities.filter(|(_, vendors)| {
+        let held = vendors.get(vendor);
+        held.is_some_and(|held| held == identity)
+    });
+    Ok(holders.map(|(label, _)| label).collect())
 }
 
 pub(crate) fn read_evidence(path: &Path) -> Result<Identities, String> {

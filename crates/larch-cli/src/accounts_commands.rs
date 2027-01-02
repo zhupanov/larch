@@ -194,7 +194,8 @@ pub fn run(command: AccountsCommand) -> ExitCode {
                 return Ok(());
             }
             AccountsCommand::RefreshLaunchers => {
-                for note in refresh_launchers(engine.user_home) {
+                let refreshed = refresh_launchers(engine.user_home);
+                for note in refreshed.into_iter().chain(engine.renew_launchers()?) {
                     println!("{note}");
                 }
                 return Ok(());

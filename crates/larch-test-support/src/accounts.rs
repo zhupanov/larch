@@ -191,7 +191,7 @@ impl ClaudeProject {
         fs::create_dir_all(&configuration).expect("configuration");
         fs::write(
             configuration.join("larch.toml"),
-            "[accounts.one]\nclaude = \"~/one\"\n[accounts.two]\nclaude = \"~/two\"\n",
+            "[accounts.one]\ntype = \"private\"\nclaude = \"~/one\"\n[accounts.two]\ntype = \"private\"\nclaude = \"~/two\"\n",
         )
         .expect("accounts");
     }
