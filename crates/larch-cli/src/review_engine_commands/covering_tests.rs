@@ -77,6 +77,8 @@ mod review_engine_covering_tests {
         SignedOut,
         Refused,
         LosesLogin,
+        /// Signed in as somebody else than the epic's account.
+        IsAnother,
         Stops,
     }
 
@@ -228,7 +230,8 @@ mod review_engine_covering_tests {
                 Does::SignedOut => Ran::SignedOut,
                 Does::Stops => Ran::Stopped,
                 Does::Refused => return Err("no such directory".to_owned()),
-                Does::LosesLogin => return Err(infrastructure_stop("no login", "Nothing")),
+                Does::LosesLogin => return Err(infrastructure_stop("no usable login: x", "")),
+                Does::IsAnother => return Err(infrastructure_stop("identity-mismatch", "")),
             };
             Ok(Brought {
                 ran,
@@ -436,13 +439,19 @@ mod review_engine_covering_tests {
     /// The alternate's login is lost between the look at it and its launch. It is passed over.
     #[test]
     fn a_login_of_the_alternate_that_is_lost_stops_nothing() {
-        use Does::{Answers, Fails, LosesLogin};
+        use Does::{Answers, Fails, IsAnother, LosesLogin};
         let work = call(ROLE, 1, Duty::Search);
         let child = Child::with_all();
         let covered = child.cover(&work, &[Fails, Fails, LosesLogin, Answers]);
         assert_eq!(by(&covered).0, STAND_IN);
         let why = child.conversation_of(&work).missed[1].why.clone();
         assert!(why.starts_with(PASSED) && why.contains("login"), "{why}");
+
+        let covered = Child::with_all().cover(&work, &[Fails, Fails, IsAnother]);
+        assert!(
+            matches!(covered, Ok(Covered::NotLaunched(_))),
+            "{covered:?}"
+        );
     }
 
     /// An answer that leaves out a part is none. The next one does all of the work, and
@@ -499,6 +508,30 @@ mod review_engine_covering_tests {
                 assert_eq!(missing(&ended).len(), 3);
             }
         }
+    }
+
+    /// What everyone declined ends nothing while another one is only out: the round may do
+    /// without it.
+    #[test]
+    fn what_is_declined_ends_no_wait_for_others() {
+        use Does::{Declines, Fails, Mumbles};
+        let search = call(ROLE, 1, Duty::Search);
+        let (declined, other) = (Child::with_all(), Child::with_all());
+        assert_eq!(missing(&declined.cover(&search, &[Declines; 3])).len(), 3);
+        let all = || {
+            let dirs = [&declined, &other].map(|it| it.dir.path().to_owned());
+            given_up(dirs.to_vec(), "run-1", &|_| true).expect("read")
+        };
+        assert!(matches!(&all()[..], [one] if one.declined));
+        other.cover(&search, &[Fails; 6]).expect("out");
+        assert_eq!(all(), Vec::new());
+
+        let other = Child::with_all();
+        let (ended, _) = other.waits(&search, 0, &[&[Mumbles; 6], &[Mumbles; 6], &[]]);
+        ended.expect("given up");
+        let dirs = [&declined, &other].map(|it| it.dir.path().to_owned());
+        let all = given_up(dirs.to_vec(), "run-1", &|_| true).expect("read");
+        assert!(matches!(&all[..], [one] if !one.declined), "{all:?}");
     }
 
     /// Both kinds of failure take from the one retry, in either order. The

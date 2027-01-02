@@ -114,15 +114,19 @@ mod panel_by_role_tests {
         const HERE: &str = "an_account_needs_no_cursor";
         const HOME: &str = "LARCH_TEST_PANEL_HOME";
         let _starts = larch_unit_test_starts::starting_programs_here_or_in_child(HOME);
-        let Some(root) = env::var_os(HOME).map(PathBuf::from) else {
+        if env::var_os(HOME).is_none() {
             for cursor in ["", "cursor = { home = \"~/cursor\" }\n"] {
                 let root = tempfile::tempdir().expect("root"); // lint-tempfile-dir: ok a disposable home per child
                 again_with_an_account(HERE, root.path(), cursor);
             }
             return;
-        };
-        // Nothing that somebody else has there is written over.
-        assert!(!root.join("bin").exists(), "not the folder made for this");
+        }
+        // The process's home is only read: what is written has a folder of its own.
+        let folder = tempfile::tempdir().expect("root"); // lint-tempfile-dir: ok a disposable root of the fakes
+        let root = fs::canonicalize(folder.path()).expect("root");
+        let own = PathBuf::from(env::var_os("HOME").expect("a home"));
+        let accounts = fs::read_to_string(own.join(ACCOUNTS)).expect("the accounts");
+        write_accounts(&root.join("home"), &accounts);
         let fake = FakePanel::new(&root);
         fake.install("cursor");
         // What a launch with an account of its own runs.
@@ -137,8 +141,7 @@ mod panel_by_role_tests {
             assert!(who.is_empty() || who == alternates, "{down:?}");
             down.first().map(|(_, why)| why.clone())
         };
-        let home = fs::read_to_string(root.join("home/.config/larch/larch.toml"));
-        if !home.expect("the accounts").contains("cursor") {
+        if !accounts.contains("cursor") {
             let why = out().expect("no login of Cursor");
             assert!(why.contains("this account has no Cursor login"), "{why}");
             assert!(!fake.calls().iter().any(|it| it.starts_with("cursor")));
@@ -153,17 +156,23 @@ mod panel_by_role_tests {
         assert!(why.contains("not logged in"), "{why}");
     }
 
+    const ACCOUNTS: &str = ".config/larch/larch.toml";
+
+    /// Give `home` the file `accounts`, and the folders that it names.
+    fn write_accounts(home: &Path, accounts: &str) {
+        for directory in [".config/larch", "claude", "codex", "cursor/.cursor"] {
+            fs::create_dir_all(home.join(directory)).expect("directory");
+        }
+        fs::write(home.join(ACCOUNTS), accounts).expect("accounts");
+    }
+
     /// Run `test` again in a process of its own under the one account of `root`'s home.
     fn again_with_an_account(test: &str, root: &Path, cursor: &str) {
         let root = fs::canonicalize(root).expect("root");
         let home = root.join("home");
-        for directory in [".config/larch", "claude", "codex", "cursor/.cursor"] {
-            fs::create_dir_all(home.join(directory)).expect("directory");
-        }
         let account =
             "[accounts.some-name]\nclaude = \"~/claude\"\ncodex = { home = \"~/codex\" }\n";
-        let file = home.join(".config/larch/larch.toml");
-        fs::write(file, format!("{account}{cursor}")).expect("accounts");
+        write_accounts(&home, &format!("{account}{cursor}"));
         let (_, module) = module_path!().split_once("::").expect("a crate's module");
         let mut command = std::process::Command::new(env::current_exe().expect("test")); // lint-subprocess-via-runner: ok test-only child with an account of its own
         for name in [
@@ -177,7 +186,7 @@ mod panel_by_role_tests {
         let output = command
             .args([&format!("{module}::{test}"), "--exact"])
             .env("HOME", &home)
-            .env("LARCH_TEST_PANEL_HOME", &root)
+            .env("LARCH_TEST_PANEL_HOME", "1")
             .env("LARCH_ACCOUNT", "some-name")
             .output()
             .expect("the test");

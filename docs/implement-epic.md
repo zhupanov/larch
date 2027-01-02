@@ -557,6 +557,7 @@ Under protocol 3 the operator is asked at a wall alone (#10679): what no agent o
 | A wall: `login`, `money`, `access`, `approval`, `person`, `order`; a lift, a change of a repository's rule, an untrusted block | It holds its steps and what depends on them, until the operator answers |
 | CI, the forge or a provider is down, `CI never started`, a quota that renews, a PR that is queued, a PR, an access or the links of an issue that can't be read | The step pauses, then larch goes on |
 | Each answer of a reviewer and its stand-ins was refused | The work pauses, then it is asked for again. None of it counts as examined |
+| Everyone who may do some work of a review declined it | A child's step is given up, and the epic's final review is held for the session. Nobody is asked again, also not at a later start |
 | A red default branch after two repairs, or one that its agent gave up | The next repair begins after a pause, and nothing waits meanwhile |
 | A repair of a red default branch that owes a person's approval | It is asked for once, and holds no step |
 | Nobody knows whether a comment was posted | larch reads the change twice and posts once more, after a pause from the third time on |
@@ -2539,7 +2540,7 @@ Inactive: protocol 3 can't be chosen yet, and protocol 2's rows and tables stay 
 
 Inactive: protocol 3 can't be chosen yet, and protocol 2's calls take no place (#9552). The rules are in `crates/larch-core/src/implement_epic/reviewer_admission.rs`.
 
-- **A place for each call.** Codex has 10 places and Claude Code 4, over the whole run on a machine. `CODEX_PLACES` and `CLAUDE_PLACES` change that. Every process that calls a reviewer takes part, through one file for each CLI in `${XDG_STATE_HOME:-$HOME/.local/state}/larch/implement-epic/places/`, which is changed under a lock. A file that can't be read stops the call and is named.
+- **A place for each call.** Codex has 10 places, Claude Code 4 and Cursor 10, over the whole run on a machine. `CODEX_PLACES` and `CLAUDE_PLACES` change the first two. Every process that calls a reviewer takes part, through one file for each CLI in `${XDG_STATE_HOME:-$HOME/.local/state}/larch/implement-epic/places/`, which is changed under a lock. A file that can't be read stops the call and is named.
 - **Waiting costs nothing.** A call waits before its clone is made and before anything of it is on record. The wait has no time limit and uses up no attempt.
 - **Who is next.** The children are served in rotation: the child that had a place longest ago, and of its calls the oldest. A child that waits doesn't hold up another.
 - **Places for verdicts, exchanges and checks.** Two of a CLI's places serve these first, of fewer than three places one less than there are. A search may have such a place while none of them waits. When all places are taken, the next one that is given back goes to the call that waits for a kept one.

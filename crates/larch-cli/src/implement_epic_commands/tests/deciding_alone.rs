@@ -872,6 +872,10 @@ pub(super) mod deciding_alone_tests {
                 matches!(&given_up[..], [(of, told)] if of == "a" && told.contains(why)),
                 "{given_up:?}"
             );
+            for at_start in [false, true] {
+                assert_eq!(deciding_alone::try_again(&host.run, at_start), Ok(false));
+            }
+            assert_eq!(deciding_alone::given_up(&host.run), Ok(given_up));
         }
     }
 

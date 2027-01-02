@@ -173,12 +173,13 @@ pub struct GivenUp {
     pub dir: PathBuf,
     /// Whether it may be asked for again.
     pub goes_on: bool,
-    /// Whether everyone who may do some of it declined: that is never asked for again.
+    /// Whether everyone who may do it declined: that is never asked for again.
     pub declined: bool,
 }
 
 /// What of the work that `holds` the review was given up, in the directories
-/// `conversations`, as the `run` sees it.
+/// `conversations`, as the `run` sees it. What everyone declined counts only once nothing
+/// else is left that can go on: the round may do without it.
 ///
 /// # Errors
 /// A record that can't be read: it could hide such work.
@@ -188,10 +189,12 @@ pub fn given_up(
     holds: &dyn Fn(&CallId) -> bool,
 ) -> Result<Vec<GivenUp>, String> {
     let mut all = Vec::new();
+    let mut waits = false;
     for dir in conversations {
         let Some(conversation) = written::<Conversation>(&dir.join(CONVERSATION))? else {
             continue;
         };
+        waits |= conversation.outages().iter().any(|it| holds(&it.call));
         let own = conversation.given_up();
         let own: Vec<_> = own.into_iter().filter(|it| holds(&it.call)).collect();
         let mut works: Vec<(String, Vec<&str>, String)> = Vec::new();
@@ -202,12 +205,6 @@ pub fn given_up(
                 None => works.push((work, vec![who], causes(&conversation.reasons(&one.call)))),
             }
         }
-        let declined = own.iter().any(|it| {
-            let mut all = own
-                .iter()
-                .filter(|other| work_of(&other.call) == work_of(&it.call));
-            all.all(|other| other.why == DECLINED)
-        });
         // What others declined holds nobody back who didn't.
         let mut others = own.iter().filter(|it| it.why != DECLINED).peekable();
         if !works.is_empty() {
@@ -218,10 +215,13 @@ pub fn given_up(
                 told: works.collect::<Vec<_>>().join(", "),
                 goes_on: others.peek().is_some()
                     && others.all(|it| conversation.may_go_on(it, run)),
-                declined,
+                declined: own.iter().all(|it| it.why == DECLINED),
                 dir,
             });
         }
+    }
+    if waits || all.iter().any(|one| !one.declined) {
+        all.retain(|one| !one.declined);
     }
     Ok(all)
 }

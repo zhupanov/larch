@@ -283,7 +283,7 @@ const READ: &str = "read:";
 const UNREAD: &str = "unread:";
 /// Begins the line of a reviewer that declines a part of its work. As [`UNREAD`]
 /// otherwise, and its answer may lack its form.
-const DECLINES: &str = "declined:";
+const DECLINES: &str = "declined";
 const NONE: &str = "result: none";
 
 /// The form of a search's answer about `revisions`, with the part on what the
@@ -424,8 +424,12 @@ pub fn declines(answer: &str) -> bool {
     let fenced = balanced_fence_line_indices(&lines);
     let mut plain = (lines.iter().enumerate()).filter(|(at, _)| !fenced.contains(at));
     plain.any(|(_, line)| {
-        let line = line.trim_start().to_lowercase();
-        let what = behind(&line, DECLINES).map(|what| words(what).collect::<Vec<_>>().join(" "));
+        // A bullet and bold letters change nothing.
+        let line = line.trim_start_matches(['-', '*', '_', '+', ' ', '\t']);
+        let what = line.to_lowercase().strip_prefix(DECLINES).and_then(|rest| {
+            let what = rest.trim_start_matches(['*', '_', ' ']).strip_prefix(':')?;
+            Some(words(what).collect::<Vec<_>>().join(" "))
+        });
         what.is_some_and(|what| !["none", "nothing", "n/a", "no"].contains(&what.as_str()))
     })
 }

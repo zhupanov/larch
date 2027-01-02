@@ -613,7 +613,10 @@ pub(super) fn try_again(run: &Run, at_start: bool) -> Result<bool, String> {
     let mut any = false;
     for row in run.waiting()? {
         let key = format!("{person}\t{when}\t{}\n", row.reference);
-        let is_closed = deciding::given_up(&row).is_none_or(is_any_closed_early_question);
+        // Nobody is asked again for what everyone declined.
+        let is_closed = deciding::given_up(&row).is_none_or(|why| {
+            is_any_closed_early_question(why) || outages::is_declined_by_all(why)
+        });
         // The same session's host declines the same call again.
         let is_declined = !at_start && deciding::is_declined_again(&row);
         if is_closed || is_declined || text.contains(&key) {

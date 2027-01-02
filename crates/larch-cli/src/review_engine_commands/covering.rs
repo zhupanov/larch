@@ -5,7 +5,7 @@
 //! can't turn a missing answer into one.
 
 use super::driving::{Ended, Out, last_to_answer, miss, missed};
-use crate::implement_epic_commands::account::INFRASTRUCTURE;
+use crate::implement_epic_commands::account::is_without_login;
 use larch_core::review_engine::{
     call::CallId,
     conversation::{DECLINED, Launched, Missed, PASSED, RunsOn, SPENT, Silence, TAKES_PART},
@@ -135,7 +135,7 @@ pub fn cover<T: AsRef<CallId>>(
                 }
                 // Its login was lost since the command looked.
                 Ok(Covered::NotLaunched(why))
-                    if other.role.has_next() && why.starts_with(INFRASTRUCTURE) =>
+                    if other.role.has_next() && is_without_login(&why) =>
                 {
                     let why = "its login could not be used when it was to be called";
                     (Silence::Out, passed(Out::Unavailable(why.to_owned())))

@@ -198,7 +198,7 @@ pub(super) const AFRESH: &str = "Before you judge, read as a new reviewer does: 
 #[must_use]
 pub fn correction(why: &str) -> String {
     format!(
-        "# Your last answer\n\nIt could not be taken: {why}.\n\nThe brief, what you read and what you judged are in this conversation. Correct what is named here, judge what it shows to be left open, and nothing else again. The files that the brief named are beside this one again. Open one only where the correction needs it.\n\nThen give the whole answer once more in the form that the brief asked for, between the same two marker lines:\n\n```text\n{OPEN}\n<the whole answer>\n{CLOSE}\n```\n"
+        "# Your last answer\n\nIt could not be taken: {why}.\n\nThe brief, what you read and what you judged are in this conversation. Correct what is named here, judge what it shows to be left open, and nothing else again. The files that the brief named are beside this one again. Open one only where the correction needs it.\n\nThen give the whole answer once more in the form that the brief asked for, between the same two marker lines:\n\n```text\n{OPEN}\n<the whole answer>\n{CLOSE}\n```\n{DECLINING}"
     )
 }
 

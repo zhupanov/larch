@@ -345,6 +345,9 @@ mod review_engine_searching_tests {
             "**Declined:** no access, by policy",
             "- declined: none of the private files is examined",
             "declined:\n- a part",
+            "* declined: examining authentication",
+            "__declined__: a part",
+            "read: a.rs\n  * **declined:** no review of authentication\nfindings: 0",
         ] {
             assert!(declines(&marked(body)), "{body}");
             assert!(

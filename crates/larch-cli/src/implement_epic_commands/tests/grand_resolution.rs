@@ -379,6 +379,8 @@ mod grand_resolution_tests {
             let Unit::Resolution { check } = &call.place.unit else {
                 panic!("{call}");
             };
+            let brief = fs::read_to_string(stage.join("brief.md")).expect("brief");
+            assert!(brief.contains("`declined: <what>`"), "{brief}");
             let answer = match call.duty {
                 Duty::Check => {
                     let number = check.trim_start_matches('x').parse().expect("a number");
@@ -402,7 +404,6 @@ mod grand_resolution_tests {
 
         fn checks(&self, stage: &Path, said: Said) -> String {
             let brief = fs::read_to_string(stage.join("brief.md")).expect("brief");
-            assert!(brief.contains("`declined: <what>`"), "{brief}");
             let form = brief.rsplit_once("<<<IMPLEMENT-EPIC-ANSWER");
             let mut answer = String::from("<<<IMPLEMENT-EPIC-ANSWER");
             for line in form.expect("a form").1.lines() {
