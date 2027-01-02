@@ -106,7 +106,7 @@ pub(super) mod epic_check_tests {
         briefs: Mutex<Vec<String>>,
         /// The next times without an answer: how many calls are answered before, how many
         /// then are not, and whether these bring an answer that is refused.
-        away: Mutex<VecDeque<(usize, usize, bool)>>,
+        away: Mutex<VecDeque<(usize, usize, Option<&'static str>)>>,
         /// Whether Codex is at its usage limit.
         limited: bool,
         /// The clock of the jobs.
@@ -362,7 +362,7 @@ pub(super) mod epic_check_tests {
         /// after them, with a question to the operator about the work `of`.
         fn refused(&self, (before, calls): (usize, usize), of: &str, go: impl Fn() -> Vec<String>) {
             self.launched();
-            *self.away.lock().expect("away") = [(before, calls, true)].into();
+            *self.away.lock().expect("away") = [(before, calls, Some("perhaps"))].into();
             let lines = go();
             assert!(lines.iter().any(|it| it.starts_with("held ")), "{lines:?}");
             let launched = self.launched();
@@ -407,7 +407,7 @@ pub(super) mod epic_check_tests {
     }
 
     /// The end of a call while everybody is `away`.
-    fn gone(away: &Mutex<VecDeque<(usize, usize, bool)>>) -> Option<Brought> {
+    fn gone(away: &Mutex<VecDeque<(usize, usize, Option<&'static str>)>>) -> Option<Brought> {
         let mut away = away.lock().expect("away");
         let (before, left, mumbles) = away.front_mut()?;
         let (is_gone, mumbles) = (*before == 0, *mumbles);
@@ -418,11 +418,10 @@ pub(super) mod epic_check_tests {
         drop(away);
         let why = || "exit 1".to_owned();
         is_gone.then(|| {
-            if mumbles {
-                brought(Ran::Answered, "perhaps".to_owned())
-            } else {
-                brought(Ran::Failed { why: why() }, String::new())
-            }
+            mumbles.map_or_else(
+                || brought(Ran::Failed { why: why() }, String::new()),
+                |says| brought(Ran::Answered, says.to_owned()),
+            )
         })
     }
 
@@ -448,6 +447,31 @@ pub(super) mod epic_check_tests {
         assert_eq!(epic.due(), [Action::Freeze { cycle: 2 }]);
     }
 
+    /// Everyone declines a part of the search. That is asked of nobody again by itself: the
+    /// session is told, and no pause has the job begun anew.
+    #[test]
+    fn the_final_review_is_held_where_everyone_declines() {
+        let epic = Reviewed::new();
+        assert_eq!(epic.review(true), ["asked map"]);
+        epic.answers(1);
+        epic.launched();
+        *epic.away.lock().expect("away") = [(0, 3, Some("declined: a part"))].into();
+        let run = &epic.epic.run;
+        for calls in [3, 0] {
+            let lines = epic.review(true);
+            assert!(lines[0].starts_with("held "), "{lines:?}");
+            assert_eq!(epic.launched().len(), calls);
+            let stand = standing(run, &dir(run, 1), "round-1").expect("read");
+            let stand = stand.expect("one");
+            assert_eq!(stand.ask, None);
+            let held = stand.held.expect("why");
+            assert!(
+                held.contains("everyone who may do some work declined"),
+                "{held}"
+            );
+        }
+    }
+
     /// #10608: every reviewer is out for three looks at the search, two at the verdicts
     /// and two at the check of the repairs. Each job waits and goes on in its round:
     /// nothing is held for the session, and the operator is told once of each.
@@ -458,7 +482,7 @@ pub(super) mod epic_check_tests {
         assert_eq!(epic.review(true), ["asked map"]);
         epic.answers(1);
         // The generic reviewer and its two stand-ins, twice each at each look.
-        *epic.away.lock().expect("away") = [(0, 18, false), (1, 20, false)].into();
+        *epic.away.lock().expect("away") = [(0, 18, None), (1, 20, None)].into();
         let lines = epic.review(true);
         assert_eq!(lines, ["asked repairs"]);
         assert_eq!(epic.launched().len(), 18 + 1 + 20 + 2);
@@ -469,7 +493,7 @@ pub(super) mod epic_check_tests {
         assert_eq!(told(), 2);
         epic.answers(1);
         epic.repaired();
-        *epic.away.lock().expect("away") = [(0, 16, false)].into();
+        *epic.away.lock().expect("away") = [(0, 16, None)].into();
         assert_eq!(epic.checked(), ["done"]);
         assert_eq!(epic.launched().len(), 16 + 2);
         assert_eq!(epic.due(), [Action::Freeze { cycle: 2 }]);
@@ -568,7 +592,7 @@ pub(super) mod epic_check_tests {
         let run = epic.epic.run.clone();
         epic.review(true);
         epic.answers(1);
-        *epic.away.lock().expect("away") = [(1, 10, false)].into();
+        *epic.away.lock().expect("away") = [(1, 10, None)].into();
         let draining = run.path("draining");
         let ends = draining.clone();
         epic.pace = Pace::fake_then(1_000_000, move |_| fs::write(&ends, "").expect("draining"));

@@ -2,7 +2,7 @@
 //! conversation, and the repository's rules that each of them reads.
 
 use super::{
-    covering::{Cover, Covered, cover},
+    covering::{Cover, Covered, cover, stand_ins},
     driving::{Ended, Ledger, Out, Work, answered, counting},
     keeping::{Keeper, restored},
     settling::{Begin, Launcher, at_once},
@@ -238,11 +238,10 @@ pub fn one(
         takes_part: asked.takes_part,
         attempts: asked.attempts,
     };
-    let mut others = asked.panel.substitutes(finder);
-    let begun = others.next().filter(|_| asked.attempts[0] == 0);
+    let others = stand_ins(asked.panel, (&dir, &call), asked.attempts[0])?;
+    let begun = others.first().filter(|_| asked.attempts[0] == 0);
     let begun = begun.map_or(finder.as_str(), |it| it.role.id);
     cover(&call, &with, &mut |call, runs_on| {
-        let setup = &asked.panel.reviewer(&call.reviewer)?.setup;
         let takes_over = call.stands_for.is_some();
         if call.reviewer.as_str() != begun
             && let Some(begin) = asked.begin
@@ -272,6 +271,9 @@ pub fn one(
                     files
                 },
                 read: &|reply| {
+                    // A stand-in's from before, when the reviewer is back.
+                    let by = asked.panel.reviewer(&reply.of.call.reviewer);
+                    let setup = &by.map_err(Fault::new)?.setup;
                     let of = (&reply.of.call, setup, version.as_str());
                     let own = own(demands, &reply.answer);
                     let owes = asked.material.owes;

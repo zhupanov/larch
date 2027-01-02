@@ -24,7 +24,7 @@ use larch_core::{
         material::{correction, earlier_file},
         record::{Record, read, take, write},
         searching::declines,
-        subject::Unit,
+        subject::{Party, Unit},
     },
     reviewer_panel::Outcome,
 };
@@ -408,6 +408,15 @@ pub(super) fn answered(dir: &Path, call: &CallId) -> Result<bool, String> {
     let kept: Option<Conversation> = load(dir, CONVERSATION, &ConversationId::of(call))?;
     let known = kept.and_then(|kept| kept.known(call));
     Ok(matches!(known, Some(Next::Answered(_))))
+}
+
+/// Who gave the last answer in the conversation of `call`, which is in `dir`.
+///
+/// # Errors
+/// The record can't be read.
+pub(super) fn last_to_answer(dir: &Path, call: &CallId) -> Result<Option<Party>, String> {
+    let kept: Option<Conversation> = load(dir, CONVERSATION, &ConversationId::of(call))?;
+    Ok(kept.and_then(|kept| kept.last_to_answer().cloned()))
 }
 
 /// The call that answered the work of `call`, what it wrote, and the directory of the

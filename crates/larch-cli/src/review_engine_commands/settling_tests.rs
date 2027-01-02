@@ -630,6 +630,26 @@ mod review_engine_settling_tests {
         assert_eq!(round.calls()[0], first);
     }
 
+    /// Both generic stand-ins are out and the peer goes on alone: the record still says why
+    /// the alternate was passed over.
+    #[test]
+    fn why_the_alternate_was_passed_over_outlasts_a_lone_voice() {
+        let mut round = Round::child(1);
+        round.out = vec![("child-generic-alternate", Out::SignedOut)];
+        round.done(&|call, brief| {
+            if call.reviewer.as_str() == PEER {
+                all(brief, REPAIR)
+            } else {
+                fails()
+            }
+        });
+        let keeper = round.keeper();
+        let kept: String = (keeper.conversations().expect("listed").iter())
+            .filter_map(|dir| fs::read_to_string(dir.join("conversation.json")).ok())
+            .collect();
+        assert!(kept.contains("passed over: it has no login"), "{kept}");
+    }
+
     /// A launch whose end nobody knows is made again only once it is counted.
     #[test]
     fn a_lost_launch_holds_the_round_until_it_is_counted() {

@@ -19,7 +19,7 @@ use super::{
 use crate::{
     implement_epic::{
         brief::{section, shared_text},
-        panel_answer::{CLOSE, Fault, OPEN, quoted},
+        panel_answer::{CLOSE, Fault, OPEN, between_markers, quoted},
     },
     text::balanced_fence_line_indices,
 };
@@ -416,13 +416,18 @@ pub(super) fn is_unread(lines: &[&str]) -> bool {
     plain.any(|(_, line)| behind(line, UNREAD).is_some())
 }
 
-/// Whether the `answer` to any duty says outside a fence that its author declines a part.
+/// Whether the `answer` to any duty says that its author declines a part: in a line outside
+/// a fence between its markers, or anywhere where it has none.
 #[must_use]
 pub fn declines(answer: &str) -> bool {
-    let lines: Vec<&str> = answer.lines().collect();
+    let lines = between_markers(answer).unwrap_or_else(|_| answer.lines().collect());
     let fenced = balanced_fence_line_indices(&lines);
     let mut plain = (lines.iter().enumerate()).filter(|(at, _)| !fenced.contains(at));
-    plain.any(|(_, line)| behind(line, DECLINES).is_some_and(|what| !is_nothing(what)))
+    plain.any(|(_, line)| {
+        let line = line.trim_start().to_lowercase();
+        let what = behind(&line, DECLINES).map(|what| words(what).collect::<Vec<_>>().join(" "));
+        what.is_some_and(|what| !["none", "nothing", "n/a", "no"].contains(&what.as_str()))
+    })
 }
 
 fn heading(line: &str) -> Option<(usize, &str)> {

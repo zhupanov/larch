@@ -105,7 +105,7 @@ fn way_of(row: &WaitingRow) -> Way {
         Way::ReadLater(step.to_owned())
     } else if elsewhere::is_question(why) {
         Way::ReadOther
-    } else if is_any_closed_early_question(why) {
+    } else if is_any_closed_early_question(why) || outages::is_declined_by_all(why) {
         Way::GiveUp
     } else if recovering::asks(why) || checkpoint::asks_of_adoption(why) || is_pause(why) {
         Way::Tell

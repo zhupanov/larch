@@ -21,7 +21,7 @@ use larch_core::{
     review_engine::{
         call::{CallId, tally},
         claims::{Inventory, Sorting},
-        conversation::{ALONE, ATTEMPTS, Launch, Launched, Missed, RunsOn, Silence},
+        conversation::{ALONE, ATTEMPTS, Launch, Launched, Missed, PASSED, RunsOn, Silence},
         panel::{Panel, Reviewer},
         posted::public,
         record::{RecordRef, write},
@@ -506,7 +506,9 @@ fn talk(
             if given.iter().any(|it| other(&it)) {
                 let (dir, calls) = calls(asked, ask)?;
                 for call in &calls {
-                    if missed(&dir, call)?.is_some_and(|it| it.why != ALONE) {
+                    if missed(&dir, call)?
+                        .is_some_and(|it| it.why != ALONE && !it.why.starts_with(PASSED))
+                    {
                         miss(&dir, call, (Silence::Out, ALONE))?;
                     }
                 }

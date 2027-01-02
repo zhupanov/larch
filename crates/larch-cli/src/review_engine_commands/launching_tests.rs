@@ -252,7 +252,7 @@ mod review_engine_launching_tests {
     fn each_child_gets_its_first_call_before_any_its_second() {
         let root = RunFolder::new();
         let (run, codex) = run(root.path());
-        let places = (Places::of(EPIC, VendorProgram::Codex).expect("places")).expect("limit");
+        let places = Places::of(EPIC, VendorProgram::Codex).expect("places");
         let [one, other] = ["x", "y"].map(|call| {
             let place = places.wait(("other", call), false, &|| true);
             place.expect("wait").expect("place")
@@ -385,7 +385,7 @@ mod review_engine_launching_tests {
     fn a_call_that_is_never_launched_frees_its_place() {
         let root = RunFolder::new();
         let (run, codex) = run(root.path());
-        let places = (Places::of(EPIC, VendorProgram::Codex).expect("places")).expect("limit");
+        let places = Places::of(EPIC, VendorProgram::Codex).expect("places");
         let held = places.wait(("other", "x"), false, &|| true);
         let held = held.expect("wait").expect("place");
         let reviews = run.dir.join("reviews");
@@ -421,7 +421,7 @@ mod review_engine_launching_tests {
     fn a_stop_ends_the_wait_for_a_place() {
         let root = RunFolder::new();
         let (run, codex) = run(root.path());
-        let places = (Places::of(EPIC, VendorProgram::Codex).expect("places")).expect("limit");
+        let places = Places::of(EPIC, VendorProgram::Codex).expect("places");
         let held = ["x", "y"].map(|call| {
             let place = places.wait(("other", call), false, &|| true);
             place.expect("wait").expect("place")

@@ -724,10 +724,12 @@ impl<'a> Round<'a> {
         if !known.is_some_and(has) {
             go_on_with(args, &mut waits)?;
         }
-        for cli in [VendorProgram::Codex, VendorProgram::Claude] {
-            let Some(places) = Places::of(&self.place.subject, cli)? else {
-                continue;
-            };
+        for cli in [
+            VendorProgram::Codex,
+            VendorProgram::Claude,
+            VendorProgram::Cursor,
+        ] {
+            let places = Places::of(&self.place.subject, cli)?;
             waits.extend((places.uncertain()?).iter().map(|call| {
                 format!("kept: nobody knows whether {call} runs, and it keeps its place. The review-first of its step frees it with --spent")
             }));
@@ -804,9 +806,7 @@ impl<'a> Round<'a> {
             }
             for one in own {
                 let cli = self.panel.reviewer(&one.call.reviewer)?.setup.cli;
-                if let Some(places) = Places::of(&self.place.subject, cli)? {
-                    places.forget(&one.call.to_string())?;
-                }
+                Places::of(&self.place.subject, cli)?.forget(&one.call.to_string())?;
                 lost.push(one.clone());
             }
         }

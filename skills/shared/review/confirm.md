@@ -29,4 +29,4 @@ Your working directory is a clone at the commit under review. All of this text i
 
 **word <i>**: It `holds` when the output shows that the check ran on something and passed, as the owner says. Where the lines you got don't settle it, read the file that has all of them. For one that was run by hand, larch saw no output: it `holds` when the word tells what the run showed, and that is what a passing run of this check shows. It `fails` when the output shows a failure, that nothing ran or that a part was left out, or when the word says only that it passed.
 
-Judge nothing else: this is no further review of the change. If you can't read something you need, don't guess: give a line `unread: <what, and why>` below `heads:` in place of all headings. If you decline any part of this work, for whatever reason, what you leave out isn't examined. Then say so and give no other result: write only the line `declined: <what>` there. Another reviewer then does all of it.
+Judge nothing else: this is no further review of the change. If you can't read something you need, don't guess: give a line `unread: <what, and why>` below `heads:` in place of all headings.

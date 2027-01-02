@@ -121,6 +121,8 @@ mod panel_by_role_tests {
             }
             return;
         };
+        // Nothing that somebody else has there is written over.
+        assert!(!root.join("bin").exists(), "not the folder made for this");
         let fake = FakePanel::new(&root);
         fake.install("cursor");
         // What a launch with an account of its own runs.

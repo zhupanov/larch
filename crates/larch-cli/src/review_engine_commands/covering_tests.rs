@@ -4,8 +4,9 @@ mod review_engine_covering_tests {
         covering::{Cover, Covered, cover},
         driving::{Brought, CONVERSATION, Ended, Out, Work, drive, untaken},
         keeping_tests::review_engine_keeping_tests::ledger,
-        outages::{GivenUp, Waits, given_up, question, told},
+        outages::{GivenUp, Waits, given_up, is_declined_by_all, is_question, question, told},
     };
+    use crate::implement_epic_commands::account::infrastructure_stop;
     use larch_core::{
         implement_epic::{cost::prices::Billing, panel_answer::Fault},
         review_engine::{
@@ -75,6 +76,7 @@ mod review_engine_covering_tests {
         Fails,
         SignedOut,
         Refused,
+        LosesLogin,
         Stops,
     }
 
@@ -145,12 +147,21 @@ mod review_engine_covering_tests {
             does: &[Does],
             takes_part: &[Party],
         ) -> Result<Covered<Read>, String> {
+            self.cover_with(call, does, (takes_part, [ATTEMPTS; 2]))
+        }
+
+        fn cover_with(
+            &self,
+            call: &CallId,
+            does: &[Does],
+            (takes_part, attempts): (&[Party], [u32; 2]),
+        ) -> Result<Covered<Read>, String> {
             let mut left = does.iter();
             let with = Cover {
                 dir: self.dir.path(),
                 panel: &self.panel,
                 runs_on: &|one| self.runs_on(one),
-                attempts: [ATTEMPTS; 2],
+                attempts,
                 takes_part,
             };
             let covered = cover(call, &with, &mut |id, runs_on| {
@@ -217,6 +228,7 @@ mod review_engine_covering_tests {
                 Does::SignedOut => Ran::SignedOut,
                 Does::Stops => Ran::Stopped,
                 Does::Refused => return Err("no such directory".to_owned()),
+                Does::LosesLogin => return Err(infrastructure_stop("no login", "Nothing")),
             };
             Ok(Brought {
                 ran,
@@ -402,6 +414,37 @@ mod review_engine_covering_tests {
         assert_eq!(child.cover(&work, &[]), covered);
     }
 
+    /// A later question goes to whoever answered the one before it, and not to a stand-in
+    /// before that one, which declined. That one's own follow-up begins with it.
+    #[test]
+    fn a_later_question_goes_to_whoever_answered() {
+        use Does::{Answers, Declines, Fails};
+        for (does, who) in [
+            (&[Fails, Fails, Declines, Answers][..], STAND_IN),
+            (&[Fails, Fails, Answers], ALTERNATE),
+        ] {
+            let (child, work) = (Child::with_all(), call(ROLE, 1, Duty::Search));
+            assert_eq!(by(&child.cover(&work, does)).0, who);
+            let next = CallId { part: 2, ..work };
+            let covered = child.cover_with(&next, &[Answers], (&[], [0, ATTEMPTS]));
+            assert_eq!(by(&covered).0, who);
+            let again = child.cover_with(&next, &[], (&[], [0, ATTEMPTS]));
+            assert_eq!(again, covered);
+        }
+    }
+
+    /// The alternate's login is lost between the look at it and its launch. It is passed over.
+    #[test]
+    fn a_login_of_the_alternate_that_is_lost_stops_nothing() {
+        use Does::{Answers, Fails, LosesLogin};
+        let work = call(ROLE, 1, Duty::Search);
+        let child = Child::with_all();
+        let covered = child.cover(&work, &[Fails, Fails, LosesLogin, Answers]);
+        assert_eq!(by(&covered).0, STAND_IN);
+        let why = child.conversation_of(&work).missed[1].why.clone();
+        assert!(why.starts_with(PASSED) && why.contains("login"), "{why}");
+    }
+
     /// An answer that leaves out a part is none. The next one does all of the work, and
     /// nobody asks for the same again by itself.
     #[test]
@@ -442,6 +485,10 @@ mod review_engine_covering_tests {
             };
             assert_eq!(all()[0].goes_on, last.len() > 1);
             assert!(all()[0].told.contains("declined"), "{}", all()[0].told);
+            assert_eq!(all()[0].declined, last.len() == 1);
+            let asks = question("the review", (Path::new("/reviews"), 3), &all());
+            assert_eq!(is_declined_by_all(&asks), last.len() == 1, "{asks}");
+            assert_eq!(is_question(&asks), last.len() > 1, "{asks}");
             told(&all()).expect("told");
             assert_eq!(all()[0].goes_on, last.len() > 1);
             if last.len() > 1 {

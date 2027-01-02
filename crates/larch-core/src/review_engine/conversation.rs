@@ -1077,6 +1077,13 @@ impl Conversation {
             .map(|call| &call.id)
     }
 
+    /// Who gave the conversation's last answer.
+    #[must_use]
+    pub fn last_to_answer(&self) -> Option<&Party> {
+        let call = self.calls.iter().rev().find(|call| call.answered())?;
+        Some(&call.id.reviewer)
+    }
+
     /// Take the answer of the attempt `id` itself.
     ///
     /// # Errors

@@ -6,13 +6,17 @@ mod review_engine_searching_tests {
         conversation::{Began, Launch, RunsOn},
         evidence::Findings,
         panel::{Panel, ROLES, Right, Setup, Specialty},
-        searching::{A_CLONE, Material, Search, Task, Texts, collect, form, read_answer},
+        searching::{A_CLONE, Material, Search, Task, Texts, collect, declines, form, read_answer},
         settled::Said,
         subject::{Assignment, Commit, Party, Place, Revision, Unit},
         verdict::{Grade, Side, Verdict},
     };
 
-    use crate::implement_epic::{brief::child_scope, cost::prices::Billing};
+    use crate::implement_epic::{
+        brief::child_scope,
+        cost::prices::Billing,
+        panel_answer::{CLOSE, OPEN},
+    };
 
     const CHANGE: &str = "Judge against:";
     const BUGS: &str = "Find as many real bugs as you can";
@@ -335,6 +339,31 @@ mod review_engine_searching_tests {
             let why = read(&generic, 0, body).expect_err(body);
             assert!(why.contains("could not read"), "{body}: {why}");
         }
+        let marked = |body: &str| format!("words\n{OPEN}\nheads: x\n{body}\n{CLOSE}\n");
+        for body in [
+            "declined: a part",
+            "**Declined:** no access, by policy",
+            "- declined: none of the private files is examined",
+            "declined:\n- a part",
+        ] {
+            assert!(declines(&marked(body)), "{body}");
+            assert!(
+                declines(&format!("```text\n{}```\n", marked(body))),
+                "{body}"
+            );
+            assert!(declines(body), "{body}");
+        }
+        for body in [
+            "declined: none",
+            "declined: Nothing.",
+            "```\ndeclined: a part\n```",
+        ] {
+            assert!(!declines(&marked(body)), "{body}");
+        }
+        assert!(!declines(&format!(
+            "declined: a thing\n{}",
+            marked("result: none")
+        )));
         for some in [
             "Makefile",
             "the supplied diff, ../since.patch",

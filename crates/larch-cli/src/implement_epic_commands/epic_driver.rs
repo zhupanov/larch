@@ -630,7 +630,10 @@ pub(super) fn through_outages(
             let conversations = every_conversation(&reviews)?;
             let calls = calls_in(&conversations)?;
             let all = given_up(conversations, &name_of(run), &|_| true)?;
-            if !all.is_empty() {
+            if all.iter().any(|one| one.declined) {
+                // Without a question nothing asks again: the session is told.
+                now.held = Some(question(what, (&reviews, calls), &all));
+            } else if !all.is_empty() {
                 // A reason can have a reviewer's words, and the epic shows what holds the work.
                 now.held = Some("each answer to some work was refused".to_owned());
                 now.ask = Some(question(what, (&reviews, calls), &all));
@@ -973,9 +976,7 @@ pub(super) fn count_lost(run: &Run, dir: &Path, of: &str, names: &[String]) -> V
         let one = open.iter().find(|it| it.to_string() == *name);
         let one = one.ok_or_else(|| format!("`{name}` is no launch whose end is unknown"))?;
         let cli = panel.reviewer(&one.call.reviewer)?.setup.cli;
-        if let Some(places) = Places::of(&run.epic(), cli)? {
-            places.forget(&one.call.to_string())?;
-        }
+        Places::of(&run.epic(), cli)?.forget(&one.call.to_string())?;
         if !all.contains(one) {
             all.push(one.clone());
         }

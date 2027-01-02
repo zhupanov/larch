@@ -11,7 +11,7 @@ mod review_engine_searching_tests {
     use larch_core::review_engine::{
         call::{CallId, Duty},
         conversation::{ATTEMPTS, Launch, Launched, Ran, RunsOn, Spent},
-        evidence::{AnswerFile, Findings},
+        evidence::{AnswerFile, Findings, unit_name},
         panel::{Level, Panel, Reviewer},
         searching::{A_CLONE, Material, collect},
         subject::{Assignment, Commit, Party, Place, Revision, Unit},
@@ -262,6 +262,13 @@ mod review_engine_searching_tests {
         assert_eq!((found.len(), gaps), (1, 1));
         assert_eq!(found[0].call.reviewer, party("child-generic-alternate"));
         assert_eq!(calls.lock().expect("calls").len(), 5);
+
+        // Read again from the reply, it still names the model that wrote it.
+        assert_eq!(found[0].setup.model, "gpt-6.3-astra-medium");
+        let file = AnswerFile::of(&found[0].call).to_string();
+        fs::remove_file(folder.path().join(unit_name(&child())).join(file)).expect("removed");
+        let again = searched(folder.path(), &child(), 1, &|_, _| panic!("a call"));
+        assert_eq!(answers(again).0, found);
     }
 
     /// A launch of the stand-in that left no reply is counted too, and then the

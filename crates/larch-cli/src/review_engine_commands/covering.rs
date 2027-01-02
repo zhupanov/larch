@@ -4,7 +4,8 @@
 //! Every rule here is fixed. An owner chooses no retry and no stand-in, and
 //! can't turn a missing answer into one.
 
-use super::driving::{Ended, Out, miss, missed};
+use super::driving::{Ended, Out, last_to_answer, miss, missed};
+use crate::implement_epic_commands::account::INFRASTRUCTURE;
 use larch_core::review_engine::{
     call::CallId,
     conversation::{DECLINED, Launched, Missed, PASSED, RunsOn, SPENT, Silence, TAKES_PART},
@@ -96,8 +97,11 @@ pub fn cover<T: AsRef<CallId>>(
     let declined = why.1 == DECLINED;
     let mut all = vec![record(with, call, why)?];
     // A stand-in covers only what it has a right to.
-    let others = with.panel.substitutes(&call.reviewer);
-    let others: Vec<_> = (others.filter(|it| it.role.may(call.duty.right()))).collect();
+    let others = stand_ins(with.panel, (with.dir, call), with.attempts[0])?;
+    let others: Vec<_> = (others
+        .into_iter()
+        .filter(|it| it.role.may(call.duty.right())))
+    .collect();
     if others.is_empty() && call.duty.right() == Right::Propose {
         return Ok(Covered::Gap(Gap {
             reviewer: call.reviewer.clone(),
@@ -129,6 +133,13 @@ pub fn cover<T: AsRef<CallId>>(
                 Ok(Covered::SignedOut(_)) if other.role.has_next() => {
                     (Silence::Out, passed(Out::SignedOut))
                 }
+                // Its login was lost since the command looked.
+                Ok(Covered::NotLaunched(why))
+                    if other.role.has_next() && why.starts_with(INFRASTRUCTURE) =>
+                {
+                    let why = "its login could not be used when it was to be called";
+                    (Silence::Out, passed(Out::Unavailable(why.to_owned())))
+                }
                 Ok(covered) => return Ok(covered),
                 Err(missed) => missed,
             }
@@ -146,6 +157,27 @@ pub fn cover<T: AsRef<CallId>>(
         });
     }
     Ok(Covered::NoReviewer(all))
+}
+
+/// Who stands in for the reviewer of `call` in its conversation in `dir`, in order. One that
+/// has no attempts `left` was out there before: whoever answered then goes on, and nobody
+/// before that one is asked.
+///
+/// # Errors
+/// The conversation can't be read.
+pub(super) fn stand_ins<'a>(
+    panel: &'a Panel,
+    (dir, call): (&Path, &CallId),
+    left: u32,
+) -> Result<Vec<&'a Reviewer>, String> {
+    let mut all: Vec<_> = panel.substitutes(&call.reviewer).collect();
+    if left == 0
+        && let Some(last) = last_to_answer(dir, call)?
+        && let Some(at) = all.iter().position(|it| it.role.id == last.as_str())
+    {
+        all.drain(..at);
+    }
+    Ok(all)
 }
 
 /// Why a stand-in that can't be called is passed over, where another one is left.
