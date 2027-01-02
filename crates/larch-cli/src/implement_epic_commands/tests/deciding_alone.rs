@@ -864,7 +864,8 @@ pub(super) mod deciding_alone_tests {
         for kind in KINDS {
             let host = Host::new(kind, &[("a", ""), ("b", "")]).begun();
             let why = "the review of step a can't go on after 3 calls: everyone who may do some work declined a part of it: the search";
-            asks(&host, "a", why);
+            let handed = format!("escalate infra {why}");
+            assert_eq!(deciding_alone::takes(&host.run, "a", &handed), Ok(true));
             deciding_alone::settle_rows(&host.run, &Pace::fake(Host::now())).expect("settled");
             assert_eq!(questions(&host), 0);
             let given_up = deciding_alone::given_up(&host.run).expect("the rows");

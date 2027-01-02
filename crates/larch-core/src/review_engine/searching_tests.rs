@@ -291,6 +291,44 @@ mod review_engine_searching_tests {
         }
     }
 
+    /// What says that a part is declined, in whichever dress, and what doesn't.
+    #[test]
+    fn a_declined_part_is_told_from_none() {
+        let marked = |body: &str| format!("words\n{OPEN}\nheads: x\n{body}\n{CLOSE}\n");
+        for body in [
+            "declined: a part",
+            "**Declined:** no access, by policy",
+            "- declined: none of the private files is examined",
+            "declined:\n- a part",
+            "* declined: examining authentication",
+            "__declined__: a part",
+            "\u{2022} declined: a part",
+            "*\u{a0}declined: a part",
+            "read: a.rs\n  * **declined:** no review of authentication\nfindings: 0",
+        ] {
+            assert!(declines(&marked(body)), "{body}");
+            assert!(
+                declines(&format!("```text\n{}```\n", marked(body))),
+                "{body}"
+            );
+            assert!(declines(body), "{body}");
+        }
+        for body in [
+            "declined: none",
+            "declined: Nothing.",
+            "**Declined:** none",
+            "**Declined**: None.",
+            "> declined: a part",
+            "```\ndeclined: a part\n```",
+        ] {
+            assert!(!declines(&marked(body)), "{body}");
+        }
+        assert!(!declines(&format!(
+            "declined: a thing\n{}",
+            marked("result: none")
+        )));
+    }
+
     /// Acceptance 2: only an explicit clean answer is one.
     #[test]
     fn who_read_nothing_reviewed_nothing() {
@@ -339,34 +377,6 @@ mod review_engine_searching_tests {
             let why = read(&generic, 0, body).expect_err(body);
             assert!(why.contains("could not read"), "{body}: {why}");
         }
-        let marked = |body: &str| format!("words\n{OPEN}\nheads: x\n{body}\n{CLOSE}\n");
-        for body in [
-            "declined: a part",
-            "**Declined:** no access, by policy",
-            "- declined: none of the private files is examined",
-            "declined:\n- a part",
-            "* declined: examining authentication",
-            "__declined__: a part",
-            "read: a.rs\n  * **declined:** no review of authentication\nfindings: 0",
-        ] {
-            assert!(declines(&marked(body)), "{body}");
-            assert!(
-                declines(&format!("```text\n{}```\n", marked(body))),
-                "{body}"
-            );
-            assert!(declines(body), "{body}");
-        }
-        for body in [
-            "declined: none",
-            "declined: Nothing.",
-            "```\ndeclined: a part\n```",
-        ] {
-            assert!(!declines(&marked(body)), "{body}");
-        }
-        assert!(!declines(&format!(
-            "declined: a thing\n{}",
-            marked("result: none")
-        )));
         for some in [
             "Makefile",
             "the supplied diff, ../since.patch",

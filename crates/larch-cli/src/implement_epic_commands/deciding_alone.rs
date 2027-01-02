@@ -704,6 +704,11 @@ pub(super) fn takes(run: &Run, step: &str, line: &str) -> Result<bool, String> {
         if is_signed_out(why) {
             return ask_login(run, step, why).map(|()| true);
         }
+        // That doesn't pass: the step is given up.
+        if outages::is_declined_by_all(why) {
+            ask_once(run, &[step.to_owned()], why)?;
+            return Ok(true);
+        }
         why
     } else if let Some(why) = line.strip_prefix("escalate stuck ")
         && why.starts_with("CI never started")
