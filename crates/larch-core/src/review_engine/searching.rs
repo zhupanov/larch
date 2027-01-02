@@ -281,6 +281,9 @@ const OLDER: &str = "older:";
 const READ: &str = "read:";
 /// Begins a line that makes an answer no review, wherever it stands outside a fence.
 const UNREAD: &str = "unread:";
+/// Begins the line of a reviewer that declines a part of its work. As [`UNREAD`]
+/// otherwise, and its answer may lack its form.
+const DECLINES: &str = "declined:";
 const NONE: &str = "result: none";
 
 /// The form of a search's answer about `revisions`, with the part on what the
@@ -411,6 +414,15 @@ pub(super) fn is_unread(lines: &[&str]) -> bool {
     let fenced = balanced_fence_line_indices(lines);
     let mut plain = (lines.iter().enumerate()).filter(|(at, _)| !fenced.contains(at));
     plain.any(|(_, line)| behind(line, UNREAD).is_some())
+}
+
+/// Whether the `answer` to any duty says outside a fence that its author declines a part.
+#[must_use]
+pub fn declines(answer: &str) -> bool {
+    let lines: Vec<&str> = answer.lines().collect();
+    let fenced = balanced_fence_line_indices(&lines);
+    let mut plain = (lines.iter().enumerate()).filter(|(at, _)| !fenced.contains(at));
+    plain.any(|(_, line)| behind(line, DECLINES).is_some_and(|what| !is_nothing(what)))
 }
 
 fn heading(line: &str) -> Option<(usize, &str)> {

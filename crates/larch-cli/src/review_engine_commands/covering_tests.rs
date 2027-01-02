@@ -4,15 +4,15 @@ mod review_engine_covering_tests {
         covering::{Cover, Covered, cover},
         driving::{Brought, CONVERSATION, Ended, Out, Work, drive, untaken},
         keeping_tests::review_engine_keeping_tests::ledger,
-        outages::{GivenUp, Waits, given_up, question},
+        outages::{GivenUp, Waits, given_up, question, told},
     };
     use larch_core::{
         implement_epic::{cost::prices::Billing, panel_answer::Fault},
         review_engine::{
             call::{CallId, Duty},
             conversation::{
-                ATTEMPTS, Began, Conversation, ConversationId, End, Launch, Ran, RunsOn, Spent,
-                State,
+                ATTEMPTS, Began, Conversation, ConversationId, DECLINED, End, Launch, PASSED, Ran,
+                RunsOn, Spent, State,
             },
             panel::{Panel, Reviewer, SHIPPED},
             record::{read, write},
@@ -28,7 +28,9 @@ mod review_engine_covering_tests {
     };
 
     const ROLE: &str = "child-generic";
+    const ALTERNATE: &str = "child-generic-alternate";
     const STAND_IN: &str = "child-generic-substitute";
+    const ABSENT: &str = "passed over: not installed: no cursor-agent on PATH";
 
     /// An answer that was read, with the call that gave it.
     #[derive(Clone, Debug, Eq, PartialEq)]
@@ -66,6 +68,8 @@ mod review_engine_covering_tests {
     #[derive(Clone, Copy, Debug)]
     enum Does {
         Answers,
+        /// Says that it leaves out a part, in no form.
+        Declines,
         /// In a form that can't be read.
         Mumbles,
         Fails,
@@ -88,15 +92,24 @@ mod review_engine_covering_tests {
     }
 
     impl Child {
+        /// On a machine without the alternate's program.
         fn new() -> Self {
             Self::on(SHIPPED)
         }
 
+        /// On one that can call everybody.
+        fn with_all() -> Self {
+            let child = Self::new();
+            child.is_out(ALTERNATE, None);
+            child
+        }
+
         fn on(panel: &str) -> Self {
+            let why = ABSENT.strip_prefix(PASSED).expect("passed over").to_owned();
             Self {
                 dir: RunFolder::new(),
                 panel: Panel::parse(panel).expect("a panel"),
-                out: RefCell::default(),
+                out: RefCell::new(vec![(ALTERNATE, Out::Unavailable(why))]),
                 launched: RefCell::default(),
                 run: Cell::new("run-1"),
             }
@@ -197,7 +210,7 @@ mod review_engine_covering_tests {
                 earlier,
             ));
             let ran = match does {
-                Does::Answers | Does::Mumbles => Ran::Answered,
+                Does::Answers | Does::Declines | Does::Mumbles => Ran::Answered,
                 Does::Fails => Ran::Failed {
                     why: "the launcher failed".to_owned(),
                 },
@@ -207,10 +220,10 @@ mod review_engine_covering_tests {
             };
             Ok(Brought {
                 ran,
-                answer: if matches!(does, Does::Answers) {
-                    format!("{} in round {}", id.reviewer, id.place.round)
-                } else {
-                    String::new()
+                answer: match does {
+                    Does::Answers => format!("{} in round {}", id.reviewer, id.place.round),
+                    Does::Declines => "declined: ways to get at private data".to_owned(),
+                    _ => String::new(),
                 },
                 session: Some(id.reviewer.to_string()),
                 spent: Spent {
@@ -250,13 +263,195 @@ mod review_engine_covering_tests {
         (answer.0.reviewer.as_str(), instead_of)
     }
 
+    /// Who gave no answer and why, without the alternate where it isn't installed.
     fn missing(covered: &Result<Covered<Read>, String>) -> Vec<(&str, &str)> {
         let Ok(Covered::NoReviewer(missed)) = covered else {
             panic!("{covered:?}");
         };
         (missed.iter())
             .map(|it| (it.call.reviewer.as_str(), it.why.as_str()))
+            .filter(|it| it.1 != ABSENT)
             .collect()
+    }
+
+    /// The reviewer is at its limit. The alternate is asked, and the last stand-in only
+    /// once that one is out too. Each has attempts of its own, the record says who stood
+    /// in on which model, and the reviewer takes its work back once it answers.
+    #[test]
+    fn two_stand_ins_take_turns() {
+        use Does::{Answers, Fails, Mumbles, Stops};
+        for duty in [
+            Duty::Search,
+            Duty::Position,
+            Duty::Discuss,
+            Duty::Check,
+            Duty::Confirm,
+        ] {
+            let (child, work) = (Child::with_all(), call(ROLE, 1, duty));
+            let covered = child.cover(&work, &[Fails, Fails, Answers]);
+            let why = Some((ROLE, "the launcher failed"));
+            assert_eq!(by(&covered), (ALTERNATE, why));
+            assert_eq!(child.launched.borrow()[2].1, "gpt-6.3-astra-medium");
+            assert_eq!(child.cover(&work, &[]), covered);
+
+            // Stopped within the alternate's work, and between the two stand-ins.
+            let next = call(ROLE, 2, duty);
+            let stops: [&[Does]; 3] =
+                [&[Fails, Fails, Mumbles, Stops], &[Fails, Stops], &[Answers]];
+            for (does, who) in stops.iter().zip([None, None, Some(STAND_IN)]) {
+                let covered = child.cover(&next, does);
+                match who {
+                    None => assert_eq!(covered, Ok(Covered::Stopped)),
+                    Some(who) => assert_eq!(by(&covered), (who, why)),
+                }
+            }
+            let calls = child.conversation_of(&next).calls;
+            let calls: Vec<_> = (calls.iter().filter(|it| it.id.place.round == 2))
+                .map(|it| (it.id.reviewer.as_str().to_owned(), it.id.attempt))
+                .collect();
+            let of = |who: &str, attempt| (who.to_owned(), attempt);
+            assert_eq!(
+                calls,
+                [
+                    of(ROLE, 1),
+                    of(ROLE, 2),
+                    of(ALTERNATE, 1),
+                    of(ALTERNATE, 2),
+                    of(STAND_IN, 1)
+                ]
+            );
+            // The last one was told what the other two had said before.
+            let read = child.launched.borrow()[8].3.clone();
+            assert_eq!(read, ["child-generic-alternate in round 1"]);
+
+            assert_eq!(
+                by(&child.cover(&call(ROLE, 3, duty), &[Answers])),
+                (ROLE, None)
+            );
+        }
+    }
+
+    /// The alternate has no login, by the probe or at its launch. Nobody waits for that,
+    /// the record says it, and signed in again it takes its turn. The reviewer's own
+    /// missing login still stops the work.
+    #[test]
+    fn an_alternate_without_a_login_is_passed_over() {
+        use Does::{Answers, Fails, SignedOut};
+        let no_login = "passed over: it has no login";
+        let work = call(ROLE, 1, Duty::Check);
+        for probed in [true, false] {
+            let child = Child::with_all();
+            let does: &[Does] = if probed {
+                child.is_out(ALTERNATE, Some(Out::SignedOut));
+                &[Fails, Fails, Answers]
+            } else {
+                &[Fails, Fails, SignedOut, Answers]
+            };
+            assert_eq!(by(&child.cover(&work, does)).0, STAND_IN);
+            let conversation = child.conversation_of(&work);
+            let missed: Vec<_> = (conversation.missed.iter())
+                .map(|it| (it.call.reviewer.as_str(), it.why.as_str()))
+                .collect();
+            assert_eq!(
+                missed,
+                [(ROLE, "the launcher failed"), (ALTERNATE, no_login)]
+            );
+            let shown = conversation.without_output();
+            assert!(shown.missed[1].why.starts_with(PASSED), "{shown:?}");
+            assert!(!shown.missed[0].why.contains("launcher"));
+        }
+        // The last one is out too: the wait is for the two others, and then it is back.
+        let child = Child::with_all();
+        let all: &[Does] = &[Fails, Fails, SignedOut, Fails, Fails];
+        let (ended, waited) = child.waits(&work, 0, &[all, &[Fails, Fails, Answers]]);
+        assert_eq!(by(&ended).0, ALTERNATE);
+        assert_eq!(
+            waited.told,
+            [format!("{ROLE} {STAND_IN} 1970-01-01T00:00:00Z")]
+        );
+        let child = Child::with_all();
+        let signed_out = Ok(Covered::SignedOut(party(ROLE)));
+        assert_eq!(child.cover(&work, &[SignedOut]), signed_out);
+    }
+
+    /// An older larch left a call of the last stand-in open, and one that found no login.
+    /// Both go on.
+    #[test]
+    fn a_record_from_before_the_alternate_goes_on() {
+        use Does::{Answers, Fails, SignedOut};
+        let work = call(ROLE, 1, Duty::Search);
+        let child = Child::new();
+        let covered = child.cover(&work, &[Fails, Fails, SignedOut]);
+        assert_eq!(covered, Ok(Covered::SignedOut(party(STAND_IN))));
+        let mut old = child.conversation_of(&work);
+        old.missed.retain(|it| it.call.reviewer == party(ROLE));
+        let path = child.dir.path().join(CONVERSATION);
+        fs::write(&path, write(&old).expect("written")).expect("kept");
+        child.is_out(ALTERNATE, None);
+        assert_eq!(by(&child.cover(&work, &[Answers])).0, ALTERNATE);
+
+        fs::write(&path, write(&old).expect("written")).expect("kept");
+        child.is_out(ALTERNATE, Some(Out::SignedOut));
+        assert_eq!(by(&child.cover(&work, &[Answers])).0, STAND_IN);
+        let covered = child.cover(&work, &[]);
+        let mut old = child.conversation_of(&work);
+        old.missed.retain(|it| it.call.reviewer == party(ROLE));
+        old.calls.last_mut().expect("a call").state = State::Started;
+        fs::write(&path, write(&old).expect("written")).expect("kept");
+        child.is_out(ALTERNATE, None);
+        assert_eq!(child.cover(&work, &[]), covered);
+    }
+
+    /// An answer that leaves out a part is none. The next one does all of the work, and
+    /// nobody asks for the same again by itself.
+    #[test]
+    fn what_is_declined_goes_to_the_next_one() {
+        use Does::{Answers, Declines, Fails, Mumbles};
+        for duty in [Duty::Search, Duty::Position, Duty::Check, Duty::Confirm] {
+            let (child, work) = (Child::with_all(), call(ROLE, 1, duty));
+            let covered = child.cover(&work, &[Declines, Declines, Answers]);
+            assert_eq!(by(&covered), (STAND_IN, Some((ROLE, DECLINED))));
+            assert_eq!(child.who(), [ROLE, ALTERNATE, STAND_IN]);
+            let shown = child.conversation_of(&work).without_output();
+            assert_eq!(shown.missed[1].why, DECLINED);
+        }
+        let search = call("child-proposer", 1, Duty::Search);
+        let Ok(Covered::Gap(gap)) = Child::new().cover(&search, &[Declines]) else {
+            panic!("a gap");
+        };
+        assert_eq!(gap.why, DECLINED);
+
+        // A wait is for those alone who are out.
+        let (child, work) = (Child::with_all(), call(ROLE, 1, Duty::Search));
+        let out: &[Does] = &[Fails, Fails, Declines, Fails, Fails];
+        let (ended, waited) = child.waits(&work, 0, &[out, &[Fails, Fails, Answers]]);
+        assert_eq!((by(&ended).0, &*waited.looks), (STAND_IN, &[60][..]));
+        assert!(!waited.told[0].contains(ALTERNATE));
+
+        // All three do, or the last one's answers can't be read: the work is given up, and
+        // neither another run nor the end of a pause has anybody asked again who declined.
+        for last in [&[Declines][..], &[Mumbles; 2]] {
+            let child = Child::with_all();
+            let first = [&[Declines; 2], last].concat();
+            let again = if last.len() == 1 { &[] } else { last };
+            let (ended, _) = child.waits(&work, 0, &[&first, again, &[]]);
+            assert_eq!(missing(&ended).len(), 3);
+            let all = || {
+                let all = given_up(vec![child.dir.path().to_owned()], "run-2", &|_| true);
+                all.expect("read")
+            };
+            assert_eq!(all()[0].goes_on, last.len() > 1);
+            assert!(all()[0].told.contains("declined"), "{}", all()[0].told);
+            told(&all()).expect("told");
+            assert_eq!(all()[0].goes_on, last.len() > 1);
+            if last.len() > 1 {
+                let (ended, _) = child.waits(&work, 9, &[&[Answers]]);
+                assert_eq!(by(&ended).0, STAND_IN);
+            } else {
+                let (ended, _) = child.waits(&work, 9, &[&[]]);
+                assert_eq!(missing(&ended).len(), 3);
+            }
+        }
     }
 
     /// Both kinds of failure take from the one retry, in either order. The
@@ -322,7 +517,7 @@ mod review_engine_covering_tests {
         assert_eq!(missing(&covered), [(ROLE, failed), (STAND_IN, failed)]);
         let again = child.cover(&call(ROLE, 1, Duty::Search), &[]);
         assert_eq!(again, covered);
-        assert_eq!(child.conversation().missed.len(), 2, "on record");
+        assert_eq!(child.conversation().missed.len(), 3, "on record");
 
         let sonnet = Child::new();
         let search = call("child-proposer", 1, Duty::Search);
@@ -392,7 +587,7 @@ mod review_engine_covering_tests {
     #[test]
     fn a_probe_undoes_nothing_on_record() {
         use Does::{Answers, Fails, Stops};
-        let everyone = [ROLE, STAND_IN, "child-proposer"];
+        let everyone = [ROLE, ALTERNATE, STAND_IN, "child-proposer"];
         let outs = [Out::SignedOut, Out::Unavailable("gone".to_owned())];
         for (role, does, who) in [
             (ROLE, vec![Answers], ROLE),

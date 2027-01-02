@@ -17,12 +17,13 @@ use larch_core::{
     review_engine::{
         call::{CallId, Duty},
         conversation::{
-            Call, Conversation, ConversationId, End, Execution, Lack, Launch, Launched, Missed,
-            Next, Ran, Reply, RunsOn, Silence, Spent, State, Terms,
+            Call, Conversation, ConversationId, DECLINED, End, Execution, Lack, Launch, Launched,
+            Missed, Next, Ran, Reply, RunsOn, Silence, Spent, State, Terms,
         },
         ledger::bounded,
         material::{correction, earlier_file},
         record::{Record, read, take, write},
+        searching::declines,
         subject::Unit,
     },
     reviewer_panel::Outcome,
@@ -527,6 +528,10 @@ impl<'a> Kept<'a> {
     /// One that was no attempt ends the work for now.
     fn settle<T>(&mut self, work: &Work<'_, T>, reply: &Reply) -> Result<Option<Ended<T>>, String> {
         let end = match &reply.ran {
+            Ran::Answered if declines(&reply.answer) => End::Refused {
+                why: DECLINED.to_owned(),
+                of: Some(Lack::Content),
+            },
             Ran::Answered => match (work.read)(reply) {
                 Ok(_) => End::Answered,
                 Err(fault) => End::Refused {

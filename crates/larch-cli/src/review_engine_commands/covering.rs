@@ -1,5 +1,5 @@
-//! A role's work through an outage (#9555): the reviewer itself, then the one
-//! that the panel's contract lets stand in, or a gap on record.
+//! A role's work through an outage (#9555): the reviewer itself, then each one
+//! that the panel's contract lets stand in, in order, or a gap on record.
 //!
 //! Every rule here is fixed. An owner chooses no retry and no stand-in, and
 //! can't turn a missing answer into one.
@@ -7,7 +7,7 @@
 use super::driving::{Ended, Out, miss, missed};
 use larch_core::review_engine::{
     call::CallId,
-    conversation::{Launched, Missed, RunsOn, SPENT, Silence, TAKES_PART},
+    conversation::{DECLINED, Launched, Missed, PASSED, RunsOn, SPENT, Silence, TAKES_PART},
     left::Gap,
     panel::{Panel, Reviewer, Right},
     subject::Party,
@@ -24,14 +24,18 @@ pub struct Cover<'a> {
     /// Who wrote the change, or judges it beside this role. None of them
     /// stands in: one answer is never two judgments.
     pub takes_part: &'a [Party],
-    /// The attempts that are left for the reviewer and for its stand-in, of
-    /// [`ATTEMPTS`](larch_core::review_engine::conversation::ATTEMPTS) each. Neither is called without one.
+    /// The attempts that are left for the reviewer and for each of its stand-ins, of
+    /// [`ATTEMPTS`](larch_core::review_engine::conversation::ATTEMPTS) each. None is called without one.
     pub attempts: [u32; 2],
 }
 
 /// Why a proposer's part is missing, for everyone. What its program said stays on this
 /// machine, with the call.
 const GAP: &str = "it gave no answer";
+
+/// Why a look that calls nobody passes over a stand-in before the last: whether that one
+/// can be called, only a call's own job knows. What is on record of it stays.
+pub const UNASKED: &str = "nobody looked whether it can be called";
 
 /// What became of a role's work. Only the first is an answer.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -43,7 +47,7 @@ pub enum Covered<T> {
     },
     /// A proposer is out. The round goes on, with this on record.
     Gap(Gap),
-    /// No independent frontier reviewer answered, nor a stand-in. There is no
+    /// No independent frontier reviewer answered, nor any stand-in. There is no
     /// review and no agreement. The caller waits with [`outages`](super::outages).
     NoReviewer(Vec<Missed>),
     /// This reviewer has no login.
@@ -59,7 +63,11 @@ pub enum Covered<T> {
 pub type Drive<'a, T> = dyn FnMut(&CallId, Result<&RunsOn, &Out>) -> Result<Ended<T>, String> + 'a;
 
 /// Have the work of `call` answered: by its reviewer in two attempts, else by
-/// its stand-in in two. `drive` makes the attempts of one reviewer.
+/// a stand-in in two, one stand-in after the other. `drive` makes the attempts of one
+/// reviewer.
+///
+/// The reviewer's missing login stops the work, and so does that of the last stand-in.
+/// One before the last that can't be called is passed over, with the reason on record.
 ///
 /// All of it is one round, whoever answers. Asked for again it goes on from the
 /// conversation's record before it looks at who can be called, so a finished
@@ -80,44 +88,73 @@ pub fn cover<T: AsRef<CallId>>(
     let why = if with.attempts[0] == 0 {
         (Silence::Out, SPENT.to_owned())
     } else {
-        match attempt(call, first, with, drive)? {
+        match attempt(call, (with.runs_on)(first).as_ref(), with, drive)? {
             Ok(covered) => return Ok(covered),
             Err(missed) => missed,
         }
     };
-    let first = record(with, call, why)?;
+    let declined = why.1 == DECLINED;
+    let mut all = vec![record(with, call, why)?];
     // A stand-in covers only what it has a right to.
-    let second = with.panel.substitute(&call.reviewer);
-    let Some(second) = second.filter(|it| it.role.may(call.duty.right())) else {
-        return Ok(if call.duty.right() == Right::Propose {
-            Covered::Gap(Gap {
-                reviewer: call.reviewer.clone(),
-                assignment: call.assignment.clone(),
-                what: None,
-                why: GAP.to_owned(),
+    let others = with.panel.substitutes(&call.reviewer);
+    let others: Vec<_> = (others.filter(|it| it.role.may(call.duty.right()))).collect();
+    if others.is_empty() && call.duty.right() == Right::Propose {
+        return Ok(Covered::Gap(Gap {
+            reviewer: call.reviewer.clone(),
+            assignment: call.assignment.clone(),
+            what: None,
+            why: if declined { DECLINED } else { GAP }.to_owned(),
+        }));
+    }
+    for other in others {
+        let stand_in = CallId {
+            reviewer: Party::new(other.role.id)?,
+            stands_for: Some(call.reviewer.clone()),
+            ..call.clone()
+        };
+        with.panel.asked(&stand_in)?;
+        let why = if with.takes_part.contains(&stand_in.reviewer) {
+            (Silence::Out, TAKES_PART.to_owned())
+        } else if with.attempts[1] == 0 {
+            (Silence::Out, SPENT.to_owned())
+        } else {
+            let runs_on = (with.runs_on)(other);
+            let pass = |out| Out::Unavailable(passed(out));
+            let runs_on = if other.role.has_next() {
+                runs_on.map_err(pass)
+            } else {
+                runs_on
+            };
+            match attempt(&stand_in, runs_on.as_ref(), with, drive)? {
+                Ok(Covered::SignedOut(_)) if other.role.has_next() => {
+                    (Silence::Out, passed(Out::SignedOut))
+                }
+                Ok(covered) => return Ok(covered),
+                Err(missed) => missed,
+            }
+        };
+        all.push(if why.1 == passed(Out::Unavailable(UNASKED.to_owned())) {
+            let known = missed(with.dir, &stand_in)?;
+            known.unwrap_or(Missed {
+                call: stand_in,
+                why: why.1,
+                outage: None,
+                refused: None,
             })
         } else {
-            Covered::NoReviewer(vec![first])
+            record(with, &stand_in, why)?
         });
+    }
+    Ok(Covered::NoReviewer(all))
+}
+
+/// Why a stand-in that can't be called is passed over, where another one is left.
+fn passed(out: Out) -> String {
+    let why = match out {
+        Out::SignedOut => "it has no login".to_owned(),
+        Out::Unavailable(why) => why,
     };
-    let stand_in = CallId {
-        reviewer: Party::new(second.role.id)?,
-        stands_for: Some(call.reviewer.clone()),
-        ..call.clone()
-    };
-    with.panel.asked(&stand_in)?;
-    let why = if with.takes_part.contains(&stand_in.reviewer) {
-        (Silence::Out, TAKES_PART.to_owned())
-    } else if with.attempts[1] == 0 {
-        (Silence::Out, SPENT.to_owned())
-    } else {
-        match attempt(&stand_in, second, with, drive)? {
-            Ok(covered) => return Ok(covered),
-            Err(missed) => missed,
-        }
-    };
-    let second = record(with, &stand_in, why)?;
-    Ok(Covered::NoReviewer(vec![first, second]))
+    format!("{PASSED}{why}")
 }
 
 fn record(
@@ -134,12 +171,12 @@ type Tried<T> = Result<Covered<T>, (Silence, String)>;
 
 fn attempt<T: AsRef<CallId>>(
     call: &CallId,
-    reviewer: &Reviewer,
+    runs_on: Result<&RunsOn, &Out>,
     with: &Cover<'_>,
     drive: &mut Drive<'_, T>,
 ) -> Result<Tried<T>, String> {
     let signed_out = || Ok(Covered::SignedOut(call.reviewer.clone()));
-    Ok(match drive(call, (with.runs_on)(reviewer).as_ref())? {
+    Ok(match drive(call, runs_on)? {
         // It may be a stand-in's from before, when the reviewer is back.
         Ended::Answered(answer) => {
             let role = answer.as_ref().stands_for.clone();

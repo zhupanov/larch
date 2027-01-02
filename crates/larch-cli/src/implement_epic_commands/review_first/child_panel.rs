@@ -44,6 +44,7 @@ use crate::{
     review_engine_commands::{
         child_rounds::Child,
         confirming::keep_demands,
+        covering::UNASKED,
         driving::{Admit, Out, missed},
         keeping::{Keeper, REVIEWS, Shown},
         outages::{GivenUp, begins, calls_in, given_up, question, told},
@@ -427,9 +428,13 @@ impl<'a> Round<'a> {
         Ok(question(&self.what(), (&root, calls), all))
     }
 
+    fn has_stand_in(&self, who: &Party) -> bool {
+        self.panel.substitutes(who).next().is_some()
+    }
+
     /// Whether the work of `call` holds the review. It goes on without a proposer.
     fn holds(&self, call: &CallId) -> bool {
-        call.stands_for.is_some() || self.panel.substitute(&call.reviewer).is_some()
+        call.stands_for.is_some() || self.has_stand_in(&call.reviewer)
     }
 
     /// `stand`, or the question for the operator where nobody reviews since every answer
@@ -464,10 +469,8 @@ impl<'a> Round<'a> {
         for one in self.panel.finders(Level::Child) {
             let finder = one.role.id;
             lines.push(format!("panel {finder} {}", one.setup));
-            if let Some(other) = Party::new(finder)
-                .ok()
-                .and_then(|it| self.panel.substitute(&it))
-            {
+            let party = Party::new(finder).ok();
+            for other in party.iter().flat_map(|it| self.panel.substitutes(it)) {
                 lines.push(format!(
                     "stand-in {} for {finder} {}",
                     other.role.id, other.setup
@@ -748,11 +751,11 @@ impl<'a> Round<'a> {
     ) -> Result<(), String> {
         let call = first_call(&self.place, finder, assignment, 1);
         let mut by = vec![call.clone()];
-        if let Some(other) = self.panel.substitute(finder) {
+        for other in self.panel.substitutes(finder) {
             by.push(CallId {
                 reviewer: Party::new(other.role.id)?,
                 stands_for: Some(finder.clone()),
-                ..call
+                ..call.clone()
             });
         }
         let root = self.root();
@@ -823,7 +826,7 @@ impl<'a> Round<'a> {
         // Without a stand-in the round goes on without a reviewer that was out.
         let given_up = |one: &Reviewer| {
             let finder = Party::new(one.role.id).ok().filter(|_| one.role.finds())?;
-            if self.panel.substitute(&finder).is_some() {
+            if self.has_stand_in(&finder) {
                 return None;
             }
             // Only the one with a stand-in has parts.
@@ -832,6 +835,9 @@ impl<'a> Round<'a> {
             missed(&dir, &first_call(&self.place, &finder, &whole, 1)).transpose()
         };
         let anyone = |one: &Reviewer| {
+            if one.role.has_next() {
+                return Err(Out::Unavailable(UNASKED.to_owned()));
+            }
             given_up(one).map_or_else(
                 || Ok(runs_on(one, Billing::Subscription)),
                 |found| {

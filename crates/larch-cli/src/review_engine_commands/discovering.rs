@@ -306,7 +306,7 @@ fn held(ends: Ends) -> Result<Result<Found, Held>, String> {
 fn first(given: &Discovering<'_>, it: &Assigned) -> Result<CallId, String> {
     let mut call = first_call(given.place, &it.reviewer, &it.assignment, it.ask);
     if it.attempts[0] == 0
-        && let Some(second) = given.panel.substitute(&it.reviewer)
+        && let Some(second) = given.panel.substitutes(&it.reviewer).next()
     {
         call.stands_for = Some(call.reviewer);
         call.reviewer = Party::new(second.role.id)?;

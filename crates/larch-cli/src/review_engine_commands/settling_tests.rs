@@ -550,8 +550,10 @@ mod review_engine_settling_tests {
     /// repaired is, with the reason on record.
     #[test]
     fn a_voice_that_fails_is_replaced_and_then_done_without() {
-        for (failing, other) in [(ASTRA, PEER), (PEER, ASTRA)] {
-            let stand_in = format!("{failing}-substitute");
+        for (failing, other, stand_in) in [
+            (ASTRA, PEER, "child-generic-alternate"),
+            (PEER, ASTRA, "child-peer-substitute"),
+        ] {
             let round = Round::child(1);
             let words = [[REPAIR, LEAVE], [STAYS, STAYS_LEFT], [STAYS, STAYS_LEFT]];
             let held = round.done(&|call, brief| {
@@ -566,7 +568,7 @@ mod review_engine_settling_tests {
                 let own = format!("{who} Position");
                 calls.iter().filter(|it| it.starts_with(&own)).count()
             };
-            assert_eq!([of(failing), of(&stand_in), of(other)], [2, 1, 1]);
+            assert_eq!([of(failing), of(stand_in), of(other)], [2, 1, 1]);
             let last = held.settlement.items[0].split().expect("apart");
             assert!(last.iter().any(|it| it.by.as_str() == stand_in));
 
@@ -602,13 +604,14 @@ mod review_engine_settling_tests {
             panic!("nobody answered");
         };
         let who: Vec<&str> = missed.iter().map(|it| it.call.reviewer.as_str()).collect();
-        let all_four = [
+        let all_five = [
             ASTRA,
+            "child-generic-alternate",
             "child-generic-substitute",
             PEER,
             "child-peer-substitute",
         ];
-        assert_eq!(who, all_four);
+        assert_eq!(who, all_five);
         assert!(round.again().is_err());
 
         let mut round = Round::child(1);
@@ -623,7 +626,7 @@ mod review_engine_settling_tests {
         let mut round = Round::child(1);
         round.out = vec![(ASTRA, gone())];
         round.done(&|_, brief| all(brief, REPAIR));
-        let first = "child-generic-substitute Position verdict-1-1 new";
+        let first = "child-generic-alternate Position verdict-1-1 new";
         assert_eq!(round.calls()[0], first);
     }
 
@@ -661,7 +664,7 @@ mod review_engine_settling_tests {
             stops: &|| false,
             stirs: &|| Ok(false),
             tell: &|who, _| {
-                assert_eq!(who.len(), 4);
+                assert_eq!(who.len(), 5);
                 Ok(())
             },
         };

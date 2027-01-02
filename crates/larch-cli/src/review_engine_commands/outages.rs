@@ -18,7 +18,7 @@ use larch_core::{
     implement_epic::parse_utc,
     review_engine::{
         call::{CallId, Duty},
-        conversation::Conversation,
+        conversation::{Conversation, DECLINED},
         subject::Party,
     },
 };
@@ -200,13 +200,16 @@ pub fn given_up(
                 None => works.push((work, vec![who], causes(&conversation.reasons(&one.call)))),
             }
         }
+        // What others declined holds nobody back who didn't.
+        let mut others = own.iter().filter(|it| it.why != DECLINED).peekable();
         if !works.is_empty() {
             let works = works.iter().map(|(work, who, why)| {
                 format!("{work} by {} (refused: {why})", who.join(" and "))
             });
             all.push(GivenUp {
                 told: works.collect::<Vec<_>>().join(", "),
-                goes_on: own.iter().all(|it| conversation.may_go_on(it, run)),
+                goes_on: others.peek().is_some()
+                    && others.all(|it| conversation.may_go_on(it, run)),
                 dir,
             });
         }
@@ -242,12 +245,16 @@ pub(super) fn causes(reasons: &[&str]) -> String {
     ];
     let of_form = |why: &&&str| FORM.iter().any(|begins| why.starts_with(begins));
     let of_form = reasons.iter().filter(of_form).count();
+    let declined = reasons.iter().filter(|why| **why == DECLINED).count();
     let mut causes = Vec::new();
     if of_form > 0 {
         causes.push("no answer in the form asked for");
     }
-    if of_form < reasons.len() {
+    if of_form + declined < reasons.len() {
         causes.push("an entry that is missing or refused");
+    }
+    if declined > 0 {
+        causes.push("a part of the work that it declined");
     }
     causes.join(", and ")
 }

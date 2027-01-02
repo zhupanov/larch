@@ -67,7 +67,7 @@ B004 | repair | moderate | <its own steps>
 
 The second cell of a verdict is `repair`, `leave` or `file`, and the third `severe`, `moderate` or `slight`. Leave out the lines with `SAME` and `KNOWN` where they don't apply. `KNOWN` takes only a defect listed above. Each reason names a file and line, of the repository or beside this brief, or quotes a sentence of the issue or epic in double quotes.
 
-If you can't read something you need for a verdict, don't guess: give one line `unread: <what, and why>` in place of all others. The call then has no result, and is made again.
+If you can't read something you need for a verdict, don't guess: give one line `unread: <what, and why>` in place of all others. The call then has no result, and is made again. If you decline any part of this work, for whatever reason, what you leave out isn't examined. Then say so and give no other result: write only the line `declined: <what>`. Another reviewer then does all of it.
 
 ## The answer in an exchange
 
@@ -82,4 +82,4 @@ B002 | leave | slight | changed: <the fact that changed your side, with file:lin
 
 The fourth cell is `stays` while your `repair`, `leave` or `file` is the same as in your last answer, and `changed:` with the fact when it is another. A change without such a fact is refused. Where no answer of yours stands below a claim, leave the fourth cell out.
 
-If you can't read something you need for a verdict, don't guess: give one line `unread: <what, and why>` in place of all others. The call then has no result, and is made again.
+If you can't read something you need for a verdict, don't guess: give one line `unread: <what, and why>` in place of all others. The call then has no result, and is made again. If you decline any part of this work, for whatever reason, what you leave out isn't examined. Then say so and give no other result: write only the line `declined: <what>`. Another reviewer then does all of it.

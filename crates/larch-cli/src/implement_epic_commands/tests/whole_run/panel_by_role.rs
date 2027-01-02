@@ -7,12 +7,16 @@ mod panel_by_role_tests {
             loop_ledger::loop_ledger_tests::{Loop, value},
             panel as answers,
         },
-        panel::{FakePanel, Mode},
+        panel::{ALTERNATE, FakePanel, Mode},
     };
     use crate::implement_epic_commands::bindings::{TEST_NEWEST_PROTOCOL, set_test_var};
     use larch_core::{
         implement_epic::forge::ForgeKind,
         review_engine::panel::{Panel, Setup},
+    };
+    use std::{
+        env, fs,
+        path::{Path, PathBuf},
     };
 
     #[test]
@@ -89,14 +93,95 @@ mod panel_by_role_tests {
             down,
             [
                 "child-proposer",
+                "child-generic-alternate",
                 "child-peer-substitute",
                 "epic-requirements",
                 "epic-data",
                 "epic-state",
                 "epic-security",
                 "epic-tests",
+                "epic-generic-alternate",
                 "epic-peer-substitute"
             ]
         );
+    }
+
+    /// The process's own account, of any name, as its file has it: with a login of Cursor
+    /// or without. Whatever Cursor lacks is told of the alternates alone, and no start is
+    /// refused for it.
+    #[test]
+    fn an_account_needs_no_cursor() {
+        const HERE: &str = "an_account_needs_no_cursor";
+        const HOME: &str = "LARCH_TEST_PANEL_HOME";
+        let _starts = larch_unit_test_starts::starting_programs_here_or_in_child(HOME);
+        let Some(root) = env::var_os(HOME).map(PathBuf::from) else {
+            for cursor in ["", "cursor = { home = \"~/cursor\" }\n"] {
+                let root = tempfile::tempdir().expect("root"); // lint-tempfile-dir: ok a disposable home per child
+                again_with_an_account(HERE, root.path(), cursor);
+            }
+            return;
+        };
+        let fake = FakePanel::new(&root);
+        fake.install("cursor");
+        // What a launch with an account of its own runs.
+        let agent = root.join("bin/cursor-agent");
+        fs::copy(root.join("bin/cursor"), agent).expect("the agent");
+        let panel = Panel::shipped().expect("panel");
+        let out = || {
+            let found = fake.probe_setups(&panel.setups()).expect("probed");
+            let down = panel.admit(&found, true).expect("the start goes on");
+            let alternates = ["child-generic-alternate", "epic-generic-alternate"];
+            let who: Vec<&str> = down.iter().map(|(id, _)| *id).collect();
+            assert!(who.is_empty() || who == alternates, "{down:?}");
+            down.first().map(|(_, why)| why.clone())
+        };
+        let home = fs::read_to_string(root.join("home/.config/larch/larch.toml"));
+        if !home.expect("the accounts").contains("cursor") {
+            let why = out().expect("no login of Cursor");
+            assert!(why.contains("this account has no Cursor login"), "{why}");
+            assert!(!fake.calls().iter().any(|it| it.starts_with("cursor")));
+            return;
+        }
+        assert_eq!(out(), None);
+        fake.unlist("cursor");
+        let why = out().expect("no such model");
+        assert!(why.contains(ALTERNATE), "{why}");
+        fake.set("cursor", Mode::LoggedOut);
+        let why = out().expect("signed out");
+        assert!(why.contains("not logged in"), "{why}");
+    }
+
+    /// Run `test` again in a process of its own under the one account of `root`'s home.
+    fn again_with_an_account(test: &str, root: &Path, cursor: &str) {
+        let root = fs::canonicalize(root).expect("root");
+        let home = root.join("home");
+        for directory in [".config/larch", "claude", "codex", "cursor/.cursor"] {
+            fs::create_dir_all(home.join(directory)).expect("directory");
+        }
+        let account =
+            "[accounts.some-name]\nclaude = \"~/claude\"\ncodex = { home = \"~/codex\" }\n";
+        let file = home.join(".config/larch/larch.toml");
+        fs::write(file, format!("{account}{cursor}")).expect("accounts");
+        let (_, module) = module_path!().split_once("::").expect("a crate's module");
+        let mut command = std::process::Command::new(env::current_exe().expect("test")); // lint-subprocess-via-runner: ok test-only child with an account of its own
+        for name in [
+            "CLAUDECODE",
+            "CLAUDE_CONFIG_DIR",
+            "CODEX_HOME",
+            "CURSOR_API_KEY",
+        ] {
+            command.env_remove(name);
+        }
+        let output = command
+            .args([&format!("{module}::{test}"), "--exact"])
+            .env("HOME", &home)
+            .env("LARCH_TEST_PANEL_HOME", &root)
+            .env("LARCH_ACCOUNT", "some-name")
+            .output()
+            .expect("the test");
+        let both = [output.stdout, output.stderr].concat();
+        let said = String::from_utf8_lossy(&both);
+        assert!(output.status.success(), "{said}");
+        assert!(said.contains(" 1 passed"), "{said}");
     }
 }

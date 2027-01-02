@@ -260,7 +260,7 @@ mod review_engine_searching_tests {
         });
         let (found, gaps) = answers(found);
         assert_eq!((found.len(), gaps), (1, 1));
-        assert_eq!(found[0].call.reviewer, party("child-generic-substitute"));
+        assert_eq!(found[0].call.reviewer, party("child-generic-alternate"));
         assert_eq!(calls.lock().expect("calls").len(), 5);
     }
 

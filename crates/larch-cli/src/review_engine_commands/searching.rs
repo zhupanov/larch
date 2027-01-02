@@ -55,7 +55,8 @@ pub struct Asked<'a> {
     pub lost: &'a [Launched],
     /// As in [`Cover::attempts`].
     pub attempts: [u32; 2],
-    /// Asked when a stand-in takes over. The caller asks for the first batch.
+    /// Asked when a stand-in takes over. The caller asks for the first batch: each
+    /// reviewer, or its first stand-in where it has no attempts itself.
     pub begin: Option<&'a Begin<'a>>,
     /// What the finder that also checks is asked beside its search.
     pub demands: Option<&'a Demands>,
@@ -237,11 +238,13 @@ pub fn one(
         takes_part: asked.takes_part,
         attempts: asked.attempts,
     };
+    let mut others = asked.panel.substitutes(finder);
+    let begun = others.next().filter(|_| asked.attempts[0] == 0);
+    let begun = begun.map_or(finder.as_str(), |it| it.role.id);
     cover(&call, &with, &mut |call, runs_on| {
         let setup = &asked.panel.reviewer(&call.reviewer)?.setup;
         let takes_over = call.stands_for.is_some();
-        if takes_over
-            && asked.attempts[0] > 0
+        if call.reviewer.as_str() != begun
             && let Some(begin) = asked.begin
             && !answered(&dir, call)?
             && let Some(why) = begin(std::slice::from_ref(call))?
@@ -295,7 +298,7 @@ pub fn one(
 }
 
 /// How many findings the role raised on its assignment in the rounds and questions
-/// before, itself or by its stand-in.
+/// before, itself or by a stand-in.
 fn before(asked: &Asked<'_>, call: &CallId) -> Result<u32, String> {
     let mut count = 0;
     let rounds = (1..call.place.round).flat_map(|round| [(round, 1), (round, 2)]);
@@ -306,11 +309,11 @@ fn before(asked: &Asked<'_>, call: &CallId) -> Result<u32, String> {
             ..AnswerFile::of(call)
         };
         let mut files = vec![own.clone()];
-        if let Some(substitute) = asked.panel.substitute(&call.reviewer) {
+        for substitute in asked.panel.substitutes(&call.reviewer) {
             files.push(AnswerFile {
                 reviewer: Party::new(substitute.role.id)?,
                 stands_for: Some(call.reviewer.clone()),
-                ..own
+                ..own.clone()
             });
         }
         for file in files {

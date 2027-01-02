@@ -1,12 +1,13 @@
 # /implement-epic protocol 3 reviewers: one row per role (docs/implement-epic.md, "Protocol 3's reviewers"). Not in use before protocol 3 is.
 # Written 2026-12-30. A run keeps the rows of the installation it started with.
 # reviewer, specialty, rights and covers are fixed by larch, and a row that says otherwise is refused. cli, model and effort are the assignment, and changing it changes no right.
-# covers names the role a substitute stands in for, and only while that one is out.
+# covers names the role a substitute stands in for, and only while that one is out. Of two for one role the alternate is asked first, and the other one once the alternate is out too.
 # A role with `negotiate` is one of the two voices that settle a review's claims. The last four rows are no reviewers: the host runs them. The loop driver, which runs before larch does, is only compared with its row.
 # effort is the reasoning effort passed to the CLI, or - for a model that takes none.
 reviewer	specialty	rights	covers	cli	model	effort
 child-generic	generic	propose,negotiate,check	-	codex	gpt-6.3-astra	high
 child-proposer	generic	propose	-	claude	claude-sonnet-5-6	high
+child-generic-alternate	generic	propose,negotiate,check	child-generic	cursor	gpt-6.3-astra-medium	-
 child-generic-substitute	generic	propose,negotiate,check	child-generic	claude	claude-opus-5-6	medium
 child-peer	generic	negotiate	-	claude	claude-opus-5-6	medium
 child-peer-substitute	generic	negotiate	child-peer	claude	claude-sonnet-5-6	high
@@ -17,6 +18,7 @@ epic-state	state	propose	-	claude	claude-sonnet-5-6	high
 epic-security	security	propose	-	claude	claude-sonnet-5-6	high
 epic-tests	tests	propose	-	claude	claude-sonnet-5-6	high
 epic-peer	generic	negotiate,check	-	claude	claude-opus-5-6	medium
+epic-generic-alternate	generic	propose,negotiate,check	epic-generic	cursor	gpt-6.3-astra-medium	-
 epic-generic-substitute	generic	propose,negotiate,check	epic-generic	claude	claude-opus-5-6	medium
 epic-peer-substitute	generic	negotiate	epic-peer	claude	claude-sonnet-5-6	high
 loop-driver	-	-	-	claude	claude-opus-5-6	-
