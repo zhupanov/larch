@@ -5,7 +5,7 @@ pub mod child_review_tests {
     use super::super::{
         block_on, check,
         child_panel::child_panel_tests::{Child, TEXT, commit, has, write},
-        evidence_gate::evidence_gate_tests::{lint_fails, outlasts},
+        evidence_gate::evidence_gate_tests::{check_fails, lint_fails, outlasts},
         names,
         session_command::session_command_tests::{KINDS, verb},
         whole_run::panel::{Call, marked},
@@ -46,7 +46,7 @@ pub mod child_review_tests {
             landed::{How, Landed, Landing, Paths, Sure},
             landing::FileChange,
             repair_children::{marker, noted},
-            table::{StateTable, StepState, epic_mark},
+            table::{StateTable, StepState, epic_mark, run_slug},
             withheld_words::{Marks, published},
         },
         review_engine::{
@@ -1504,6 +1504,62 @@ pub mod child_review_tests {
         agreed(&child.first(), 3);
     }
 
+    /// What the last repair was for goes on record also where its name looks like a key, and
+    /// is known again from there alone.
+    #[test]
+    fn a_last_repair_of_what_is_named_like_a_key_goes_on() {
+        // Put together here, so that no scanner takes it for one that is in use.
+        let token = format!("ghp_{}", "a1B2".repeat(9));
+        let secret = format!("--token={token}");
+        let job = "test/task-background-processing-integration";
+        let test = "tests/test_task-queue-worker-integration.py";
+        for (words, directory) in [
+            (&[job][..], None),
+            (
+                &["make", "lint"],
+                Some("services/task-management-service-api"),
+            ),
+            (&["pytest", test], Some("")),
+            (&["pytest", &secret], Some("")),
+        ] {
+            let (child, pr) = read_clean();
+            assert_eq!(child.job().code, 0);
+            let name = words.join(" ");
+            for round in 1..=3_u32 {
+                let failed = if round < 3 { "build" } else { &name };
+                match directory.filter(|_| round == 3) {
+                    Some(directory) => {
+                        check_fails(&child.step_dir(), words, &[(directory, &child.head())]);
+                    }
+                    None => red(&child, round, &child.head(), failed),
+                }
+                let asks = request(&child.first());
+                let head = child.pushes(&pr, &format!("fn login() {{ keep({round}) }}\n"));
+                let fixed = repaired(&Cause::job(failed).to_string(), &head);
+                let taken = child.answers(&asks.id, &fixed).expect("taken");
+                if round == 3 {
+                    agreed(&taken, 3);
+                } else {
+                    child.checked(&head, "job build");
+                }
+            }
+            let said = said(&child, &pr);
+            assert!(said.contains("\"seen\": [\n"), "{said}");
+            assert!(!said.contains(&token), "{said}");
+            moves_away(&child);
+            for round in 1..=3 {
+                let red = child.step_dir().join(format!("red-{round}.json"));
+                if red.exists() {
+                    fs::remove_file(red).expect("the red round");
+                }
+            }
+            if child.step_dir().join("checks").exists() {
+                fs::remove_dir_all(child.step_dir().join("checks")).expect("the checks");
+            }
+            agreed(&child.first(), 3);
+        }
+    }
+
     /// Acceptance 4: an agreement holds for the commits that were read. A push that
     /// nothing accounts for ends it, though what the review left is posted.
     #[test]
@@ -2527,6 +2583,8 @@ pub mod child_review_tests {
         let posted = said(&child, &pr);
         assert!(posted.contains(&epic_mark(n.epic, n.app)), "{posted}");
         assert!(!posted.contains(n.epic), "{posted}");
+        // The name of the run's directory begins with the epic's.
+        assert!(!posted.contains(&run_slug(n.epic)), "{posted}");
         moves_away(&child);
         let asked = child.machine.panel.reads().len();
         agreed(&child.first(), 2);

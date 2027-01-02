@@ -481,6 +481,12 @@ pub fn epic_digest(epic: &str) -> String {
     format!("epic-{}", &digest.as_str()[..16])
 }
 
+/// The name of `epic` that `start-run` begins its run directories' names with.
+#[must_use]
+pub fn run_slug(epic: &str) -> String {
+    epic.replace(['/', '#', '&', '!'], "-")
+}
+
 /// Whether the line `line` is the mark `mark`, whichever of the two names its epic as
 /// [`epic_mark`] does: a mark from before that one has the name in every project.
 #[must_use]

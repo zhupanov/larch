@@ -606,6 +606,39 @@ mod repair_children_tests {
         }
     }
 
+    /// An issue that is for the project's members alone is not named in one that isn't.
+    #[test]
+    fn a_repair_names_no_issue_that_is_for_members() {
+        for kind in KINDS {
+            let rounds = Rounds::new(kind, some(1, 3, &[]), Vec::new());
+            let n = names(kind);
+            let forge = &rounds.epic.world.forge;
+            let at = |number: u32| format!("{}#{number}", n.app);
+            for number in [11, 12] {
+                forge.add_issue(&at(number), "pages", "text");
+                let mut state = forge.state();
+                let issue = state.issues.get_mut(&at(number)).expect("issue");
+                (issue.members_only, issue.open) = (true, number == 12);
+            }
+            let own = |number: u32, more: &[&str]| {
+                group(&format!("{number} in {}", n.app), 1, &[number], more)
+            };
+            let groups = [
+                own(1, &["changes: a.rs", "same as: #11: it asks for this"]),
+                own(2, &["changes: b.rs", "same as: #12: it asks for this"]),
+                own(3, &["changes: c.rs", "needs: 2: the reader it adds"]),
+            ];
+            rounds.answer(&groups).expect("filed");
+            assert_eq!(rounds.step(1, 2).issue, Some(at(12)));
+            for number in [1, 3] {
+                let body = rounds.body(&rounds.step(1, number));
+                assert!(!body.contains("#11") && !body.contains("#12"), "{body}");
+            }
+            let waits = rounds.step(1, 3).blocked_by;
+            assert_eq!(waits, [rounds.step(1, 2).name.as_str()]);
+        }
+    }
+
     /// A finding joins a planned step that has a size: its owner does it whole, and so does
     /// that of another step of the same issue.
     #[test]

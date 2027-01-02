@@ -1007,17 +1007,19 @@ impl<'a> Work<'a> {
         {
             return Ok(Some(step.clone()));
         }
-        let mut beside = Self::beside(one, names, &table);
+        let mut beside = self.beside(one, names, &table).await;
         let mut issue = None;
         if let Some(same) = &group.same {
             let reference = format!("{}#{}", group.project, same.number);
             let step = table.sharing(&reference).first().map(|it| it.name.clone());
             match (self.usable(&group.project, &reference).await?, step) {
-                (Usable::Yes(_), Some(step)) => {
+                (Usable::Yes(read), Some(step)) => {
                     if self.join(&step, &repaired, &new, true).await? {
                         return Ok(Some(step));
                     }
-                    beside.related = Some((reference, "it can't take this repair".to_owned()));
+                    if !read.members_only {
+                        beside.related = Some((reference, "it can't take this repair".to_owned()));
+                    }
                     if !new.blocked_by.contains(&step) {
                         let mut after = new.clone();
                         after.merge_after.push(step);
@@ -1092,16 +1094,28 @@ impl<'a> Work<'a> {
         Ok(all)
     }
 
-    /// What the issue of a group says of others in its own project.
-    fn beside(one: &Ordered<'_>, names: &BTreeMap<u32, String>, table: &StateTable) -> Beside {
-        let blocked_by = one.group.needs.iter().filter_map(|need| {
+    /// What the issue of a group says of others in its own project: none that is for its
+    /// members alone, or that can't be read.
+    async fn beside(
+        &self,
+        one: &Ordered<'_>,
+        names: &BTreeMap<u32, String>,
+        table: &StateTable,
+    ) -> Beside {
+        let all = one.group.needs.iter().filter_map(|need| {
             let step = table.get(&step_of(&need.on, names)?)?;
             let issue = step.issue.clone()?;
             let here = project_of(&issue) == Some(one.group.project.as_str());
             here.then(|| (issue, need.what.clone()))
         });
+        let mut blocked_by = Vec::new();
+        for (issue, what) in all {
+            if (self.issue(&issue).await).is_ok_and(|it| !it.members_only) {
+                blocked_by.push((issue, what));
+            }
+        }
         Beside {
-            blocked_by: blocked_by.collect(),
+            blocked_by,
             related: None,
         }
     }
@@ -1127,17 +1141,23 @@ impl<'a> Work<'a> {
         if read.reference != reference {
             return Ok(Usable::Unread);
         }
+        // One for the project's members alone is not named to others.
+        let no = |why| {
+            if read.members_only {
+                Usable::Unread
+            } else {
+                Usable::No(why)
+            }
+        };
         if !read.open {
-            return Ok(Usable::No("it is closed"));
+            return Ok(no("it is closed"));
         }
         if outsider(self.forge, project, &read).await? {
-            return Ok(Usable::No(
-                "an account that can't write to the project filed it",
-            ));
+            return Ok(no("an account that can't write to the project filed it"));
         }
         let parent = self.forge.parent_of(reference, &epic).await;
         match parent.map_err(|why| format!("{reference}'s parent: {why}"))? {
-            Parent::Other => Ok(Usable::No("it belongs to another epic")),
+            Parent::Other => Ok(no("it belongs to another epic")),
             Parent::This | Parent::None => Ok(Usable::Yes(Box::new(read))),
         }
     }

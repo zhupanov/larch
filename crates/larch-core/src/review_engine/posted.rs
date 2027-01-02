@@ -23,7 +23,7 @@ use crate::{
         rounds::{IdComment, frame, longest_backtick_run, order_key, unframe},
         settings::limits,
         sorting::record::is_private,
-        table::{epic_digest, epic_mark},
+        table::{epic_digest, epic_mark, run_slug},
     },
     redact_issue_text_outbound,
 };
@@ -504,14 +504,26 @@ pub fn conversation_comments(conversation: &Conversation) -> Result<Vec<String>,
 }
 
 /// `text`, a record's of a review of the epic `subject`, as a comment in `project` holds it:
-/// there [`epic_mark`] names the epic. Names and digests are those of `text`, which
-/// [`restore`] gives back.
+/// there [`epic_mark`] names the epic, also where a run's name begins with it. Names and
+/// digests are those of `text`, which [`restore`] gives back.
 #[must_use]
 pub fn told_in(text: &str, subject: &str, project: &str) -> String {
-    text.replace(
-        &format!("\"{subject}\""),
-        &format!("\"{}\"", epic_mark(subject, project)),
-    )
+    let mark = epic_mark(subject, project);
+    if mark == subject {
+        return text.to_owned();
+    }
+    let (of_run, marked) = run_names(subject);
+    text.replace(&format!("\"{subject}\""), &format!("\"{mark}\""))
+        .replace(&of_run, &marked)
+}
+
+/// What the name of a run of the epic `subject` begins with in a record, and what it
+/// does where the epic has its digest.
+fn run_names(subject: &str) -> (String, String) {
+    // A later review of the epic has its number behind the name.
+    let name = subject.split(',').next().unwrap_or_default();
+    let start = |name: &str| format!("\"{name}-");
+    (start(&run_slug(name)), start(&epic_digest(name)))
 }
 
 /// The comments in `project` that hold `record`, one that answers refer to, such as a
@@ -987,9 +999,10 @@ pub fn restore(subject: &str, unit: &Unit, comments: &[IdComment], accounts: &[&
     let mut held = held(comments, accounts);
     // Each has the name that this machine's records have: see `told_in`.
     let (marked, own) = (epic_digest(subject), format!("\"{subject}\""));
+    let (of_run, marked_run) = run_names(subject);
     for one in &mut held {
         if let Ok(text) = &mut one.text {
-            *text = text.replace(&format!("\"{marked}\""), &own);
+            *text = (text.replace(&format!("\"{marked}\""), &own)).replace(&marked_run, &of_run);
         }
     }
     // Which attempts were replaced, the conversations say.

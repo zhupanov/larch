@@ -19,7 +19,7 @@ pub mod review_engine_keeping_tests {
             },
             forge::{FailureKind, ForgeKind, RunForge as _},
             panel_answer::no_key_mark,
-            table::epic_digest,
+            table::{epic_digest, run_slug},
         },
         review_engine::{
             call::{CallId, Duty},
@@ -565,6 +565,13 @@ pub mod review_engine_keeping_tests {
             }));
             let (step, keep) = (here.path().join("step"), |_: &str| Ok(()));
             let keeping = keeper(here.path());
+            // `start-run` begins the name of a run's directory with the epic's.
+            let run = format!("\"{}-20270102T030405Z\"", run_slug(SUBJECT));
+            let conversation = |keeper: &Keeper<'_>| {
+                keeper.conversations().expect("conversations")[0].join(CONVERSATION)
+            };
+            let text = fs::read_to_string(conversation(&keeping)).expect("a conversation");
+            fs::write(conversation(&keeping), text.replace("\"run-1\"", &run)).expect("named");
             let posted = keeping.post_all(forge, target, &step, Shown::ToReaders, &keep);
             runtime.block_on(posted).expect("posted");
             let bodies = || {
@@ -575,6 +582,7 @@ pub mod review_engine_keeping_tests {
                     .collect::<String>()
             };
             assert!(!bodies().contains(SUBJECT), "{}", bodies());
+            assert!(!bodies().contains(&run_slug(SUBJECT)), "{}", bodies());
             assert!(bodies().contains(&epic_digest(SUBJECT)));
             for is_old in [false, true] {
                 if is_old {
@@ -598,6 +606,8 @@ pub mod review_engine_keeping_tests {
                 assert_eq!(lines.expect("fetched").len(), 3);
                 let back = answered(ask(there.path(), &asked, "one", None, &mut nobody));
                 assert_eq!(back, answer);
+                let text = fs::read_to_string(conversation(&keeper(there.path())));
+                assert!(text.expect("a conversation").contains(&run));
             }
         });
     }

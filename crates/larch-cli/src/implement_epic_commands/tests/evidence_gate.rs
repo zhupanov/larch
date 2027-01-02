@@ -92,7 +92,11 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
     /// The repository demands `make lint` in each of these directories, and it failed there
     /// at the commit beside it.
     pub fn lint_fails(dir: &Path, runs: &[(&str, &str)]) {
-        let words = ["make", "lint"];
+        check_fails(dir, &["make", "lint"], runs);
+    }
+
+    /// As [`lint_fails`], of the command `words`.
+    pub fn check_fails(dir: &Path, words: &[&str], runs: &[(&str, &str)]) {
         let of = |(directory, _): &(&str, &str)| serde_json::json!({"rule": "AGENTS.md:1", "words": words, "directory": directory});
         let checks: Vec<_> = runs.iter().map(of).collect();
         let list = serde_json::json!({"read": ["AGENTS.md"], "checks": checks});

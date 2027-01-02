@@ -151,10 +151,7 @@ pub(super) fn refuse_unread<'a>(
     }
 }
 
-/// The name of `epic` that `start-run` begins its run directories' names with.
-pub(super) fn run_slug(epic: &str) -> String {
-    epic.replace(['/', '#', '&', '!'], "-")
-}
+pub(super) use larch_core::implement_epic::table::run_slug;
 
 /// The protocol-2 loop directory of `epic` on `host` under `scratch`.
 #[must_use]

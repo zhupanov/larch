@@ -617,8 +617,11 @@ async fn accounted(
             let named = |it: &Failed| {
                 // The same words in another directory are another check.
                 it.run.as_ref().is_some_and(|ran| {
-                    let ran = (&ran.words, &ran.directory);
-                    demanded.iter().any(|it| (&it.words, &it.directory) == ran)
+                    let ran = ran.clone().public();
+                    demanded.iter().any(|it| {
+                        let (words, directory) = (it.words.clone(), it.directory.clone());
+                        OwnRun { words, directory }.public() == ran
+                    })
                 })
             };
             before.retain(|it| it.of.is_some() || !listed || named(it));
@@ -1268,13 +1271,6 @@ fn met(dir: &Path) -> Result<Vec<(u32, Met)>, String> {
 /// Names a record that can't be read.
 fn failed(dir: &Path) -> Result<Vec<Failed>, String> {
     let names = all_file_names(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
-    let red = |of: String, head: String, names: Vec<String>| Failed {
-        of: Some(of),
-        head,
-        said: format!("the red CI ({})", names.join(", ")),
-        names,
-        run: None,
-    };
     let mut failed = Vec::new();
     for round in rounds_in(&names, "red-") {
         let Some(round) = red_round::read(dir, round)? else {
@@ -1284,10 +1280,10 @@ fn failed(dir: &Path) -> Result<Vec<Failed>, String> {
         let others = round.repeats.iter().chain(&round.unchecked);
         let others = others.filter(|it| it.failed).map(|it| it.name.clone());
         let jobs = own.chain(others).collect();
-        failed.push(red(round.subject, round.head, jobs));
+        failed.push(Failed::red(round.subject, round.head, jobs));
     }
     for (_, _, it) in landing_reds(dir, &names)? {
-        failed.push(red(it.pr, it.head, it.jobs));
+        failed.push(Failed::red(it.pr, it.head, it.jobs));
     }
     failed.extend(failed_checks(dir)?);
     Ok(failed)
@@ -1547,21 +1543,10 @@ fn failed_checks(dir: &Path) -> Result<Vec<Failed>, String> {
             record.verdict,
             CheckVerdict::Failed | CheckVerdict::Contradictory
         );
-        let words = start.command.join(" ");
         let directory = start.subject.map_or_else(String::new, |it| it.directory);
-        (failed && counts).then(|| Failed {
-            of: None,
-            head: start.head,
-            said: if directory.is_empty() {
-                format!("the failed check `{words}`")
-            } else {
-                format!("the failed check `{words}` in `{directory}`")
-            },
-            names: vec![words],
-            run: Some(OwnRun {
-                words: start.command,
-                directory,
-            }),
+        (failed && counts).then(|| {
+            let words = start.command;
+            Failed::check(start.head, OwnRun { words, directory })
         })
     });
     Ok(failed.collect())
