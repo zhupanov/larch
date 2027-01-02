@@ -108,15 +108,19 @@ impl Cause {
     /// which two names can be alike.
     #[must_use]
     pub fn job(name: &str) -> Self {
-        Self::Job(if private_key_line(name).is_some() {
-            format!("with a key's mark in its name, {}", Digest::of(name))
-        } else {
-            match redact_issue_text_outbound(name) {
-                Ok(public) if public != name => format!("{public}, {}", Digest::of(name)),
-                _ => name.to_owned(),
-            }
-        })
+        Self::Job(public_name(name, name).unwrap_or_else(|| name.to_owned()))
     }
+}
+
+/// `name` as everyone may read it, with the digest of `whole`, which it stands for. `None`
+/// where it is public as it is, as what this gives is.
+pub(super) fn public_name(name: &str, whole: &str) -> Option<String> {
+    if private_key_line(name).is_some() {
+        let digest = Digest::of(whole);
+        return Some(format!("with a key's mark in its name, {digest}"));
+    }
+    let public = redact_issue_text_outbound(name).ok()?;
+    (public != name).then(|| format!("{public}, {}", Digest::of(whole)))
 }
 
 /// The name an answer has it by: `7b-1`, `job CI/test`, `conflict <commit>`.

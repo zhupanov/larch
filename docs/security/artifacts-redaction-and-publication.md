@@ -999,7 +999,8 @@ The record of a review and the hidden mark of an issue have the epic's reference
 only in the epic's own project. In any other one, and so everywhere for a group's
 epic on GitLab, they have `epic-<16 hex digits>` in its place, the start of the
 SHA-256 of the lowercase reference (`epic_mark` in
-`crates/larch-core/src/implement_epic/table.rs`). That tells two epics apart and
+`crates/larch-core/src/implement_epic/table.rs`), also at the start of the name of
+a run's directory, which begins with the epic's. That tells two epics apart and
 gives no name, though whoever guesses a reference can confirm it. larch puts the
 name back before it compares a record with a digest of it. What an earlier larch
 posted with the name is read as before, and isn't changed.
@@ -1029,7 +1030,10 @@ are made in `crates/larch-core/src/implement_epic/repair_children.rs`.
 An issue, or the comment on an issue that is used, holds the texts of its own
 project alone. The driver's words are checked for names of the epic's other
 projects. If a repair waits for one in another project, its issue has only a
-digest of that issue's reference. The plan of an epic that isn't in the repair's
+digest of that issue's reference. It names no issue that is for the members of its
+project alone, or that can't be read when it is written. Words of the driver's are
+left out where they name such an issue that has a step, or that the repair is
+likened to. The plan of an epic that isn't in the repair's
 project, so of every group's epic on GitLab, calls it `Repair C1-R1-F1`, never by
 its issue's title.
 

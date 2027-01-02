@@ -7,7 +7,7 @@
 //! Whether a repair is right is for the reviewer that checks it.
 
 use super::{
-    left::{Cause, Touched},
+    left::{Cause, Touched, public_name},
     record::Record,
     settled::{Contested, Item, Settled},
     subject::{
@@ -388,7 +388,24 @@ pub struct OwnRun {
     pub directory: String,
 }
 
-/// Something that larch saw fail.
+impl OwnRun {
+    /// It as everyone may read it, which tells it from every other one as before. What is
+    /// public stays as it is.
+    #[must_use]
+    pub fn public(mut self) -> Self {
+        let whole = serde_json::json!(self.words).to_string();
+        if let Some(name) = public_name(&self.words.join(" "), &whole) {
+            self.words = vec![name];
+        }
+        if let Some(name) = public_name(&self.directory, &self.directory) {
+            self.directory = name;
+        }
+        self
+    }
+}
+
+/// Something that larch saw fail. It is posted with the repair, so each name in it is as
+/// everyone may read it: [`Self::red`] and [`Self::check`].
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Failed {
@@ -402,6 +419,45 @@ pub struct Failed {
     /// The check in the step's own clone that it is of.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<OwnRun>,
+}
+
+impl Failed {
+    /// The jobs `names` of the PR `of` at `head`.
+    #[must_use]
+    pub fn red(of: String, head: String, names: Vec<String>) -> Self {
+        let names = names.into_iter();
+        let names: Vec<String> = names
+            .map(|it| public_name(&it, &it).unwrap_or(it))
+            .collect();
+        Self {
+            of: Some(of),
+            head,
+            said: format!("the red CI ({})", names.join(", ")),
+            names,
+            run: None,
+        }
+    }
+
+    /// The check `run` at `head`.
+    #[must_use]
+    pub fn check(head: String, run: OwnRun) -> Self {
+        let words = run.words.join(" ");
+        // An answer names it so, and the digest is that of the words as one.
+        let name = public_name(&words, &words).unwrap_or(words);
+        let run = run.public();
+        let said = if run.directory.is_empty() {
+            format!("the failed check `{name}`")
+        } else {
+            format!("the failed check `{name}` in `{}`", run.directory)
+        };
+        Self {
+            of: None,
+            head,
+            said,
+            names: vec![name],
+            run: Some(run),
+        }
+    }
 }
 
 impl Push {

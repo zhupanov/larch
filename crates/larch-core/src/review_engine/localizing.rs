@@ -375,7 +375,8 @@ impl Audience<'_> {
 
 /// Whether `text`, for the people of `own`, names the issue `closed`: whole, by its number
 /// alone, by its address or by the file with its text.
-fn names_closed(text: &str, closed: &str, own: &str) -> bool {
+#[must_use]
+pub fn names_closed(text: &str, closed: &str, own: &str) -> bool {
     let mut forms = vec![closed.to_owned(), file_name(closed)];
     if let Some(at) = closed.rfind(['#', '!', '&']) {
         let (of, short) = closed.split_at(at);

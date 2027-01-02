@@ -19,8 +19,9 @@ pub mod review_engine_keeping_tests {
             },
             forge::{FailureKind, ForgeKind, RunForge as _},
             panel_answer::no_key_mark,
-            table::epic_digest,
+            table::{epic_digest, run_slug},
         },
+        redact,
         review_engine::{
             call::{CallId, Duty},
             conversation::{ATTEMPTS, Began, Launch, Launched, Ran, Reply, RunsOn, Spent},
@@ -560,11 +561,23 @@ pub mod review_engine_keeping_tests {
             forge.add_issue(target, "The change", "");
             let here = tempfile::tempdir().expect("directory");
             let asked = call("epic-data", "one", 1);
+            // No run's name, though it begins as one does there.
+            let other = format!("{}-pages", epic_digest(SUBJECT));
             let answer = answered(ask(here.path(), &asked, "one", None, &mut |_, _| {
-                Ok(brought(Ran::Answered, "a page is lost", "thread"))
+                Ok(brought(Ran::Answered, &other, "thread"))
             }));
             let (step, keep) = (here.path().join("step"), |_: &str| Ok(()));
             let keeping = keeper(here.path());
+            // `start-run` begins the name of a run's directory with the epic's.
+            // It is posted also where it looks like a key.
+            let run = format!("{}-task-of-pages-20270102T030405Z", run_slug(SUBJECT));
+            assert_ne!(redact(&run).text(), run);
+            let run = format!("\"{run}\"");
+            let conversation = |keeper: &Keeper<'_>| {
+                keeper.conversations().expect("conversations")[0].join(CONVERSATION)
+            };
+            let text = fs::read_to_string(conversation(&keeping)).expect("a conversation");
+            fs::write(conversation(&keeping), text.replace("\"run-1\"", &run)).expect("named");
             let posted = keeping.post_all(forge, target, &step, Shown::ToReaders, &keep);
             runtime.block_on(posted).expect("posted");
             let bodies = || {
@@ -575,6 +588,7 @@ pub mod review_engine_keeping_tests {
                     .collect::<String>()
             };
             assert!(!bodies().contains(SUBJECT), "{}", bodies());
+            assert!(!bodies().contains(&run_slug(SUBJECT)), "{}", bodies());
             assert!(bodies().contains(&epic_digest(SUBJECT)));
             for is_old in [false, true] {
                 if is_old {
@@ -598,7 +612,18 @@ pub mod review_engine_keeping_tests {
                 assert_eq!(lines.expect("fetched").len(), 3);
                 let back = answered(ask(there.path(), &asked, "one", None, &mut nobody));
                 assert_eq!(back, answer);
+                let text = fs::read_to_string(conversation(&keeper(there.path())));
+                assert!(text.expect("a conversation").contains(&run));
             }
+            let posted = keeping.post_all(forge, TARGET, &step, Shown::ToReaders, &keep);
+            runtime
+                .block_on(posted)
+                .expect("posted in the epic's own project");
+            let there = tempfile::tempdir().expect("directory");
+            let lines = runtime.block_on(keeper(there.path()).fetch(forge, TARGET));
+            assert_eq!(lines.expect("fetched").len(), 3);
+            let text = fs::read_to_string(conversation(&keeper(there.path())));
+            assert!(text.expect("a conversation").contains(&run));
         });
     }
 
