@@ -607,6 +607,8 @@ pub enum ChildEnvironment {
     ClaudeProjectDir,
     /// Claude Code effort metadata forwarded to a report-rendering child.
     ClaudeCodeEffortLevel,
+    /// How long Claude Code stores the prompt of a conversation: `5m` or `1h`.
+    ClaudeCodePromptCacheTtl,
     /// Legacy Claude effort metadata forwarded to a report-rendering child.
     ClaudeEffort,
     /// Explicit repository root used by nested session setup.
@@ -818,6 +820,7 @@ impl ChildEnvironment {
             Self::LarchClaudePid => crate::ENV_LARCH_CLAUDE_PID,
             Self::ClaudeProjectDir => "CLAUDE_PROJECT_DIR",
             Self::ClaudeCodeEffortLevel => "CLAUDE_CODE_EFFORT_LEVEL",
+            Self::ClaudeCodePromptCacheTtl => "CLAUDE_CODE_PROMPT_CACHE_TTL",
             Self::ClaudeEffort => "CLAUDE_EFFORT",
             Self::RepoRoot => env::REPO_ROOT,
             Self::Repo => env::REPO,

@@ -319,6 +319,10 @@ pub fn call_environment() -> CallEnvironment {
         (ChildEnvironment::LcAll, "LC_ALL"),
         (ChildEnvironment::TempDir, "TMPDIR"),
         (ChildEnvironment::CodexHome, "CODEX_HOME"),
+        (
+            ChildEnvironment::ClaudeCodePromptCacheTtl,
+            "CLAUDE_CODE_PROMPT_CACHE_TTL",
+        ),
     ]
     .into_iter()
     .filter_map(|(key, name)| bindings::env_os(name).map(|value| (key, value)))

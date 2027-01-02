@@ -1022,6 +1022,7 @@ builds each process's whole environment itself, right before the spawn:
 
 - `PATH`, `HOME`, `USER`, `LOGNAME`, `LANG`, `LC_ALL` and `TMPDIR`, when set.
 - `NO_OPEN_BROWSER=1`.
+- For Claude, `CLAUDE_CODE_PROMPT_CACHE_TTL`: the caller's value, else `5m`.
 - At most one key, by the CLI that runs:
 
 | CLI | Key | Without it |

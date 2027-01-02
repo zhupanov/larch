@@ -5,7 +5,8 @@
 
 use super::{
     CodexEnvAuth, CursorCredential, VendorSessionHandle, VendorSessionVendor,
-    auth::NO_OPEN_BROWSER_ON, codex_env_auth_from_key, parse_codex_session_id,
+    auth::NO_OPEN_BROWSER_ON, claude_cache_lifetime, codex_env_auth_from_key,
+    parse_codex_session_id,
 };
 use crate::{
     ChildEnvironment,
@@ -183,7 +184,8 @@ fn key_text(secret: &str) -> Regex {
 impl PanelEnvironment {
     /// Of what the caller has `given`, what `cli` may have: [`PANEL_VARIABLES`]
     /// and the key it logs in by. Codex also gets a given `CODEX_HOME`, where
-    /// its login and its sessions are. Codex takes `OPENAI_API_KEY` only with
+    /// its login and its sessions are, and Claude a [`claude_cache_lifetime`].
+    /// Codex takes `OPENAI_API_KEY` only with
     /// `codex_env_key`, and Cursor a usable `CURSOR_API_KEY`; each other
     /// call uses the CLI's own login.
     ///
@@ -224,6 +226,10 @@ impl PanelEnvironment {
                     .filter(|(key, _)| *key == ChildEnvironment::CodexHome)
                     .cloned(),
             );
+        }
+        if matches!(cli, Cli::Sonnet | Cli::Opus | Cli::Fable) {
+            let chosen = value(ChildEnvironment::ClaudeCodePromptCacheTtl);
+            entries.push(claude_cache_lifetime(chosen.map(OsString::from)));
         }
         entries.push((
             ChildEnvironment::NoOpenBrowser,

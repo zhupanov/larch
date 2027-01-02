@@ -255,6 +255,9 @@ impl Operator {
             "claude" => {
                 let home = own.join("claude");
                 assert!(has(&format!("CLAUDE_CONFIG_DIR={}", home.display())), "{call}");
+                // An evaluation runs a whole skill, which waits for its reviewers.
+                let waits = has("argument=--plugin-dir");
+                assert_eq!(has("CLAUDE_CODE_PROMPT_CACHE_TTL=5m"), !waits, "{call}");
             }
             "codex" => assert!(call.contains(&format!("codex-{label}")), "{call}"),
             _ => {
@@ -332,6 +335,27 @@ fn claude_reviews_and_general_execution() {
             .to_owned(),
     ];
     reviews("claude", "--output-format", "claude hello", &others);
+}
+
+#[test]
+fn a_prompt_cache_lifetime_that_the_operator_chose_stands() {
+    let operator = Operator::new();
+    for command in [
+        format!("agent run-external-agent --tool claude {REVIEWS} --capture-stdout -- claude hello"),
+        format!("agent launch-claude-review {REVIEWS} --prompt review"),
+    ] {
+        for (chosen, given) in [("1h", "1h"), ("", "5m")] {
+            let output = operator
+                .command("private", &command)
+                .env("CLAUDE_CODE_PROMPT_CACHE_TTL", chosen)
+                .output()
+                .expect("a run");
+            let calls = operator.calls();
+            assert_eq!(calls.len(), 1, "{output:?}");
+            let line = format!("CLAUDE_CODE_PROMPT_CACHE_TTL={given}");
+            assert!(calls[0].lines().any(|found| found == line), "{}", calls[0]);
+        }
+    }
 }
 
 fn implementer(vendor: &str) -> String {
