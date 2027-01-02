@@ -721,7 +721,7 @@ pub use vendor::{
     build_codex_argv, build_codex_resume_argv, build_codex_session_argv, build_cursor_argv,
     build_cursor_ask_resume_argv, build_cursor_create_chat_argv, build_cursor_resume_argv,
     build_launch_argv, build_record_launch_timing_argv, build_vendor_registry,
-    check_token_budget_cap, codex_auth_args, codex_compact_sentinel_offset,
+    check_token_budget_cap, claude_cache_lifetime, codex_auth_args, codex_compact_sentinel_offset,
     codex_env_auth_from_key, codex_gate_detail_file_name, codex_pinned_model_declarations,
     codex_pinned_models, codex_policy_rejection_excerpt, codex_probe_identity,
     codex_probe_update_lock_file_name, cursor_child_environment, cursor_has_structured_findings,

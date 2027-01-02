@@ -924,7 +924,9 @@ echo "$OPENAI_API_KEY" >&2"#;
         (Cli::Fable, true, None),
     ] {
         let (result, _) = run(&request(cli, codex_env_key, environment), &Cancellation::new());
-        let mut want: Vec<&str> = base.into_iter().chain(key).collect();
+        let claude = matches!(cli, Cli::Opus | Cli::Fable);
+        let lifetime = claude.then_some("CLAUDE_CODE_PROMPT_CACHE_TTL");
+        let mut want: Vec<&str> = base.into_iter().chain(key).chain(lifetime).collect();
         want.sort_unstable();
         assert_eq!(had(), want, "{cli:?} {result:?}");
         assert_eq!(result.auth.method(), key.unwrap_or("its own login"));

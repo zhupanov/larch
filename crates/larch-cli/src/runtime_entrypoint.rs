@@ -68,6 +68,7 @@ pub const VERIFIED_LARCH_CONTEXT: &[ChildEnvironment] = &[
     ChildEnvironment::LarchStorageBaseUri,
     ChildEnvironment::LarchLogsUri,
     ChildEnvironment::GoogleApplicationCredentials,
+    ChildEnvironment::ClaudeCodePromptCacheTtl,
     ChildEnvironment::ClaudePluginData,
     ChildEnvironment::ClaudePluginOptionCodexEffort,
     ChildEnvironment::ClaudePluginOptionCodexModel,
@@ -451,6 +452,10 @@ mod tests {
             (
                 ChildEnvironment::LarchBgjobCaffeinate,
                 "LARCH_BGJOB_CAFFEINATE",
+            ),
+            (
+                ChildEnvironment::ClaudeCodePromptCacheTtl,
+                "CLAUDE_CODE_PROMPT_CACHE_TTL",
             ),
         ] {
             assert_eq!(key.name(), name);

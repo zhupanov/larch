@@ -161,6 +161,22 @@ pub fn cursor_child_environment(
     overrides
 }
 
+/// The prompt-cache lifetime for a Claude child that holds one conversation
+/// without long pauses: the user's own choice, else 5 minutes.
+///
+/// On a subscription `claude -p` takes 1 hour by itself. Writing for 1 hour
+/// costs 2 times the input price and for 5 minutes 1.25 times, and each request
+/// of such a conversation renews the 5 minutes.
+#[must_use]
+pub fn claude_cache_lifetime(chosen: Option<OsString>) -> (ChildEnvironment, OsString) {
+    (
+        ChildEnvironment::ClaudeCodePromptCacheTtl,
+        chosen
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| OsString::from("5m")),
+    )
+}
+
 /// Value assigned to `NO_OPEN_BROWSER` for every Cursor child.
 pub const NO_OPEN_BROWSER_ON: &str = "1";
 

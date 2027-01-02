@@ -1286,6 +1286,10 @@ fn claude_request(
     {
         request = request.with_environment(key, value);
     }
+    let (key, value) = larch_core::claude_cache_lifetime(env::var_os(
+        ChildEnvironment::ClaudeCodePromptCacheTtl.name(),
+    ));
+    request = request.with_environment(key, value);
     for key in [
         ChildEnvironment::ClaudePluginRoot,
         ChildEnvironment::ClaudePluginData,

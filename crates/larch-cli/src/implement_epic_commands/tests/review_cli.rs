@@ -8678,6 +8678,16 @@ pub(super) mod review_cli_tests {
         }
     }
 
+    #[test]
+    fn a_call_is_given_the_prompt_cache_lifetime_that_the_user_chose() {
+        set_test_var("CLAUDE_CODE_PROMPT_CACHE_TTL", "1h");
+        let chosen = (
+            ChildEnvironment::ClaudeCodePromptCacheTtl,
+            OsString::from("1h"),
+        );
+        assert!(call_environment().variables.contains(&chosen));
+    }
+
     /// #9834: Claude keeps its login where no file shows it, so it is asked
     /// before every call: the same user goes on, and another one stops.
     #[test]

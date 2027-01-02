@@ -37,8 +37,8 @@ use larch_adapters::{
 use larch_core::{
     ChildEnvironment, CursorCredential, CursorStallRecord, ExternalAuthVerdict, ExternalProgram,
     LauncherArtifactKind, LauncherArtifactPaths, ProcessError, ProcessErrorKind, ReviewAuthVerdict,
-    StderrCaptureMode, VendorProgram, codex_policy_rejection_excerpt, cursor_child_environment,
-    env as env_names, render_cursor_stall_json, sanitize_tool_label,
+    StderrCaptureMode, VendorProgram, claude_cache_lifetime, codex_policy_rejection_excerpt,
+    cursor_child_environment, env as env_names, render_cursor_stall_json, sanitize_tool_label,
 };
 
 /// Bounded in-memory capture used only for the process port's own accounting.
@@ -753,6 +753,11 @@ impl VendorRequestEnvironment for larch_core::ProcessRequest {
         match program {
             VendorProgram::Claude | VendorProgram::Codex => {
                 if let Some((key, value)) = larch_adapters::accounts::exported_child_key(program) {
+                    self = self.with_environment(key, value);
+                }
+                if program == VendorProgram::Claude {
+                    let chosen = env::var_os(ChildEnvironment::ClaudeCodePromptCacheTtl.name());
+                    let (key, value) = claude_cache_lifetime(chosen);
                     self = self.with_environment(key, value);
                 }
             }

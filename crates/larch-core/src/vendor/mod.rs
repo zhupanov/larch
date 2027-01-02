@@ -29,7 +29,7 @@ pub use argv::{
 pub use auth::{
     CURSOR_AUTH_MAX_ATTEMPTS, CURSOR_AUTH_RETRY_DELAY, CURSOR_KEYCHAIN_ACCOUNT,
     CURSOR_KEYCHAIN_SERVICE, CURSOR_PREFLIGHT_AUTH_RC, CursorCredential, HostPlatform,
-    NO_OPEN_BROWSER_ON, cursor_child_environment, cursor_keychain_arguments,
+    NO_OPEN_BROWSER_ON, claude_cache_lifetime, cursor_child_environment, cursor_keychain_arguments,
     cursor_preflight_failure_message, cursor_preflight_refusal, keychain_credential,
 };
 pub use check_reviewers::{

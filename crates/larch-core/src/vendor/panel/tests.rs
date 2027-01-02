@@ -501,6 +501,7 @@ mod panel_tests {
             (Cli::Cursor, true, "c-key", Some("CURSOR_API_KEY=c-key")),
             (Cli::Cursor, true, " ", None),
             (Cli::Cursor, true, "c\nX=1", None),
+            (Cli::Sonnet, true, "c-key", None),
             (Cli::Opus, true, "c-key", None),
             (Cli::Fable, true, "c-key", None),
         ] {
@@ -510,8 +511,11 @@ mod panel_tests {
                 .iter()
                 .map(|(name, value)| format!("{}={}", name.name(), value.to_string_lossy()))
                 .collect();
-            let want: Vec<_> = ["TMPDIR=/t", "NO_OPEN_BROWSER=1"]
+            let claude = matches!(cli, Cli::Sonnet | Cli::Opus | Cli::Fable);
+            let want: Vec<_> = ["TMPDIR=/t"]
                 .into_iter()
+                .chain(claude.then_some("CLAUDE_CODE_PROMPT_CACHE_TTL=5m"))
+                .chain(["NO_OPEN_BROWSER=1"])
                 .chain(key)
                 .collect();
             assert_eq!(had, want, "{cli:?} {cursor:?}");
@@ -519,6 +523,26 @@ mod panel_tests {
         let blank = [(ChildEnvironment::OpenAiApiKey, OsString::from(" "))];
         let refused = PanelEnvironment::new(Cli::Codex, true, &blank).err();
         assert_eq!(refused, Some(RequestError::MissingKey));
+    }
+
+    #[test]
+    fn a_claude_reviewer_stores_its_prompt_for_as_long_as_the_user_chose() {
+        let name = ChildEnvironment::ClaudeCodePromptCacheTtl;
+        for (cli, chosen, lifetime) in [
+            (Cli::Opus, "1h", Some("1h")),
+            (Cli::Opus, "", Some("5m")),
+            (Cli::Codex, "1h", None),
+            (Cli::Cursor, "1h", None),
+        ] {
+            let given = [(name, OsString::from(chosen))];
+            let made = PanelEnvironment::new(cli, false, &given).expect("environment");
+            let had = made.entries().iter().find(|(key, _)| *key == name);
+            assert_eq!(
+                had.and_then(|(_, value)| value.to_str()),
+                lifetime,
+                "{cli:?}"
+            );
+        }
     }
 
     /// #9785: the key is replaced as it is and as JSON may write it.
