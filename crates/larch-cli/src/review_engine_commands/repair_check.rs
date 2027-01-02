@@ -306,17 +306,15 @@ async fn moved(
     let after = changed(clone, now.base.as_str(), to).await?;
     let theirs = changed(clone, reviewed.base.as_str(), now.base.as_str()).await?;
     let mut all = changed(clone, from, to).await?;
-    let same = theirs.intersection(&after).filter(|it| !all.contains(*it));
-    let mut paths: Vec<String> = same.cloned().collect();
-    let undone = if paths.is_empty() {
-        None
-    } else {
+    let mut undone = None;
+    if !theirs.is_empty() {
+        // Git may have brought what the target changed to another path, which the PR renamed.
         let (merged, _) = clone.merged_plainly(from, now.base.as_str()).await?;
         let differs = changed(clone, &merged, to).await?;
-        paths.retain(|it| differs.contains(it));
+        let paths: Vec<String> = differs.difference(&all).cloned().collect();
         all.extend(paths.iter().cloned());
-        (!paths.is_empty()).then_some((merged, paths))
-    };
+        undone = (!paths.is_empty()).then_some((merged, paths));
+    }
     let files = all.into_iter().map(|path| {
         let origin = if !theirs.contains(&path) {
             Origin::Own

@@ -465,7 +465,10 @@ pub(super) fn is_note(rest: &str) -> bool {
     {
         text = before.trim_end().to_owned();
     }
-    let lines = (text.strip_prefix("lines ").or(text.strip_prefix("line "))).unwrap_or(&text);
+    let lines = (text
+        .strip_prefix("lines ")
+        .or_else(|| text.strip_prefix("line ")))
+    .unwrap_or(&text);
     let is_range = |it: char| it.is_ascii_digit() || ['-', ' ', '\u{2013}'].contains(&it);
     NOTES.contains(&&*text)
         || (lines.starts_with(|it| ('1'..='9').contains(&it)) && lines.chars().all(is_range))

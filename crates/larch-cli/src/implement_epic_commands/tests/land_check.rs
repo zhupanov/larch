@@ -2,7 +2,7 @@
 //! approval that may be lifted, an open thread and a draft, nothing written,
 //! and protocol 1 refusing the flag while keeping version 58's line.
 #[cfg(test)]
-mod land_check_tests {
+pub mod land_check_tests {
     use super::super::{
         World, block_on, check, lifts_landing::lifts_landing_tests::require_check, names,
         reviewed_at,
@@ -70,6 +70,13 @@ mod land_check_tests {
             .save_table(&StateTable::new(vec![step]))
             .expect("table");
         reviewed_at(&world.run.step_dir("s1").expect("dir"), &head());
+        may_lift(&world, n.lib);
+        (world, pr)
+    }
+
+    /// The run's account may lift the one approval that `project` requires.
+    pub fn may_lift(world: &World, project: &str) {
+        let kind = world.dyn_forge().kind();
         let tier = match kind {
             ForgeKind::GitLab => AccessTier::Maintain,
             ForgeKind::GitHub => AccessTier::Admin,
@@ -109,14 +116,13 @@ mod land_check_tests {
         let mut state = world.forge.state();
         state
             .tiers
-            .entry(n.lib.to_owned())
+            .entry(project.to_owned())
             .or_default()
             .insert(run_account().login, tier);
         state
             .approval_branches
-            .insert(format!("{}:main", n.lib), owing);
+            .insert(format!("{project}:main"), owing);
         drop(state);
-        (world, pr)
     }
 
     fn set(world: &World, pr: &str, mergeable: Mergeability, draft: bool) {

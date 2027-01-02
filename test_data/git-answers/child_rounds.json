@@ -34,6 +34,19 @@
         "-z",
         "-M50%",
         "12c3c40850afde35c0bf503774a942deaa66839a",
+        "776b6492e88890d94ec22a0c62cd417e1e28c9f5"
+      ],
+      "code": 0,
+      "stdout": "1\t0\tnewer\u00001\t0\ttheirs\u00001\t0\tthree\u00001\t0\tunrelated\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "12c3c40850afde35c0bf503774a942deaa66839a",
         "ca85c966256a5dbc251cc5457c8b9755a577531c"
       ],
       "code": 0,
@@ -125,6 +138,19 @@
         "-z",
         "-M50%",
         "4f7af04b57a84e4c705e66033a8c077c9461d6eb",
+        "bb6228d2fc6f7dc20c1333fc36d6924029c0c7bd"
+      ],
+      "code": 0,
+      "stdout": "1\t0\tnewer\u00001\t0\ttheirs\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "4f7af04b57a84e4c705e66033a8c077c9461d6eb",
         "c2296662d293db6d1e216b133f7c68ee1fa28f45"
       ],
       "code": 0,
@@ -155,6 +181,45 @@
       ],
       "code": 0,
       "stdout": "1\t0\tchange\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "53db84c5ae10a3a15aaa6b562fc91eb236dd5c60",
+        "1663183eae523b9383ecc17507238bdc47a0544b"
+      ],
+      "code": 0,
+      "stdout": "1\t0\tmine\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "53db84c5ae10a3a15aaa6b562fc91eb236dd5c60",
+        "26f882df724d6441b3484e50b5143645d16d4b9a"
+      ],
+      "code": 0,
+      "stdout": ""
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "bb6228d2fc6f7dc20c1333fc36d6924029c0c7bd",
+        "776b6492e88890d94ec22a0c62cd417e1e28c9f5"
+      ],
+      "code": 0,
+      "stdout": "1\t0\tchange\u00001\t0\tone\u00001\t0\tthree\u00001\t0\ttwo\u00001\t0\tunrelated\u0000"
     },
     {
       "arguments": [
@@ -207,6 +272,45 @@
       ],
       "code": 0,
       "stdout": "1\t0\tchange\u00001\t0\tone\u00001\t0\tthree\u00001\t0\ttwo\u00001\t0\tunrelated\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "cc47eadd914643b5ced5a700e8a6a27c126d5001",
+        "734a82b0a3ba5eaa99e9700313d8cadc1cabf9be"
+      ],
+      "code": 0,
+      "stdout": "1\t0\tthree\u00001\t0\tunrelated\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "cc47eadd914643b5ced5a700e8a6a27c126d5001",
+        "ef573cc03f5b222ef2bba6a94781d7286642442d"
+      ],
+      "code": 0,
+      "stdout": "1\t0\tthree\u00001\t0\tunrelated\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "e5e459e164493ef19cc1fea7d7f1e47718e6f532",
+        "776b6492e88890d94ec22a0c62cd417e1e28c9f5"
+      ],
+      "code": 0,
+      "stdout": "1\t0\tthree\u00001\t0\tunrelated\u0000"
     },
     {
       "arguments": [
@@ -354,6 +458,46 @@
     },
     {
       "arguments": [
+        "merge",
+        "--no-ff",
+        "--no-edit",
+        "-m",
+        "Replay 1ad9e44ff5eeeb1c78289ada2dcbf8c19c736a3d into 12c3c40850afde35c0bf503774a942deaa66839a",
+        "1ad9e44ff5eeeb1c78289ada2dcbf8c19c736a3d"
+      ],
+      "head": "12c3c40850afde35c0bf503774a942deaa66839a",
+      "code": 0,
+      "stdout": "Merge made by the 'ort' strategy.\n newer | 1 +\n 1 file changed, 1 insertion(+)\n create mode 100644 newer\n",
+      "left": "tree ca17b61872942b87329bdf4e79641b428acd8e96\nparents 12c3c40850afde35c0bf503774a942deaa66839a 1ad9e44ff5eeeb1c78289ada2dcbf8c19c736a3d\n"
+    },
+    {
+      "arguments": [
+        "merge-tree",
+        "--write-tree",
+        "--name-only",
+        "--no-messages",
+        "-z",
+        "12c3c40850afde35c0bf503774a942deaa66839a",
+        "bb6228d2fc6f7dc20c1333fc36d6924029c0c7bd"
+      ],
+      "code": 0,
+      "stdout": "e5e459e164493ef19cc1fea7d7f1e47718e6f532\u0000"
+    },
+    {
+      "arguments": [
+        "merge-tree",
+        "--write-tree",
+        "--name-only",
+        "--no-messages",
+        "-z",
+        "12c3c40850afde35c0bf503774a942deaa66839a",
+        "c2296662d293db6d1e216b133f7c68ee1fa28f45"
+      ],
+      "code": 0,
+      "stdout": "cc47eadd914643b5ced5a700e8a6a27c126d5001\u0000"
+    },
+    {
+      "arguments": [
         "merge-tree",
         "--write-tree",
         "--name-only",
@@ -377,6 +521,19 @@
       ],
       "code": 0,
       "stdout": "2d4178abd6b217812cf6041b2b38ae55c093178b\u0000"
+    },
+    {
+      "arguments": [
+        "merge-tree",
+        "--write-tree",
+        "--name-only",
+        "--no-messages",
+        "-z",
+        "a17b3871b7f5ffcf8ebb93a8aa7584c62bec2d31",
+        "bb6228d2fc6f7dc20c1333fc36d6924029c0c7bd"
+      ],
+      "code": 0,
+      "stdout": "23748a75439e2d7779701c1f3348b5b73c6e1361\u0000"
     },
     {
       "arguments": [
@@ -419,6 +576,18 @@
         "change": "100644 8013df82c98d02380a7040b9b52266cc7d9a8650",
         "mine": "100644 c7ad82cb7ae7fd2cde76c1bf23ecf25aa7a8693a",
         "theirs": "100644 228068dbe790983c15535164cd483eb77ade97e4"
+      }
+    },
+    "1ad9e44ff5eeeb1c78289ada2dcbf8c19c736a3d": {
+      "parents": [
+        "4f7af04b57a84e4c705e66033a8c077c9461d6eb"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "newer\n",
+      "files": {
+        "base": "100644 8681f8b8f32615a16703053bc1eaffb3e5e720a5",
+        "newer": "100644 6e8534a02a01ac5d64506db03c29d1cf1a6ea6f5"
       }
     },
     "1bf6bd2f23253d4eef42a78b5772c723d11a292b": {
@@ -510,6 +679,20 @@
         "one": "100644 43dd47ea691c90a5fa7827892c70241913351963"
       }
     },
+    "4cf6ab8884a4a41c5e26accdf5df88c07070873b": {
+      "parents": [
+        "9b380e1617ae05c0bcc4bff5528382ced9c37f97"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "one\n",
+      "files": {
+        "base": "100644 8681f8b8f32615a16703053bc1eaffb3e5e720a5",
+        "change": "100644 8013df82c98d02380a7040b9b52266cc7d9a8650",
+        "newer": "100644 6e8534a02a01ac5d64506db03c29d1cf1a6ea6f5",
+        "one": "100644 43dd47ea691c90a5fa7827892c70241913351963"
+      }
+    },
     "4f7af04b57a84e4c705e66033a8c077c9461d6eb": {
       "parents": [],
       "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
@@ -535,6 +718,22 @@
         "unrelated": "100644 c2ac229361735380ff2f90ed7f3a910740addd28"
       }
     },
+    "62f582ceaa34a04582784c04cc0ee3411b6aa4ff": {
+      "parents": [
+        "6d23729d96b56ab7a5fb9657a101283e81a7d3f3"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "three\n",
+      "files": {
+        "base": "100644 8681f8b8f32615a16703053bc1eaffb3e5e720a5",
+        "change": "100644 8013df82c98d02380a7040b9b52266cc7d9a8650",
+        "newer": "100644 6e8534a02a01ac5d64506db03c29d1cf1a6ea6f5",
+        "one": "100644 43dd47ea691c90a5fa7827892c70241913351963",
+        "three": "100644 1d19714ffbc272ba0da6eb419d66123c20527174",
+        "two": "100644 64c5e5885a4b06010b3a0c20edb7900dd0311025"
+      }
+    },
     "6c79cbd38784441e739961d4618b536a7ecc39fa": {
       "parents": [
         "5c161904621c1594e1c48a255491496fe7431479",
@@ -546,6 +745,40 @@
       "files": {
         "base": "100644 8681f8b8f32615a16703053bc1eaffb3e5e720a5",
         "change": "100644 8013df82c98d02380a7040b9b52266cc7d9a8650",
+        "one": "100644 43dd47ea691c90a5fa7827892c70241913351963",
+        "theirs": "100644 228068dbe790983c15535164cd483eb77ade97e4",
+        "three": "100644 1d19714ffbc272ba0da6eb419d66123c20527174",
+        "two": "100644 64c5e5885a4b06010b3a0c20edb7900dd0311025",
+        "unrelated": "100644 c2ac229361735380ff2f90ed7f3a910740addd28"
+      }
+    },
+    "6d23729d96b56ab7a5fb9657a101283e81a7d3f3": {
+      "parents": [
+        "4cf6ab8884a4a41c5e26accdf5df88c07070873b"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "two\n",
+      "files": {
+        "base": "100644 8681f8b8f32615a16703053bc1eaffb3e5e720a5",
+        "change": "100644 8013df82c98d02380a7040b9b52266cc7d9a8650",
+        "newer": "100644 6e8534a02a01ac5d64506db03c29d1cf1a6ea6f5",
+        "one": "100644 43dd47ea691c90a5fa7827892c70241913351963",
+        "two": "100644 64c5e5885a4b06010b3a0c20edb7900dd0311025"
+      }
+    },
+    "6fd8b5e27ac2ba6009df3c7a34f82eab44bd97b3": {
+      "parents": [
+        "a17b3871b7f5ffcf8ebb93a8aa7584c62bec2d31",
+        "bb6228d2fc6f7dc20c1333fc36d6924029c0c7bd"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "Merge branch 'main' into pr\n",
+      "files": {
+        "base": "100644 8681f8b8f32615a16703053bc1eaffb3e5e720a5",
+        "change": "100644 8013df82c98d02380a7040b9b52266cc7d9a8650",
+        "newer": "100644 6e8534a02a01ac5d64506db03c29d1cf1a6ea6f5",
         "one": "100644 43dd47ea691c90a5fa7827892c70241913351963",
         "theirs": "100644 228068dbe790983c15535164cd483eb77ade97e4",
         "three": "100644 1d19714ffbc272ba0da6eb419d66123c20527174",
@@ -568,6 +801,67 @@
         "three": "100644 1d19714ffbc272ba0da6eb419d66123c20527174",
         "two": "100644 64c5e5885a4b06010b3a0c20edb7900dd0311025",
         "unrelated": "100644 c2ac229361735380ff2f90ed7f3a910740addd28"
+      }
+    },
+    "776b6492e88890d94ec22a0c62cd417e1e28c9f5": {
+      "parents": [
+        "6fd8b5e27ac2ba6009df3c7a34f82eab44bd97b3"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "none\n",
+      "files": {
+        "base": "100644 8681f8b8f32615a16703053bc1eaffb3e5e720a5",
+        "change": "100644 8013df82c98d02380a7040b9b52266cc7d9a8650",
+        "newer": "100644 6e8534a02a01ac5d64506db03c29d1cf1a6ea6f5",
+        "one": "100644 43dd47ea691c90a5fa7827892c70241913351963",
+        "theirs": "100644 228068dbe790983c15535164cd483eb77ade97e4",
+        "three": "100644 1d19714ffbc272ba0da6eb419d66123c20527174",
+        "two": "100644 64c5e5885a4b06010b3a0c20edb7900dd0311025",
+        "unrelated": "100644 c2ac229361735380ff2f90ed7f3a910740addd28"
+      }
+    },
+    "9b380e1617ae05c0bcc4bff5528382ced9c37f97": {
+      "parents": [
+        "1ad9e44ff5eeeb1c78289ada2dcbf8c19c736a3d"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "change\n",
+      "files": {
+        "base": "100644 8681f8b8f32615a16703053bc1eaffb3e5e720a5",
+        "change": "100644 8013df82c98d02380a7040b9b52266cc7d9a8650",
+        "newer": "100644 6e8534a02a01ac5d64506db03c29d1cf1a6ea6f5"
+      }
+    },
+    "a17b3871b7f5ffcf8ebb93a8aa7584c62bec2d31": {
+      "parents": [
+        "62f582ceaa34a04582784c04cc0ee3411b6aa4ff"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "unrelated\n",
+      "files": {
+        "base": "100644 8681f8b8f32615a16703053bc1eaffb3e5e720a5",
+        "change": "100644 8013df82c98d02380a7040b9b52266cc7d9a8650",
+        "newer": "100644 6e8534a02a01ac5d64506db03c29d1cf1a6ea6f5",
+        "one": "100644 43dd47ea691c90a5fa7827892c70241913351963",
+        "three": "100644 1d19714ffbc272ba0da6eb419d66123c20527174",
+        "two": "100644 64c5e5885a4b06010b3a0c20edb7900dd0311025",
+        "unrelated": "100644 c2ac229361735380ff2f90ed7f3a910740addd28"
+      }
+    },
+    "bb6228d2fc6f7dc20c1333fc36d6924029c0c7bd": {
+      "parents": [
+        "1ad9e44ff5eeeb1c78289ada2dcbf8c19c736a3d"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "theirs\n",
+      "files": {
+        "base": "100644 8681f8b8f32615a16703053bc1eaffb3e5e720a5",
+        "newer": "100644 6e8534a02a01ac5d64506db03c29d1cf1a6ea6f5",
+        "theirs": "100644 228068dbe790983c15535164cd483eb77ade97e4"
       }
     },
     "c2296662d293db6d1e216b133f7c68ee1fa28f45": {
@@ -632,6 +926,21 @@
       "base": "100644 8681f8b8f32615a16703053bc1eaffb3e5e720a5",
       "change": "100644 8013df82c98d02380a7040b9b52266cc7d9a8650",
       "theirs": "100644 228068dbe790983c15535164cd483eb77ade97e4"
+    },
+    "cc47eadd914643b5ced5a700e8a6a27c126d5001": {
+      "base": "100644 8681f8b8f32615a16703053bc1eaffb3e5e720a5",
+      "change": "100644 8013df82c98d02380a7040b9b52266cc7d9a8650",
+      "one": "100644 43dd47ea691c90a5fa7827892c70241913351963",
+      "theirs": "100644 228068dbe790983c15535164cd483eb77ade97e4",
+      "two": "100644 64c5e5885a4b06010b3a0c20edb7900dd0311025"
+    },
+    "e5e459e164493ef19cc1fea7d7f1e47718e6f532": {
+      "base": "100644 8681f8b8f32615a16703053bc1eaffb3e5e720a5",
+      "change": "100644 8013df82c98d02380a7040b9b52266cc7d9a8650",
+      "newer": "100644 6e8534a02a01ac5d64506db03c29d1cf1a6ea6f5",
+      "one": "100644 43dd47ea691c90a5fa7827892c70241913351963",
+      "theirs": "100644 228068dbe790983c15535164cd483eb77ade97e4",
+      "two": "100644 64c5e5885a4b06010b3a0c20edb7900dd0311025"
     }
   },
   "blobs": {
@@ -639,6 +948,7 @@
     "228068dbe790983c15535164cd483eb77ade97e4": "theirs",
     "43dd47ea691c90a5fa7827892c70241913351963": "one",
     "64c5e5885a4b06010b3a0c20edb7900dd0311025": "two",
+    "6e8534a02a01ac5d64506db03c29d1cf1a6ea6f5": "newer",
     "8013df82c98d02380a7040b9b52266cc7d9a8650": "change",
     "8681f8b8f32615a16703053bc1eaffb3e5e720a5": "base",
     "aa1005acb1e9b69476651938d2affc159bb8b6e6": "more",

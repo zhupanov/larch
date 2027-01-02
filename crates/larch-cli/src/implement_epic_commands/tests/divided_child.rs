@@ -105,13 +105,20 @@ mod divided_child_tests {
     /// another part's is asked for again, and told why.
     #[test]
     fn a_part_isnt_searched_by_who_read_another() {
+        let is_told = |brief: &str| {
+            let whys = [
+                "names no file of your part",
+                "for `src/two.rs` of your part",
+            ];
+            whys.iter().any(|why| brief.contains(why))
+        };
         for corrects in [true, false] {
             let (child, _, head) = of(&LARGE);
             let briefs = Arc::new(Mutex::new(Vec::new()));
             let read = briefs.clone();
             child.machine.panel.answer_by(move |_, stage| {
                 let brief = fs::read_to_string(stage.join("brief.md")).expect("a brief");
-                let is_told = brief.contains("names no file of your part");
+                let is_told = is_told(&brief);
                 let own = if is_told && corrects { LARGE[1].0 } else { LARGE[0].0 };
                 // That it couldn't be opened is no search of it either.
                 let more = if is_told { "" } else { ", src/two.rs could not be opened" };
@@ -126,9 +133,7 @@ mod divided_child_tests {
             let missed = has(&job, "reviewer child-generic missed empty");
             assert_eq!(missed, corrects, "{:?}", job.lines);
             let briefs = briefs.lock().expect("the briefs").clone();
-            let told = briefs
-                .iter()
-                .filter(|it| it.contains("names no file of your part"));
+            let told = briefs.iter().filter(|it| is_told(it));
             // Without a right answer it is asked again, and so is its stand-in.
             assert_eq!(told.count() == 1, corrects);
         }

@@ -1080,7 +1080,19 @@ fn unnamed(commits: &dyn Commits, push: &Push, change: &Touched) -> Result<Optio
     let now = push.repairs.revisions.iter().find(|it| it.of == of.pr);
     let now = now.ok_or_else(|| format!("{} has no revision in the record of a push", of.pr))?;
     let named = push.repairs.commits();
-    let mut made = commits.made(of.from.as_str(), now)?;
+    let from = of.from.as_str();
+    let mut rebased = None;
+    // A landing has the forge rebase a PR, and a repair goes on from there: so from the first
+    // commit with which the PR makes the change that it made before.
+    if !commits.stands_on(from, now.head.as_str(), &[from])? {
+        for commit in commits.made(now.base.as_str(), now)? {
+            if commits.same(from, &commit)? {
+                rebased = Some(commit);
+                break;
+            }
+        }
+    }
+    let mut made = commits.made(rebased.as_deref().unwrap_or(from), now)?;
     made.retain(|it| !named.contains(&it.as_str()));
     Ok((!made.is_empty()).then(|| {
         format!(

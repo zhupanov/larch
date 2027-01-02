@@ -1031,6 +1031,48 @@ mod review_engine_repair_check_tests {
         assert!(plain.paths.is_empty() && plain.equivalent, "{plain:?}");
     }
 
+    /// Git carries what the target changed to the path that the PR renamed the file to. What
+    /// undoes it there is the PR's own too, though the target never had that path.
+    #[test]
+    fn what_undoes_the_targets_change_in_a_renamed_file_is_the_prs_own() {
+        let folder = RunFolder::new();
+        let dir = folder.path();
+        git(dir, &["init", "--quiet", "-b", "main"]);
+        let text =
+            |checks: &str| format!("one\ntwo\nthree\nfour\nfive\nsix\n{checks}seven\neight\n");
+        let base = commit_file(dir, "old.rs", &text(""), "base");
+        git(dir, &["checkout", "--quiet", "-b", "pr"]);
+        fs::remove_file(dir.join("old.rs")).expect("removed");
+        let reviewed = commit_file(dir, "new.rs", &text(""), "the change");
+        git(dir, &["checkout", "--quiet", "main"]);
+        let target = commit_file(dir, "old.rs", &text("check\n"), "the target");
+        git(dir, &["checkout", "--quiet", "pr"]);
+        git(dir, &["merge", "--quiet", "--no-edit", "main"]);
+        let merged = head(dir);
+        let carried = fs::read_to_string(dir.join("new.rs")).expect("read");
+        assert_eq!(carried, text("check\n"));
+        fs::write(dir.join("fix.rs"), "fixed\n").expect("written");
+        let undone = commit_file(dir, "new.rs", &text(""), "the repair");
+        let at = |base: &Commit, head: &Commit| Revision {
+            of: "acme/widgets#12".to_owned(),
+            base: base.clone(),
+            head: head.clone(),
+        };
+        let runner = RecordedGit::new("repair_check");
+        let clone = ReviewClone::new(dir, &runner);
+        let runtime = LarchRuntime::current_thread().expect("runtime");
+        let (read, now) = (at(&base, &reviewed), at(&target, &undone));
+        let change = runtime.block_on(since(&clone, (&read, &now), &[]));
+        let own = change.expect("the change").own;
+        assert!(own.contains("new.rs") && own.contains("-check\n"), "{own}");
+        let kept = runtime.block_on(touched(&clone, &read, &now));
+        let kept = kept.expect("read").expect("a change");
+        assert_eq!(kept.paths, ["fix.rs", "new.rs"]);
+        let plain = runtime.block_on(touched(&clone, &read, &at(&target, &merged)));
+        let plain = plain.expect("read").expect("a change");
+        assert_eq!(plain.paths, ["new.rs"], "{plain:?}");
+    }
+
     /// A landing reads a bare clone, where git has no attributes. So a merge that only they
     /// made clean counts as the PR's own here too, where its author can still name it.
     #[test]
