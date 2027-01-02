@@ -5,18 +5,18 @@
 pub(in crate::implement_epic_commands) mod whole_child_tests {
     use super::super::{
         check,
-        child_panel::child_panel_tests::{Child, TEXT, made},
+        child_panel::child_panel_tests::{Child, TEXT, files, made},
         child_review::child_review_tests::{ITEM, REPAIR, Request, repaired},
         names,
         recovering::recovering_tests::Says,
         session_command::session_command_tests::{Host, KINDS, parsed, root, verb},
-        whole_run::panel::Call,
+        whole_run::panel::{ALTERNATE, Call, FakePanel, Mode},
     };
     use crate::implement_epic_commands::{
         ImplementEpicCommand, Outcome, Run,
         advancing::{Ports, advance_at},
         binding::{Pace, set_test_pace},
-        bindings::{set_test_processes, test_processes},
+        bindings::{set_test_processes, set_test_var, test_processes},
         carrying::carry_step,
         evidence_gate::TEST_DEMANDS,
         outage::Waiting,
@@ -40,7 +40,9 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
         requests::How,
         table::{StepState, epic_mark},
     };
-    use larch_core::review_engine::{remainder::read_remainder, subject::Party};
+    use larch_core::review_engine::{
+        conversation::PASSED, remainder::read_remainder, subject::Party,
+    };
     use larch_test_support::{CallHook, FakePipeline, git};
     use std::{
         cell::Cell,
@@ -316,9 +318,13 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
 
         /// The reviewer confirms the list of demanded checks at the change's head.
         pub fn confirms(&self) {
+            self.confirms_by("codex");
+        }
+
+        fn confirms_by(&self, program: &str) {
             let head = self.child.head();
             let word = format!("heads: {head}\n## lists. holds: AGENTS.md:1 asks for no other");
-            self.child.says("codex", &word);
+            self.child.says(program, &word);
         }
 
         /// Go on with the jobs until the session has another action than to wait.
@@ -965,6 +971,152 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
         let notes = |log: &str| log.matches(" waits since ").count();
         assert_eq!(notes(&log) - notes(&carried), told, "{log}");
         told
+    }
+
+    /// How many review calls each of `who` had but those that hit Codex's limit.
+    fn calls_of<const N: usize>(whole: &Whole, who: [&str; N]) -> [usize; N] {
+        let reads = whole.child.machine.panel.reads();
+        who.map(|one| {
+            let own = reads.iter().filter(|it| it.starts_with(&format!("{one} ")));
+            own.filter(|it| !it.starts_with("codex limit")).count()
+        })
+    }
+
+    /// The comments on `pr`, and what the host recorded.
+    fn posted(whole: &Whole, pr: &str) -> String {
+        let change = whole.host.looped.world.forge.state().changes[pr].clone();
+        let comments: Vec<_> = change.comments.iter().map(|it| it.body.as_str()).collect();
+        let record = fs::read_to_string(whole.child.step_dir().join("handback.md"));
+        format!("{}\n{}", comments.join("\n"), record.expect("the record"))
+    }
+
+    /// A child with a disputed finding lands while Codex is at its limit, at least until
+    /// the owner's repair, if it `comes_back` then.
+    fn lands_at_the_limit(kind: ForgeKind, comes_back: bool) -> Whole {
+        let whole = Whole::new(kind);
+        set_test_var("CURSOR_API_KEY", "crsr_test_key");
+        let panel = &whole.child.machine.panel;
+        panel.limit_codex(true);
+        disputed(&whole.child);
+        let pr = whole.opened();
+        let mut next = whole.on();
+        while next.starts_with("wake ") {
+            panel.limit_codex(!comes_back);
+            whole.owner_answers(&next, &pr);
+            next = whole.on();
+        }
+        assert_eq!(next, "judge s1");
+        assert_eq!(whole.state(), StepState::Merged);
+        assert_eq!(told(&whole), 0);
+        let posted = posted(&whole, &pr);
+        assert!(posted.contains("reviewers: 1 child-generic-alternate (for child-generic) "));
+        assert!(posted.contains(r#""model": "gpt-6.3-astra-medium""#));
+        whole
+    }
+
+    /// Codex is at its usage limit, and the same model on Cursor has all of its duties:
+    /// the search, its voice, the check of the repair and the confirmation. The record
+    /// says who stood in, and on which model.
+    #[test]
+    fn the_alternate_reviews_a_child_while_codex_is_at_its_limit() {
+        let whole = lands_at_the_limit(ForgeKind::GitHub, false);
+        assert_eq!(calls_of(&whole, ["cursor", "codex", "claude"]), [5, 0, 2]);
+    }
+
+    /// Once Codex answers again, it has its duties back.
+    #[test]
+    fn codex_takes_its_duties_back_from_the_alternate() {
+        let whole = lands_at_the_limit(ForgeKind::GitLab, true);
+        assert_eq!(calls_of(&whole, ["cursor", "codex", "claude"]), [3, 2, 2]);
+    }
+
+    /// The same where Codex isn't installed, and where it has lost the model.
+    #[test]
+    fn the_alternate_reviews_a_child_without_codex_or_its_model() {
+        for is_gone in [true, false] {
+            let whole = Whole::new(ForgeKind::GitHub);
+            set_test_var("CURSOR_API_KEY", "crsr_test_key");
+            let panel = &whole.child.machine.panel;
+            panel.limit_codex(false);
+            if is_gone {
+                panel.remove("codex");
+            } else {
+                panel.unlist("codex");
+            }
+            let head = whole.child.head();
+            for program in ["codex", "sonnet"] {
+                whole.child.finds_nothing(program, &head);
+            }
+            whole.confirms();
+            let pr = whole.opened();
+            assert_eq!(whole.on(), "judge s1");
+            assert_eq!(whole.state(), StepState::Merged);
+            let calls = calls_of(&whole, ["cursor", "codex", "claude"]);
+            assert_eq!(calls, [2, 0, 0]);
+            let named = "child-generic-alternate (for child-generic)";
+            assert!(posted(&whole, &pr).contains(named));
+        }
+    }
+
+    /// Codex is out, and so is Cursor, for any reason: Opus reviews. The record says why
+    /// an alternate that couldn't be called was passed over. Nothing stops for it, and
+    /// nobody waits for it.
+    fn opus_reviews_where_cursor(why: &str, goes: impl Fn(&FakePanel)) {
+        let whole = Whole::new(ForgeKind::GitHub);
+        set_test_var("CURSOR_API_KEY", "crsr_test_key");
+        let panel = &whole.child.machine.panel;
+        panel.limit_codex(true);
+        goes(panel);
+        let head = whole.child.head();
+        for program in ["claude", "sonnet"] {
+            whole.child.finds_nothing(program, &head);
+        }
+        whole.confirms_by("claude");
+        let pr = whole.opened();
+        assert_eq!(whole.on(), "judge s1");
+        assert_eq!(whole.state(), StepState::Merged);
+        // What the script of Codex has is for Cursor alone.
+        let failed = if why.is_empty() { 4 } else { 0 };
+        let calls = calls_of(&whole, ["cursor", "codex", "claude"]);
+        assert_eq!(calls, [failed, 0, 2]);
+        assert_eq!(told(&whole), 0);
+        let posted = posted(&whole, &pr);
+        assert!(posted.contains("child-generic-substitute (for child-generic)"));
+        assert_eq!(posted.contains(PASSED), !why.is_empty());
+        // The reason itself stays on the machine.
+        let kept = files(&whole.child.run.dir.join("reviews"));
+        let kept: Vec<&str> = (kept.iter().flat_map(|(_, text)| text.lines()))
+            .filter(|line| line.contains(PASSED))
+            .collect();
+        assert_eq!(kept.is_empty(), why.is_empty(), "{kept:?}");
+        assert!(kept.iter().all(|it| it.contains(why)), "{kept:?}");
+        assert!(why.is_empty() || !posted.contains(why));
+    }
+
+    #[test]
+    fn opus_reviews_a_child_when_codex_and_cursor_fail() {
+        let fails = [Call::Fail, Call::Fail, Call::Fail, Call::Fail];
+        opus_reviews_where_cursor("", |panel| panel.script("codex", &fails));
+    }
+
+    #[test]
+    fn opus_reviews_a_child_when_cursor_has_no_login() {
+        opus_reviews_where_cursor("it has no login", |panel| {
+            panel.set("cursor", Mode::LoggedOut);
+        });
+    }
+
+    #[test]
+    fn opus_reviews_a_child_when_cursor_lacks_the_model() {
+        opus_reviews_where_cursor(ALTERNATE, |panel| panel.unlist("cursor"));
+    }
+
+    #[test]
+    fn opus_reviews_a_child_when_codex_and_cursor_are_not_installed() {
+        opus_reviews_where_cursor("not installed: no cursor on PATH", |panel| {
+            panel.remove("codex");
+            panel.remove("cursor");
+        });
     }
 
     /// #10608: nobody who may review is there for several looks at the first review and

@@ -30,6 +30,7 @@ implement_epic_commands::tests::scripted_owner::scripted_owner_tests::with_real_
 implement_epic_commands::tests::scripted_owner::scripted_owner_tests::with_real_programs::with_real_programs_tests::a_scripted_owner_lands_its_step_on_github	-	git	37	the owner's whole way with the installed git and real programs, once a forge
 implement_epic_commands::tests::scripted_owner::scripted_owner_tests::with_real_programs::with_real_programs_tests::a_scripted_owner_lands_its_step_on_github	-	make	2	the owner's whole way with the installed git and real programs, once a forge
 implement_epic_commands::tests::scripted_owner::scripted_owner_tests::with_real_programs::with_real_programs_tests::a_scripted_owner_lands_its_step_on_github	-	sh	1	the owner's whole way with the installed git and real programs, once a forge
+implement_epic_commands::tests::whole_run::panel_by_role::panel_by_role_tests::an_account_needs_no_cursor	-	self	2	runs itself again in a process with an environment of its own
 pr_commands::coverage_tests::compact::lifecycle_commands_cover_git_and_github_success_paths	-	self	4	runs itself again in a process with an environment of its own
 rejected_analysis_commands::tests::a_live_run_stores_its_ledger_and_verdicts_where_calibration_reads_them	-	self	1	runs itself again in a process with an environment of its own
 research_commands::tests::the_request_goes_to_the_pinned_address_whatever_proxy_is_named	-	self	1	runs itself again in a process with an environment of its own

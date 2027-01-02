@@ -13,9 +13,10 @@ mod role_tests {
     };
 
     /// The reviewers of contracts 4 to 7, 13, 17 and 18 of #10465.
-    const PANELS: [&str; 14] = [
+    const PANELS: [&str; 16] = [
         "child-generic generic propose,negotiate,check - codex gpt-6.3-astra high",
         "child-proposer generic propose - claude claude-sonnet-5-6 high",
+        "child-generic-alternate generic propose,negotiate,check child-generic cursor gpt-6.3-astra-medium -",
         "child-generic-substitute generic propose,negotiate,check child-generic claude claude-opus-5-6 medium",
         "child-peer generic negotiate - claude claude-opus-5-6 medium",
         "child-peer-substitute generic negotiate child-peer claude claude-sonnet-5-6 high",
@@ -26,6 +27,7 @@ mod role_tests {
         "epic-security security propose - claude claude-sonnet-5-6 high",
         "epic-tests tests propose - claude claude-sonnet-5-6 high",
         "epic-peer generic negotiate,check - claude claude-opus-5-6 medium",
+        "epic-generic-alternate generic propose,negotiate,check epic-generic cursor gpt-6.3-astra-medium -",
         "epic-generic-substitute generic propose,negotiate,check epic-generic claude claude-opus-5-6 medium",
         "epic-peer-substitute generic negotiate epic-peer claude claude-sonnet-5-6 high",
     ];
@@ -116,11 +118,13 @@ mod role_tests {
             that(|role| role.may(Right::Negotiate)),
             [
                 "child-generic",
+                "child-generic-alternate",
                 "child-generic-substitute",
                 "child-peer",
                 "child-peer-substitute",
                 "epic-generic",
                 "epic-peer",
+                "epic-generic-alternate",
                 "epic-generic-substitute",
                 "epic-peer-substitute"
             ]
@@ -129,9 +133,11 @@ mod role_tests {
             that(|role| role.may(Right::Check)),
             [
                 "child-generic",
+                "child-generic-alternate",
                 "child-generic-substitute",
                 "epic-generic",
                 "epic-peer",
+                "epic-generic-alternate",
                 "epic-generic-substitute"
             ]
         );
@@ -139,8 +145,10 @@ mod role_tests {
             that(Role::answers_for_rules),
             [
                 "child-generic",
+                "child-generic-alternate",
                 "child-generic-substitute",
                 "epic-generic",
+                "epic-generic-alternate",
                 "epic-generic-substitute"
             ]
         );
@@ -153,11 +161,16 @@ mod role_tests {
             Specialty::ALL
         );
         for role in ROLES {
-            let substitute = panel.substitute(&party(role.id)).map(|one| one.role.id);
-            let permitted = ["child-generic", "child-peer", "epic-generic", "epic-peer"];
-            let named = format!("{}-substitute", role.id);
-            let want = permitted.contains(&role.id).then_some(named.as_str());
-            assert_eq!(substitute, want, "{}", role.id);
+            let id = party(role.id);
+            let substitutes = ids(panel.substitutes(&id));
+            let want: &[&str] = match role.id {
+                "child-generic" => &["child-generic-alternate", "child-generic-substitute"],
+                "child-peer" => &["child-peer-substitute"],
+                "epic-generic" => &["epic-generic-alternate", "epic-generic-substitute"],
+                "epic-peer" => &["epic-peer-substitute"],
+                _ => &[],
+            };
+            assert_eq!(substitutes, want, "{}", role.id);
         }
     }
 
@@ -169,7 +182,7 @@ mod role_tests {
         for (found, why) in [
             (
                 replaced("epic-data", "\tdata\t", "\tspeed\t"),
-                "line 15: epic-data: its specialty is `data`, not `speed`",
+                "line 16: epic-data: its specialty is `data`, not `speed`",
             ),
             (
                 replaced("child-proposer", "\tgeneric\t", "\tdata\t"),
@@ -181,7 +194,7 @@ mod role_tests {
             ),
             (
                 replaced("epic-state", "\tpropose\t", "\tpropose,negotiate\t"),
-                "line 16: epic-state: its rights are `propose`, not `propose,negotiate`",
+                "line 17: epic-state: its rights are `propose`, not `propose,negotiate`",
             ),
             (
                 replaced(
@@ -189,7 +202,7 @@ mod role_tests {
                     "\tnegotiate\t",
                     "\tnegotiate,check\t",
                 ),
-                "line 21: epic-peer-substitute: its rights are `negotiate`, not `negotiate,check`",
+                "line 23: epic-peer-substitute: its rights are `negotiate`, not `negotiate,check`",
             ),
             (
                 replaced(
@@ -197,23 +210,23 @@ mod role_tests {
                     "\tchild-generic\t",
                     "\tchild-proposer\t",
                 ),
-                "line 10: child-generic-substitute: it covers `child-generic`, not `child-proposer`",
+                "line 11: child-generic-substitute: it covers `child-generic`, not `child-proposer`",
             ),
             (
                 replaced("epic-peer", "\tclaude\t", "\topus\t"),
-                "line 19: epic-peer: `opus` is no CLI (claude, codex, cursor)",
+                "line 20: epic-peer: `opus` is no CLI (claude, codex, cursor)",
             ),
             (
                 replaced("epic-peer", "claude-opus-5-6", "claude-opus-5-6-fast"),
-                "line 19: epic-peer: `claude-opus-5-6-fast` is a dearer -fast mode; name the model itself",
+                "line 20: epic-peer: `claude-opus-5-6-fast` is a dearer -fast mode; name the model itself",
             ),
             (
                 replaced("epic-peer", "\tmedium", "\t"),
-                "line 19: epic-peer: a field is empty",
+                "line 20: epic-peer: a field is empty",
             ),
             (
                 with("epic-tests", |line| format!("{line}\n{line}\n")),
-                "line 19: epic-tests is assigned twice",
+                "line 20: epic-tests is assigned twice",
             ),
             (
                 with("epic-tests", |_| String::new()),
@@ -227,7 +240,7 @@ mod role_tests {
                         line.replace("epic-peer", "epic-second-peer")
                     )
                 }),
-                "line 20: `epic-second-peer` is no reviewer of the panel",
+                "line 21: `epic-second-peer` is no reviewer of the panel",
             ),
         ] {
             assert_eq!(found, Err(why.to_owned()));
@@ -324,6 +337,7 @@ mod role_tests {
             [
                 "codex gpt-6.3-astra high",
                 "claude claude-sonnet-5-6 high",
+                "cursor gpt-6.3-astra-medium -",
                 "claude claude-opus-5-6 medium"
             ]
         );
@@ -354,14 +368,18 @@ mod role_tests {
         let astra = |setup: &Setup| setup.cli == VendorProgram::Codex;
         panel
             .admit(&probes(&panel, astra), true)
-            .expect("Opus stands in");
+            .expect("another one stands in");
+        let but_cursor = |setup: &Setup| setup.cli != VendorProgram::Cursor;
+        panel
+            .admit(&probes(&panel, but_cursor), true)
+            .expect("the alternate stands in");
         let frontier = |setup: &Setup| !setup.model.contains("sonnet");
         let why = panel
             .admit(&probes(&panel, frontier), true)
             .expect_err("nobody to negotiate with");
         assert_eq!(
             why,
-            "no independent reviewer can be called: child-generic gone; child-generic-substitute gone"
+            "no independent reviewer can be called: child-generic gone; child-generic-alternate gone; child-generic-substitute gone"
         );
         panel
             .admit(&probes(&panel, frontier), false)
@@ -376,7 +394,7 @@ mod role_tests {
         for billing in [Billing::Metered, Billing::Subscription] {
             let mut probes = probes(&panel, |_| true);
             for probe in &mut probes {
-                if probe.setup.cli == VendorProgram::Codex {
+                if probe.setup.cli != VendorProgram::Claude {
                     probe.billing = billing;
                 }
             }

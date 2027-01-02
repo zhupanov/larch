@@ -858,6 +858,33 @@ pub(super) mod deciding_alone_tests {
         }
     }
 
+    /// A review that everyone declined is asked for no more: its step is given up.
+    #[test]
+    fn a_review_that_everyone_declined_is_given_up() {
+        for kind in KINDS {
+            let host = Host::new(kind, &[("a", ""), ("b", "")]).begun();
+            let why = "the review of step a can't go on after 3 calls: everyone who may do some work declined a part of it: the search";
+            let handed = format!("escalate infra {why}");
+            // Of another step it is taken for what passes.
+            assert_eq!(deciding_alone::takes(&host.run, "b", &handed), Ok(true));
+            let rows = host.run.waiting().expect("the rows");
+            assert!(deciding::is_passing(&rows[0].why), "{}", rows[0].why);
+            deciding_alone::withdraw(&host.run, &rows[0], "seen").expect("taken back");
+            assert_eq!(deciding_alone::takes(&host.run, "a", &handed), Ok(true));
+            deciding_alone::settle_rows(&host.run, &Pace::fake(Host::now())).expect("settled");
+            assert_eq!(questions(&host), 0);
+            let given_up = deciding_alone::given_up(&host.run).expect("the rows");
+            assert!(
+                matches!(&given_up[..], [(of, told)] if of == "a" && told.contains(why)),
+                "{given_up:?}"
+            );
+            for at_start in [false, true] {
+                assert_eq!(deciding_alone::try_again(&host.run, at_start), Ok(false));
+            }
+            assert_eq!(deciding_alone::given_up(&host.run), Ok(given_up));
+        }
+    }
+
     /// A rule's file in a folder with a space and an apostrophe in its name, as a printed
     /// command quotes it and not (#10681).
     #[test]

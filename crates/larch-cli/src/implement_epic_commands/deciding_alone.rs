@@ -13,7 +13,7 @@ use super::{
     checkpoint, declined, holding, landing, ledger, outcomes, posting,
     recording::StateLock,
     recovering::{self, is_answered, loop_of},
-    review_first::child_panel::SIGNED_OUT,
+    review_first::child_panel::{self, SIGNED_OUT},
     rule_change,
     session_requests::dir_of,
     settling_merged,
@@ -105,7 +105,7 @@ fn way_of(row: &WaitingRow) -> Way {
         Way::ReadLater(step.to_owned())
     } else if elsewhere::is_question(why) {
         Way::ReadOther
-    } else if is_any_closed_early_question(why) {
+    } else if is_any_closed_early_question(why) || outages::is_declined_by_all(why) {
         Way::GiveUp
     } else if recovering::asks(why) || checkpoint::asks_of_adoption(why) || is_pause(why) {
         Way::Tell
@@ -613,7 +613,10 @@ pub(super) fn try_again(run: &Run, at_start: bool) -> Result<bool, String> {
     let mut any = false;
     for row in run.waiting()? {
         let key = format!("{person}\t{when}\t{}\n", row.reference);
-        let is_closed = deciding::given_up(&row).is_none_or(is_any_closed_early_question);
+        // Nobody is asked again for what everyone declined.
+        let is_closed = deciding::given_up(&row).is_none_or(|why| {
+            is_any_closed_early_question(why) || outages::is_declined_by_all(why)
+        });
         // The same session's host declines the same call again.
         let is_declined = !at_start && deciding::is_declined_again(&row);
         if is_closed || is_declined || text.contains(&key) {
@@ -700,6 +703,13 @@ pub(super) fn takes(run: &Run, step: &str, line: &str) -> Result<bool, String> {
     let passing = if let Some(why) = line.strip_prefix("escalate infra ") {
         if is_signed_out(why) {
             return ask_login(run, step, why).map(|()| true);
+        }
+        // That doesn't pass: the step is given up. Another step's review is no reason.
+        if outages::is_declined_by_all(why)
+            && why.starts_with(&outages::begins(&child_panel::what(step)))
+        {
+            ask_once(run, &[step.to_owned()], why)?;
+            return Ok(true);
         }
         why
     } else if let Some(why) = line.strip_prefix("escalate stuck ")

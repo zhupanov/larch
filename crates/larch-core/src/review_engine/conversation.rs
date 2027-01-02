@@ -32,6 +32,14 @@ pub const SPENT: &str = "it has no attempt left at this";
 /// Why one is [`Missed`] that may not stand in. Nobody waits for it either.
 pub const TAKES_PART: &str = "it takes part in this review already";
 
+/// Begins why one is [`Missed`] that could not be called, where another may still stand
+/// in. Nobody waits for it: a machine without it goes on as if it weren't there.
+pub const PASSED: &str = "passed over: ";
+
+/// Why one is [`Missed`] that answered that it declines a part of the work. What else it
+/// said is no answer, and it is not asked for the same again.
+pub const DECLINED: &str = "it declined a part of the work";
+
 /// Why nobody waits for a voice that gave no answer: the other one did, and the claims
 /// are settled by it alone (contract 7).
 pub const ALONE: &str = "it gave no answer, and the other voice goes on alone";
@@ -266,6 +274,10 @@ impl Call {
             } => Some(why),
             _ => None,
         }
+    }
+
+    fn declined(&self) -> bool {
+        self.refusal() == Some(DECLINED)
     }
 }
 
@@ -549,13 +561,13 @@ impl Conversation {
         let own: Vec<&Call> = work()
             .filter(|call| call.id.reviewer == id.reviewer)
             .collect();
-        // A missing login holds against a stand-in, also for a call that was
-        // planned before it. The reviewer itself waits for no stand-in's.
+        // The reviewer's missing login holds against a stand-in, also for a call that
+        // was planned before it. Nobody waits for a stand-in's.
         let barred = work()
             .find(|call| {
                 call.state == State::Planned
                     && call.signed_out
-                    && call.id.reviewer != id.reviewer
+                    && call.id.stands_for.is_none()
                     && id.stands_for.is_some()
             })
             .map(|call| {
@@ -791,6 +803,9 @@ impl Conversation {
         let before = self.missed.iter().find(|it| it.call == *call);
         let outage = before.and_then(|it| it.outage.clone());
         let refused = match (before.and_then(|it| it.refused), how) {
+            (None | Some(Refused::Once), Silence::Refused) if why == DECLINED => {
+                Some(Refused::Twice)
+            }
             (None, Silence::Refused) => Some(Refused::Once),
             (Some(Refused::Again { .. }), Silence::Refused) => Some(Refused::Twice),
             (before, _) => before,
@@ -814,6 +829,7 @@ impl Conversation {
     fn unanswered(&self) -> impl Iterator<Item = &Missed> {
         self.missed.iter().filter(|it| {
             ![SPENT, TAKES_PART, ALONE].contains(&it.why.as_str())
+                && !it.why.starts_with(PASSED)
                 && self.answered_by(&it.call).is_none()
         })
     }
@@ -870,13 +886,14 @@ impl Conversation {
     }
 
     /// Whether what was given up as `one` may be asked for again in `run`: the operator
-    /// has answered, or another run asked last.
+    /// has answered, or another run asked last. One that declined is never asked again.
     #[must_use]
     pub fn may_go_on(&self, one: &Missed, run: &str) -> bool {
         let own = self.calls.iter().rev();
         let mut own = own.filter(|call| same_work(&call.id, &one.call));
         let last = own.find_map(|call| call.executions.last());
-        one.refused == Some(Refused::Asked) || last.is_some_and(|last| last.run != run)
+        one.why != DECLINED
+            && (one.refused == Some(Refused::Asked) || last.is_some_and(|last| last.run != run))
     }
 
     fn afresh(&mut self, whose: &[CallId]) {
@@ -945,11 +962,14 @@ impl Conversation {
 
     /// The number of the last attempt that the reviewer of `id` has at that work, by
     /// `most` where fewer than [`ATTEMPTS`] are left. Those from before
-    /// it got new ones don't count.
+    /// it got new ones don't count. Where it declined, it has no other one.
     #[must_use]
     pub fn limit(&self, id: &CallId, most: u32) -> u32 {
-        let before = &self.calls[..self.renewed(id).unwrap_or(0)];
+        let (before, since) = self.calls.split_at(self.renewed(id).unwrap_or(0));
         let own = |it: &&Call| it.id.reviewer == id.reviewer && same_work(&it.id, id);
+        if let Some(last) = since.iter().filter(own).find(|it| it.declined()) {
+            return last.id.attempt;
+        }
         let before = before.iter().filter(own).count();
         ATTEMPTS.min(most) + u32::try_from(before).unwrap_or(u32::MAX - ATTEMPTS)
     }
@@ -973,7 +993,8 @@ impl Conversation {
                 .refusal()
                 .map(str::to_owned);
         }
-        let all = self.reasons(id);
+        let mut all = self.reasons(id);
+        all.retain(|why| *why != DECLINED);
         (!all.is_empty()).then(|| all.join("; and another one: "))
     }
 
@@ -1056,6 +1077,13 @@ impl Conversation {
             .map(|call| &call.id)
     }
 
+    /// Who gave the conversation's last answer.
+    #[must_use]
+    pub fn last_to_answer(&self) -> Option<&Party> {
+        let call = self.calls.iter().rev().find(|call| call.answered())?;
+        Some(&call.id.reviewer)
+    }
+
     /// Take the answer of the attempt `id` itself.
     ///
     /// # Errors
@@ -1076,13 +1104,21 @@ impl Conversation {
     #[must_use]
     pub fn without_output(&self) -> Self {
         const LOCAL: &str = "the reason stayed on the machine that it ran on";
+        // What the record itself goes by quotes nothing.
+        let local = |why: &mut String| {
+            if why.starts_with(PASSED) {
+                *why = format!("{PASSED}{LOCAL}");
+            } else if why != DECLINED {
+                LOCAL.clone_into(why);
+            }
+        };
         let mut shown = self.clone();
         for call in &mut shown.calls {
             if let State::Ended {
                 end: End::Failed { why } | End::Refused { why, .. } | End::SessionLost { why },
             } = &mut call.state
             {
-                LOCAL.clone_into(why);
+                local(why);
             }
         }
         for lost in shown
@@ -1093,7 +1129,7 @@ impl Conversation {
             LOCAL.clone_into(lost);
         }
         for one in &mut shown.missed {
-            LOCAL.clone_into(&mut one.why);
+            local(&mut one.why);
         }
         shown
     }

@@ -21,7 +21,7 @@ use larch_core::{
     review_engine::{
         call::{CallId, tally},
         claims::{Inventory, Sorting},
-        conversation::{ALONE, ATTEMPTS, Launch, Launched, Missed, RunsOn, Silence},
+        conversation::{ALONE, ATTEMPTS, Launch, Launched, Missed, PASSED, RunsOn, Silence},
         panel::{Panel, Reviewer},
         posted::public,
         record::{RecordRef, write},
@@ -414,34 +414,39 @@ pub fn ground<'a>(material: &Material<'a>, lines: &'a Lines<'a>) -> Ground<'a> {
     }
 }
 
-/// The calls of a voice and of its stand-in for `ask`, and where they are kept.
+/// The calls of a voice and of its stand-ins for `ask`, and where they are kept.
 fn calls(asked: &Asked<'_>, ask: &Ask) -> Result<(PathBuf, Vec<CallId>), String> {
     let own = ask.call(&asked.inventory.place)?;
     let dir = asked.keeper.conversation(&own.reviewer, &own.assignment);
     let mut all = vec![own.clone()];
-    if let Some(other) = asked.panel.substitute(&own.reviewer) {
+    for other in asked.panel.substitutes(&own.reviewer) {
         all.push(CallId {
             reviewer: Party::new(other.role.id)?,
             stands_for: Some(own.reviewer.clone()),
-            ..own
+            ..own.clone()
         });
     }
     Ok((dir, all))
 }
 
-/// Who of a voice and its stand-in gave no answer to `ask` after all attempts, `None`
+/// Who of a voice and its stand-ins gave no answer to `ask` after all attempts, `None`
 /// where one may still.
 fn silent(asked: &Asked<'_>, ask: &Ask) -> Result<Option<Vec<Missed>>, String> {
     let (dir, calls) = calls(asked, ask)?;
     let mut all = Vec::new();
-    for call in &calls {
+    for call in calls.iter().rev() {
         let Some(one) = missed(&dir, call)? else {
+            // An older larch had fewer stand-ins, and its record lacks the one before the
+            // last.
+            if call.stands_for.is_some() && !all.is_empty() {
+                continue;
+            }
             return Ok(None);
         };
         if one.why != ALONE && is_renewed(&dir, call)? {
             return Ok(None);
         }
-        all.push(one);
+        all.insert(0, one);
     }
     Ok(Some(all))
 }
@@ -501,7 +506,9 @@ fn talk(
             if given.iter().any(|it| other(&it)) {
                 let (dir, calls) = calls(asked, ask)?;
                 for call in &calls {
-                    if missed(&dir, call)?.is_some_and(|it| it.why != ALONE) {
+                    if missed(&dir, call)?
+                        .is_some_and(|it| it.why != ALONE && !it.why.starts_with(PASSED))
+                    {
                         miss(&dir, call, (Silence::Out, ALONE))?;
                     }
                 }

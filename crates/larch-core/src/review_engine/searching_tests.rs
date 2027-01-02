@@ -6,13 +6,17 @@ mod review_engine_searching_tests {
         conversation::{Began, Launch, RunsOn},
         evidence::Findings,
         panel::{Panel, ROLES, Right, Setup, Specialty},
-        searching::{A_CLONE, Material, Search, Task, Texts, collect, form, read_answer},
+        searching::{A_CLONE, Material, Search, Task, Texts, collect, declines, form, read_answer},
         settled::Said,
         subject::{Assignment, Commit, Party, Place, Revision, Unit},
         verdict::{Grade, Side, Verdict},
     };
 
-    use crate::implement_epic::{brief::child_scope, cost::prices::Billing};
+    use crate::implement_epic::{
+        brief::child_scope,
+        cost::prices::Billing,
+        panel_answer::{CLOSE, OPEN},
+    };
 
     const CHANGE: &str = "Judge against:";
     const BUGS: &str = "Find as many real bugs as you can";
@@ -285,6 +289,45 @@ mod review_engine_searching_tests {
                 );
             }
         }
+    }
+
+    /// What says that a part is declined, in whichever dress, and what doesn't.
+    #[test]
+    fn a_declined_part_is_told_from_none() {
+        let marked = |body: &str| format!("words\n{OPEN}\nheads: x\n{body}\n{CLOSE}\n");
+        for body in [
+            "declined: a part",
+            "**Declined:** no access, by policy",
+            "- declined: none of the private files is examined",
+            "declined:\n- a part",
+            "* declined: examining authentication",
+            "__declined__: a part",
+            "\u{2022} declined: a part",
+            "*\u{a0}declined: a part",
+            "read: a.rs\n  * **declined:** no review of authentication\nfindings: 0",
+        ] {
+            assert!(declines(&marked(body)), "{body}");
+            assert!(
+                declines(&format!("```text\n{}```\n", marked(body))),
+                "{body}"
+            );
+            assert!(declines(body), "{body}");
+        }
+        for body in [
+            "declined: none",
+            "declined: Nothing.",
+            "**Declined:** none",
+            "**Declined**: None.",
+            "> declined: a part",
+            "\u{ab}declined: a part\u{bb}",
+            "```\ndeclined: a part\n```",
+        ] {
+            assert!(!declines(&marked(body)), "{body}");
+        }
+        assert!(!declines(&format!(
+            "declined: a thing\n{}",
+            marked("result: none")
+        )));
     }
 
     /// Acceptance 2: only an explicit clean answer is one.

@@ -51,7 +51,7 @@ pub struct Assigned {
     /// Which question of its conversation in this round it is, from 1.
     pub ask: u32,
     pub part: Part,
-    /// The attempts that the reviewer and its stand-in have for it.
+    /// The attempts that the reviewer and each of its stand-ins have for it.
     pub attempts: [u32; 2],
 }
 
@@ -331,7 +331,7 @@ impl Assignments {
             let reviewer = party(&one.role)?;
             let attempts = [
                 ATTEMPTS,
-                panel.substitute(&reviewer).map_or(0, |_| ATTEMPTS),
+                (panel.substitutes(&reviewer).next()).map_or(0, |_| ATTEMPTS),
             ];
             let mut give = |own: &str, part: Part| {
                 wave.push(Assigned {

@@ -143,11 +143,12 @@ const EPIC_PEER: Role = role("epic-peer", Level::Epic, &[Right::Negotiate, Right
 /// Every reviewer there is, in the order a table lists them.
 ///
 /// The two voices that settle a review's claims, the generic reviewer and its peer,
-/// have a substitute each. No other role has one: a proposer that is out leaves a gap
-/// on record.
-pub const ROLES: [Role; 14] = [
+/// have substitutes, and each is asked once those before it gave no answer. No other
+/// role has one: a proposer that is out leaves a gap on record.
+pub const ROLES: [Role; 16] = [
     CHILD_GENERIC,
     role("child-proposer", Level::Child, PROPOSES),
+    substitute("child-generic-alternate", CHILD_GENERIC),
     substitute("child-generic-substitute", CHILD_GENERIC),
     CHILD_PEER,
     substitute("child-peer-substitute", CHILD_PEER),
@@ -158,6 +159,7 @@ pub const ROLES: [Role; 14] = [
     specialist("epic-security", Specialty::Security),
     specialist("epic-tests", Specialty::Tests),
     EPIC_PEER,
+    substitute("epic-generic-alternate", EPIC_GENERIC),
     substitute("epic-generic-substitute", EPIC_GENERIC),
     Role {
         // A check that the peer owes waits for the peer itself.
@@ -203,6 +205,13 @@ impl Role {
     #[must_use]
     pub fn finds(&self) -> bool {
         self.covers.is_none() && self.may(Right::Propose)
+    }
+
+    /// Whether another one stands in once this stand-in is out too.
+    #[must_use]
+    pub fn has_next(&self) -> bool {
+        let mut later = ROLES.iter().skip_while(|it| it.id != self.id).skip(1);
+        self.covers.is_some() && later.any(|it| it.covers == self.covers)
     }
 
     fn specialty_name(&self) -> &'static str {
@@ -461,12 +470,11 @@ impl Panel {
             .filter(move |one| one.role.level == level && one.role.finds())
     }
 
-    /// The substitute of the reviewer `id`, where the contract permits one.
-    #[must_use]
-    pub fn substitute(&self, id: &Party) -> Option<&Reviewer> {
-        self.reviewers
-            .iter()
-            .find(|one| one.role.covers == Some(id.as_str()))
+    /// The substitutes of the reviewer `id`, in the order of [`ROLES`], in which they
+    /// are asked. None where the contract permits none.
+    pub fn substitutes(&self, id: &Party) -> impl Iterator<Item = &Reviewer> {
+        let own = ROLES.iter().filter(|role| role.covers == Some(id.as_str()));
+        own.filter_map(|role| self.reviewers.iter().find(|one| one.role.id == role.id))
     }
 
     /// Each distinct setup once, in table order: what a session probes.
@@ -514,8 +522,8 @@ impl Panel {
     /// The reviewers a session goes on without, each with the reason.
     ///
     /// # Errors
-    /// Refuses a new loop when neither the child's generic reviewer nor its
-    /// substitute can be called: without one there is no review.
+    /// Refuses a new loop when neither the child's generic reviewer nor one of its
+    /// substitutes can be called: without one there is no review.
     pub fn admit(
         &self,
         probes: &[SetupProbe],

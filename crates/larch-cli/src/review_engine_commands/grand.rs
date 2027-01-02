@@ -489,15 +489,15 @@ impl Review<'_> {
     }
 }
 
-/// The generic reviewer of `panel` and its stand-in.
+/// The generic reviewer of `panel` and its stand-ins.
 ///
 /// # Errors
 /// As [`Party::new`].
 pub fn generic(panel: &Panel) -> Result<Vec<Party>, String> {
     let generic = Party::new(GENERIC)?;
-    let substitute = panel.substitute(&generic);
-    let substitute = substitute.map(|it| Party::new(it.role.id)).transpose()?;
-    Ok(std::iter::once(generic).chain(substitute).collect())
+    let substitutes = panel.substitutes(&generic);
+    let substitutes: Vec<_> = substitutes.map(|it| Party::new(it.role.id)).collect();
+    std::iter::once(Ok(generic)).chain(substitutes).collect()
 }
 
 /// What the claims of a round or a check are settled with.

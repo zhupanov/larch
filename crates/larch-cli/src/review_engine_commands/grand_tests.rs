@@ -2,7 +2,9 @@
 pub mod review_engine_grand_tests {
     use super::super::{
         driving::{Brought, Ledger, Out, written},
-        grand::{Calls, Discovered, Discovering, Held, MAP, Review, Stand, TO_JUDGE, material},
+        grand::{
+            Calls, Discovered, Discovering, Held, MAP, Review, Stand, TO_JUDGE, generic, material,
+        },
         keeping::Keeper,
         keeping_tests::review_engine_keeping_tests::{ledger, ledger_of},
         searching::{Asked, Searched, search, together},
@@ -459,10 +461,13 @@ pub mod review_engine_grand_tests {
             Searched::NotLaunched(why) => return Ok(Discovered::Held(Held::NotLaunched(why))),
             other => panic!("{other:?}"),
         };
+        let generic = generic(given.panel)?;
+        let by = (answers.iter().map(|it| &it.call.reviewer)).find(|it| generic.contains(it));
+        let by = by.cloned().unwrap_or_else(|| party("epic-generic"));
         let coverage = named(given.map).into_iter().filter(|it| examined(it));
         let coverage = coverage.map(|what| Coverage {
             what,
-            reviewer: party("epic-generic"),
+            reviewer: by.clone(),
             assignment: assignment("whole"),
             result: Examined::Yes {
                 evidence: vec![Evidence {
