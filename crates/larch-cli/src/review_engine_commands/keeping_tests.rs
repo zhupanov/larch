@@ -560,13 +560,16 @@ pub mod review_engine_keeping_tests {
             forge.add_issue(target, "The change", "");
             let here = tempfile::tempdir().expect("directory");
             let asked = call("epic-data", "one", 1);
+            // No run's name, though it begins as one does there.
+            let other = format!("{}-pages", epic_digest(SUBJECT));
             let answer = answered(ask(here.path(), &asked, "one", None, &mut |_, _| {
-                Ok(brought(Ran::Answered, "a page is lost", "thread"))
+                Ok(brought(Ran::Answered, &other, "thread"))
             }));
             let (step, keep) = (here.path().join("step"), |_: &str| Ok(()));
             let keeping = keeper(here.path());
             // `start-run` begins the name of a run's directory with the epic's.
-            let run = format!("\"{}-20270102T030405Z\"", run_slug(SUBJECT));
+            // It is posted also where it looks like a key.
+            let run = format!("\"{}-task-20270102T030405Z\"", run_slug(SUBJECT));
             let conversation = |keeper: &Keeper<'_>| {
                 keeper.conversations().expect("conversations")[0].join(CONVERSATION)
             };
@@ -609,6 +612,10 @@ pub mod review_engine_keeping_tests {
                 let text = fs::read_to_string(conversation(&keeper(there.path())));
                 assert!(text.expect("a conversation").contains(&run));
             }
+            let posted = keeping.post_all(forge, TARGET, &step, Shown::ToReaders, &keep);
+            runtime
+                .block_on(posted)
+                .expect("posted in the epic's own project");
         });
     }
 

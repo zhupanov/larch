@@ -17,7 +17,7 @@ use super::{
 use crate::{
     ci_faults::{FaultKind, JobFaults, KeptOutput},
     redact,
-    review_engine::{left::Cause, repairs::Answer},
+    review_engine::{left::Cause, repairs::Answer, subject::Digest},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -330,7 +330,8 @@ fn awaited(check: &Check, waited: i64) -> bool {
     check.optional == Optional::No || waited < limits::CI_OPTIONAL_SECONDS
 }
 
-/// The name of a job, by which it is known again at another head.
+/// The name of a job, by which it is known again at another head. One that looks like a
+/// secret has its digest in it, which tells it from another.
 #[must_use]
 pub fn name_of(check: &Check) -> String {
     let name = if check.workflow.is_empty() {
@@ -338,7 +339,12 @@ pub fn name_of(check: &Check) -> String {
     } else {
         format!("{}/{}", check.workflow, check.name)
     };
-    one_line(&clean(&name))
+    let (public, name) = (one_line(&clean(&name)), one_line(&name));
+    if public == name {
+        public
+    } else {
+        format!("{public}, {}", Digest::of(&name))
+    }
 }
 
 /// Whether `label`, a job's name in one word as [`Check::label`] has it, is that of the

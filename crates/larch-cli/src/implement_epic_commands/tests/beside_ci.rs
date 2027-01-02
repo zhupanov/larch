@@ -307,6 +307,23 @@ mod beside_ci_tests {
         assert_eq!(child.machine.panel.reads().len(), 5);
     }
 
+    /// Two failed jobs whose names look like a key are two to repair.
+    #[test]
+    fn two_jobs_named_like_a_key_are_asked_for_each() {
+        let (child, pr) = Child::begun();
+        finds_nothing(&child);
+        let red = ["linux", "windows"]
+            .map(|it| check(&format!("task-integration-tests-{it}"), Conclusion::Failure));
+        ci(&child, &child.head(), vec![red.to_vec()]);
+        handed(&child, &pr, "first review");
+        came_to(&child, "next");
+        let asked = fs::read_to_string(request(&child.first()).evidence).expect("the request");
+        let jobs = asked.lines().filter_map(|it| it.strip_prefix("## job "));
+        let jobs: BTreeSet<&str> = jobs.filter_map(|it| it.split(". ").next()).collect();
+        assert_eq!(jobs.len(), 2, "{asked}");
+        assert!(!asked.contains("integration-tests"), "{asked}");
+    }
+
     /// The red CI of a private finding's repair goes on to its owner by the file here. It is
     /// posted nowhere, and nobody is asked to post it.
     #[test]

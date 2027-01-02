@@ -33,7 +33,8 @@ mod repair_children_tests {
     use larch_core::review_engine::{localizing::Audience, subject::Severity};
     use larch_test_support::{CallHook, LostWrite};
     use std::{
-        collections::BTreeMap, fs, os::unix::fs::PermissionsExt as _, path::PathBuf, time::Duration,
+        collections::BTreeMap, fs, os::unix::fs::PermissionsExt as _, path::PathBuf, sync::Arc,
+        time::Duration,
     };
 
     const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
@@ -640,6 +641,55 @@ mod repair_children_tests {
         }
     }
 
+    /// What only the filing finds to be for members isn't named either: in the driver's own
+    /// words, or where the issue was still for everyone when it was first looked at.
+    #[test]
+    fn a_repair_names_no_issue_that_turns_out_to_be_for_members() {
+        for kind in KINDS {
+            let mut rounds = Rounds::new(kind, some(1, 2, &[]), Vec::new());
+            let n = names(kind);
+            let forge = Arc::clone(&rounds.epic.world.forge);
+            let at = |number: u32| format!("{}#{number}", n.app);
+            forge.add_issue(&at(11), "pages", "text");
+            let mut state = forge.state();
+            let issue = state.issues.get_mut(&at(11)).expect("issue");
+            (issue.members_only, issue.open) = (true, false);
+            drop(state);
+            let own = |number: u32, round: u8, more: &[&str]| {
+                group(&format!("{number} in {}", n.app), round, &[1], more)
+            };
+            let needs = "needs: 2: the reader that #11 describes";
+            let second = group(&format!("2 in {}", n.app), 1, &[2], &["changes: b.rs"]);
+            let first = own(1, 1, &["changes: a.rs", "same as: #11: the same", needs]);
+            rounds.answer(&[first, second]).expect("filed");
+            let (one, other) = (rounds.step(1, 1), rounds.step(1, 2));
+            let body = rounds.body(&one);
+            assert!(!body.contains("#11"), "{body}");
+            let blocker = other.issue.clone().expect("issue");
+            assert!(body.contains(&format!("{blocker}:\n")), "{body}");
+
+            rounds.set(&other.name, StepState::Doing);
+            rounds.again(2, some(2, 1, &[]));
+            let closes = {
+                let (forge, blocker) = (Arc::clone(&forge), blocker.clone());
+                move || {
+                    let mut state = forge.state();
+                    state.issues.get_mut(&blocker).expect("issue").members_only = true;
+                }
+            };
+            (forge.state().before).insert("parent_of".to_owned(), CallHook(Box::new(closes)));
+            let number = blocker.rsplit('#').next().expect("number");
+            let same = format!("same as: #{number}: the same");
+            let third = own(1, 2, &["changes: c.rs", &same]);
+            rounds.answer(&[third]).expect("filed");
+            assert!(!forge.state().before.contains_key("parent_of"));
+            let new = rounds.step(2, 1);
+            assert_ne!(new.name, other.name);
+            let body = rounds.body(&new);
+            assert!(!body.contains(&format!("#{number}")), "{body}");
+        }
+    }
+
     /// A finding joins a planned step that has a size: its owner does it whole, and so does
     /// that of another step of the same issue.
     #[test]
@@ -867,10 +917,11 @@ mod repair_children_tests {
 
     /// The code of the later round had the repair: the defect gets a new child, which says
     /// so, and the old step stays as it was (#10687). Of a private one only its owner
-    /// reads that.
+    /// reads that, and an issue for members is not named to others.
     #[test]
     fn a_defect_found_again_in_repaired_code_gets_a_new_child() {
-        for (kind, private) in KINDS.into_iter().flat_map(|it| [(it, false), (it, true)]) {
+        let each = |it| [(it, false, false), (it, true, false), (it, false, true)];
+        for (kind, private, is_closed) in KINDS.into_iter().flat_map(each) {
             let mut rounds = Rounds::new(kind, some(1, 1, &[]), Vec::new());
             let n = names(kind);
             let one = |round| group(&format!("1 in {}", n.app), round, &[1], &["changes: a.rs"]);
@@ -883,14 +934,22 @@ mod repair_children_tests {
             again[0].first = Some(rounds.all[0].findings[0].defect.clone());
             again[0].private = private;
             rounds.again(2, again);
+            let issue = old.issue.clone().expect("issue");
+            let mut state = rounds.epic.world.forge.state();
+            (state.issues.get_mut(&issue).expect("issue")).members_only = is_closed;
+            drop(state);
             let (next, lines) = rounds.answer(&[one(2)]).expect("filed");
             assert_eq!(next, Next::Filed);
             let new = rounds.step(2, 1);
             assert_ne!(new.name, old.name, "{lines:?}");
             assert_eq!(rounds.step(1, 1), old);
-            let issue = old.issue.expect("issue");
-            let said = format!("An earlier repair didn't hold, {issue}, by {pr}.");
             let body = rounds.body(&new);
+            if is_closed {
+                assert!(!body.contains(&issue) && !body.contains(&pr), "{body}");
+                assert!(body.contains("An earlier repair didn't hold, "), "{body}");
+                continue;
+            }
+            let said = format!("An earlier repair didn't hold, {issue}, by {pr}.");
             assert_eq!(body.contains(&said), !private, "{body}");
             let dir = rounds.epic.world.run.step_dir(&new.name).expect("folder");
             let kept = fs::read_to_string(dir.join("private-C1-R2-F1.md"));

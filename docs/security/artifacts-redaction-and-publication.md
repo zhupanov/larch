@@ -1031,7 +1031,9 @@ An issue, or the comment on an issue that is used, holds the texts of its own
 project alone. The driver's words are checked for names of the epic's other
 projects. If a repair waits for one in another project, its issue has only a
 digest of that issue's reference. It names no issue that is for the members of its
-project alone. The plan of an epic that isn't in the repair's
+project alone, or that can't be read when it is written. Words of the driver's are
+left out where they name such an issue that has a step, or that the repair is
+likened to. The plan of an epic that isn't in the repair's
 project, so of every group's epic on GitLab, calls it `Repair C1-R1-F1`, never by
 its issue's title.
 

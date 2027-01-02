@@ -46,7 +46,7 @@ use larch_core::{
     review_engine::{
         asking::Request,
         grouping::{Group, Grouping, MOST, On, Ordered, Ungrouped, combinable, order},
-        localizing::Audience,
+        localizing::{Audience, names_closed},
         subject::{Digest, Place, Severity, Unit},
     },
 };
@@ -57,6 +57,8 @@ use std::{
     time::Duration,
 };
 
+/// What stands for words of the driver's that name an issue for members alone.
+const NAMES_KEPT: &str = "The words on this name an issue that not everyone here can read.";
 const REQUEST: &str = "request.md";
 const GROUPS: &str = "groups.json";
 const PENDING: &str = "pending-";
@@ -786,7 +788,36 @@ impl<'a> Work<'a> {
         self.ungrouped(taken).await?
     }
 
-    fn repaired<'g>(
+    /// Whether `issue` is for its project's members alone, or can't be read.
+    async fn is_closed(&self, issue: &str) -> bool {
+        (self.issue(issue).await).map_or(true, |it| it.members_only)
+    }
+
+    /// `group` without the driver's words that name an issue which [`Self::is_closed`], one
+    /// that it likens the group to or that has a step. `None` where none do.
+    async fn without_closed(&self, group: &Group, table: &StateTable) -> Option<Group> {
+        let same = (group.same.iter()).map(|it| format!("{}#{}", group.project, it.number));
+        let steps = table.steps.iter().filter_map(|it| it.issue.clone());
+        let mut own = group.clone();
+        let mut is_changed = false;
+        for issue in same.chain(steps) {
+            let is_named = |text: &str| names_closed(text, &issue, &group.project);
+            if !own.texts().any(is_named) || !self.is_closed(&issue).await {
+                continue;
+            }
+            is_changed = true;
+            if is_named(&own.title) {
+                "Repair what the final review found".clone_into(&mut own.title);
+            }
+            let needs = own.needs.iter_mut().map(|it| &mut it.what);
+            for text in needs.chain([&mut own.why]).filter(|it| is_named(it)) {
+                NAMES_KEPT.clone_into(text);
+            }
+        }
+        is_changed.then_some(own)
+    }
+
+    async fn repaired<'g>(
         &self,
         epic: &'g str,
         group: &'g Group,
@@ -802,13 +833,25 @@ impl<'a> Work<'a> {
             Ok((it.clone(), finding))
         };
         let findings = group.findings.iter().map(told);
+        let findings: Vec<(Reference, &Finding)> = findings.collect::<Result<_, String>>()?;
         let table = self.run.table()?;
-        let before = |it: &Reference| (it.clone(), outlived(self.reviewed.all, it, &table));
+        let mut before = BTreeMap::new();
+        for (reference, finding) in &findings {
+            let mut all = outlived(self.reviewed.all, reference, &table);
+            // What is said of a private one stays here.
+            for one in all.iter_mut().filter(|_| !finding.private) {
+                let issue = one.split(',').next().unwrap_or_default();
+                if self.is_closed(issue).await {
+                    "one whose issue not everyone here can read".clone_into(one);
+                }
+            }
+            before.insert(reference.clone(), all);
+        }
         Ok(Repaired {
             epic,
             group,
-            findings: findings.collect::<Result<_, String>>()?,
-            outlived: group.findings.iter().map(before).collect(),
+            findings,
+            outlived: before,
             waits,
         })
     }
@@ -848,7 +891,10 @@ impl<'a> Work<'a> {
                 true,
             )?;
             let title = group.title.clone();
-            let private = self.repaired(&epic, group, Waits::default())?.is_private();
+            let private = self
+                .repaired(&epic, group, Waits::default())
+                .await?
+                .is_private();
             titles.insert(issue, Unfiled { title, private });
             names.insert(group.number, name);
         }
@@ -950,7 +996,7 @@ impl<'a> Work<'a> {
         if !self.run.moved()?.iter().any(of_repair) {
             return Ok(false);
         }
-        let repaired = self.repaired(&self.epic, group, Waits::default())?;
+        let repaired = self.repaired(&self.epic, group, Waits::default()).await?;
         let marker = self.as_written(&issue, &repaired.marker()).await?;
         let there = marked_by_run(self.forge, &issue, &marker).await;
         if !there.map_err(|why| why.to_string())? {
@@ -977,15 +1023,24 @@ impl<'a> Work<'a> {
         names: &BTreeMap<u32, String>,
     ) -> Result<Option<String>, String> {
         let epic = self.epic.clone();
-        let group = one.group;
+        let mut group = one.group;
         let table = self.run.table()?;
+        let worded;
         let mut new = NewStep {
             name: None,
             blocked_by: steps_of(&one.blocked_by, names),
             merge_after: steps_of(&one.merge_after, names),
             note: noted("", &group.findings),
         };
-        let mut repaired = self.repaired(&epic, group, waits(&new, &table))?;
+        let mut repaired = self.repaired(&epic, group, waits(&new, &table)).await?;
+        // The words on what is private stay here already.
+        if !repaired.is_private()
+            && let Some(it) = self.without_closed(group, &table).await
+        {
+            worded = it;
+            group = &worded;
+            repaired.group = group;
+        }
         let held = |step: &&Step| (repaired_by(step).iter()).any(|it| group.findings.contains(it));
         if let Some(step) = table.steps.iter().find(held) {
             let (name, issue) = (step.name.clone(), step.issue.clone());
@@ -1007,17 +1062,18 @@ impl<'a> Work<'a> {
         {
             return Ok(Some(step.clone()));
         }
-        let mut beside = self.beside(one, names, &table).await;
+        let mut beside = self.beside(group, names, &table).await;
         let mut issue = None;
         if let Some(same) = &group.same {
             let reference = format!("{}#{}", group.project, same.number);
             let step = table.sharing(&reference).first().map(|it| it.name.clone());
             match (self.usable(&group.project, &reference).await?, step) {
-                (Usable::Yes(read), Some(step)) => {
+                (Usable::Yes(_), Some(step)) => {
                     if self.join(&step, &repaired, &new, true).await? {
                         return Ok(Some(step));
                     }
-                    if !read.members_only {
+                    // As `join` read it, and not as it was before.
+                    if !self.is_closed(&reference).await {
                         beside.related = Some((reference, "it can't take this repair".to_owned()));
                     }
                     if !new.blocked_by.contains(&step) {
@@ -1098,19 +1154,19 @@ impl<'a> Work<'a> {
     /// members alone, or that can't be read.
     async fn beside(
         &self,
-        one: &Ordered<'_>,
+        group: &Group,
         names: &BTreeMap<u32, String>,
         table: &StateTable,
     ) -> Beside {
-        let all = one.group.needs.iter().filter_map(|need| {
+        let all = group.needs.iter().filter_map(|need| {
             let step = table.get(&step_of(&need.on, names)?)?;
             let issue = step.issue.clone()?;
-            let here = project_of(&issue) == Some(one.group.project.as_str());
+            let here = project_of(&issue) == Some(group.project.as_str());
             here.then(|| (issue, need.what.clone()))
         });
         let mut blocked_by = Vec::new();
         for (issue, what) in all {
-            if (self.issue(&issue).await).is_ok_and(|it| !it.members_only) {
+            if !self.is_closed(&issue).await {
                 blocked_by.push((issue, what));
             }
         }
@@ -1352,7 +1408,7 @@ impl<'a> Work<'a> {
             let title = finding.told.as_ref().map_or("", |told| told.title.as_str());
             let why = "The review found the same defect again.";
             let group = alone(title, vec![reference], why);
-            let mut repaired = self.repaired(&epic, &group, Waits::default())?;
+            let mut repaired = self.repaired(&epic, &group, Waits::default()).await?;
             // Nothing tells yet that the repair in this very step doesn't hold.
             repaired.outlived.clear();
             if self
@@ -1472,13 +1528,13 @@ impl<'a> Work<'a> {
             };
             let told = findings.into_iter().filter(|it| self.finding(it).is_some());
             let group = alone(&issue.title, told.collect(), "Another session filed it.");
-            let repaired = self.repaired(&epic, &group, waits(&new, &table))?;
+            let repaired = self.repaired(&epic, &group, waits(&new, &table)).await?;
             (self.found(&repaired, Some(there), &new, &Beside::default())).await?;
         }
         for (step, issue, waits, names) in added {
             let new = self.waiting(&issue, &waits, &self.run.table()?)?;
             let group = alone("", names, "Another session added it.");
-            let repaired = self.repaired(&epic, &group, waits)?;
+            let repaired = self.repaired(&epic, &group, waits).await?;
             self.join(&step, &repaired, &new, true).await?;
         }
         Ok(true)

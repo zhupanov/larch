@@ -45,9 +45,9 @@ const AT: &str = "at:";
 const WITHHELD: &str = "withheld:";
 
 /// The fields that name something of the caller's: a subject, a step, a check,
-/// a pull request, a project or an assignment, or an item by one of them. A name can look
-/// like a key, and a changed one names something else.
-pub(super) const NAMES: [&str; 11] = [
+/// a pull request, a project or an assignment, or an item by one of them, or a run's
+/// directory. A name can look like a key, and a changed one names something else.
+pub(super) const NAMES: [&str; 12] = [
     "subject",
     "step",
     "check",
@@ -59,6 +59,7 @@ pub(super) const NAMES: [&str; 11] = [
     "defect",
     "first",
     "pr",
+    "run",
 ];
 
 /// The fields besides [`NAMES`] that name what a repository has: its files and branches.
@@ -518,12 +519,12 @@ pub fn told_in(text: &str, subject: &str, project: &str) -> String {
         .replace(&of_run, &marked)
 }
 
-/// What the name of a run of the epic `subject` begins with in a record, and what it
-/// does where the epic has its digest.
+/// What the field with the name of a run of the epic `subject` begins with in a record as
+/// [`write`] has it, and what it does where the epic has its digest.
 fn run_names(subject: &str) -> (String, String) {
     // A later review of the epic has its number behind the name.
     let name = subject.split(',').next().unwrap_or_default();
-    let start = |name: &str| format!("\"{name}-");
+    let start = |name: &str| format!("\"run\": \"{name}-");
     (start(&run_slug(name)), start(&epic_digest(name)))
 }
 

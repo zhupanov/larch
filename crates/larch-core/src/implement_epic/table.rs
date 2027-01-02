@@ -438,8 +438,10 @@ pub fn is_change_ref(text: &str) -> bool {
 pub fn reference_parts(text: &str, separator: char) -> Option<(&str, u64)> {
     let (project, number) = text.rsplit_once(separator)?;
     let number = number.parse::<u64>().ok().filter(|number| *number > 0)?;
-    let segments: Vec<&str> = project.split('/').collect();
-    let valid = segments.len() >= 2 && segments.iter().all(|segment| is_token(segment));
+    // A repository's name can begin with a dot, as `.github` does.
+    let (owner, rest) = project.split_once('/')?;
+    let is_name = |it: &str| !matches!(it, "." | "..") && is_token(&format!("0{it}"));
+    let valid = is_token(owner) && rest.split('/').all(|it| !it.is_empty() && is_name(it));
     valid.then_some((project, number))
 }
 
@@ -1352,6 +1354,18 @@ pub(super) fn render_rows(columns: &[&str], rows: impl Iterator<Item = Vec<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A repository's name can begin with a dot, as `.github` does.
+    #[test]
+    fn an_epic_of_any_repository_has_its_digest_elsewhere() {
+        for epic in ["acme/.github#42", "acme/_docs#42", "acme/app#42"] {
+            assert_eq!(epic_mark(epic, "acme/app2"), epic_digest(epic));
+            assert_eq!(epic_mark(epic, project_of(epic).expect("project")), epic);
+        }
+        for none in ["acme/..#4", ".acme/app#4", "acme/#4", "acme#4"] {
+            assert!(!is_issue_ref(none), "{none}");
+        }
+    }
 
     fn table(rows: &[(&str, &str)]) -> StateTable {
         StateTable::new(
