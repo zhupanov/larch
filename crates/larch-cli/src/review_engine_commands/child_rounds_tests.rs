@@ -332,6 +332,7 @@ pub mod review_engine_child_rounds_tests {
     fn a_last_repair_brings_nothing_that_it_does_not_name() {
         a_last_repair_with_another_commit("before");
         a_last_repair_with_another_commit("after");
+        a_last_repair_with_another_commit("rebased");
     }
 
     fn a_last_repair_with_another_commit(stands: &str) {
@@ -348,7 +349,16 @@ pub mod review_engine_child_rounds_tests {
             panic!("{:?}", review.next(&[]));
         };
         let head = |name: &str| review.push(name).remove(0).head;
-        let (fix, unread) = if stands == "after" {
+        if stands == "rebased" {
+            // As the forge does where the landing finds the PR behind its target.
+            git(&own, &["checkout", "--quiet", "main"]);
+            commit(&own, "newer");
+            git(&own, &["checkout", "--quiet", "-B", "pr", "main"]);
+            for name in ["change", "one", "two"] {
+                commit(&own, name);
+            }
+        }
+        let (fix, unread) = if stands != "before" {
             (head("three"), head("unrelated"))
         } else {
             let unread = head("unrelated");

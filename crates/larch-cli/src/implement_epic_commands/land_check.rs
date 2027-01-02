@@ -1,8 +1,8 @@
 //! `land --check` (#9197): every check a protocol-2 landing makes on a
 //! step's PRs at their agreed heads, with nothing merged.
 //!
-//! It writes nothing, takes no lock, marks no PR ready, and changes no PR's
-//! squash setting. Each PR gets one line, in order: `mergeable - <URL>`,
+//! It writes nothing but since when protocol 3 watches a head without CI, takes no lock,
+//! marks no PR ready, and changes no PR's squash setting. Each PR gets one line, in order: `mergeable - <URL>`,
 //! `merged - <URL>` for a PR already merged, `approval <why> <URL>` when an
 //! approval that may be lifted is all that is owed, or the line the landing
 //! would act on.
@@ -13,27 +13,38 @@ use super::{
     evidence_gate::{self, When},
     gating::{ci_on, on_target_alone},
     landing::{self, patient, settle_change, settled_mergeability},
-    reviewing, round_inputs,
+    reviewing, round_inputs, write_atomic,
 };
-use larch_core::implement_epic::{
-    ci::{self, CiVerdict, Decision},
-    ci_absence::{Absence, Evidence, Expected},
-    forge::{
-        ApprovalTarget, ChangeRequest, ChangeState, Failure, ForgeKind, Gate, Kept, Mergeability,
-        RepoSettings, Requirement, Review, ReviewKind, RunForge,
+use larch_core::{
+    implement_epic::{
+        ci::{self, CiVerdict, Decision},
+        ci_absence::{Absence, Evidence, Expected},
+        forge::{
+            ApprovalTarget, ChangeRequest, ChangeState, Failure, ForgeKind, Gate, Kept,
+            Mergeability, RepoSettings, Requirement, Review, ReviewKind, RunForge,
+        },
+        identity::{StackResult, stack_change, step_prs},
+        landing::{
+            KeptSquash, Settle, admin_merge_method, check_given, kept_commit_methods,
+            kept_commit_project, kept_commit_squash_step, merge_methods,
+        },
+        protocol,
+        reviewed::Verdict,
+        scheduler::unmet,
+        settings::{MergeMethod, limits},
+        table::{Step, project_of},
+        timeline::Waited,
     },
-    identity::{StackResult, stack_change, step_prs},
-    landing::{
-        KeptSquash, Settle, admin_merge_method, check_given, kept_commit_methods,
-        kept_commit_project, kept_commit_squash_step, merge_methods,
-    },
-    reviewed::Verdict,
-    scheduler::unmet,
-    settings::{MergeMethod, limits},
-    table::{Step, project_of},
-    timeline::Waited,
+    read_optional_text,
 };
 use std::collections::{BTreeMap, BTreeSet};
+
+/// How long a call of protocol 3 watches a head without CI, before its session asks again:
+/// the host ends each of its calls after 170 s.
+const WATCH_SECONDS: i64 = 90;
+/// The file in the step's directory that says since when a head was watched, with the
+/// head's first 12 digits behind it: the target and the second.
+const WATCHED: &str = "ci-watched-";
 
 /// Check step `name` landing `prs` at `heads` under protocol 2: one line a PR.
 ///
@@ -277,6 +288,8 @@ struct Checker<'a> {
     waived: BTreeSet<String>,
     /// What showed that wait no CI.
     absence: Option<Evidence>,
+    /// When the check began.
+    began: i64,
 }
 
 impl<'a> Checker<'a> {
@@ -315,6 +328,7 @@ impl<'a> Checker<'a> {
             landing: false,
             waived: BTreeSet::new(),
             absence: None,
+            began: pace.now(),
         })
     }
 
@@ -411,6 +425,7 @@ impl<'a> Checker<'a> {
     /// GitHub head with no check itself, as long as that wait would to find no
     /// CI, and keeps in `absence` what showed it; checks that should come are
     /// missing at once. On GitLab it so watches one whose target alone shows CI.
+    /// Under protocol 3 a longer watch ends with `waiting CI`, and the next check goes on with it.
     /// A head or target that moves meanwhile ends the check. So does a check that
     /// was left to CI and isn't green there.
     async fn ci_line(
@@ -481,7 +496,8 @@ impl<'a> Checker<'a> {
             }
             // Other requirements than the gate's read, or a check: look again.
             if same(&evidence) {
-                let seconds = u64::try_from(self.pace.now() - began).unwrap_or(0);
+                let since = self.watched_since(head, &change.base, began)?;
+                let seconds = u64::try_from(self.pace.now() - since).unwrap_or(0);
                 let comes = matches!(evidence.expected, Expected::Checks(_));
                 let end = evidence.decide(seconds, privileged);
                 if let Absence::NoCi(Some(note)) = &end {
@@ -491,6 +507,9 @@ impl<'a> Checker<'a> {
                     *absence = Some(evidence);
                     break gate;
                 }
+            }
+            if self.is_in_parts()? && self.pace.now() - self.began >= WATCH_SECONDS {
+                return Ok(Some(format!("waiting CI {url}")));
             }
             self.pace.sleep(limits::CI_POLL_SECONDS).await;
         };
@@ -512,6 +531,31 @@ impl<'a> Checker<'a> {
         let left = evidence_gate::left_lost(self.forge, self.run, self.step, When::Merges(pr));
         let why = left.await.unwrap_or_else(Some);
         Ok(why.map(|why| format!("blocked {why} {url}")))
+    }
+
+    /// Whether a long watch is made in several calls.
+    fn is_in_parts(&self) -> Result<bool, String> {
+        Ok(protocol::lands_by_evidence(self.run.protocol()?))
+    }
+
+    /// Since when checks watch `head`, which has no CI, for `target`: from `began` on where
+    /// none did before.
+    fn watched_since(&self, head: &str, target: &str, began: i64) -> Result<i64, String> {
+        if !self.is_in_parts()? {
+            return Ok(began);
+        }
+        let name = format!("{WATCHED}{}", head.get(..12).unwrap_or(head));
+        let file = self.run.step_dir(&self.step.name)?.join(name);
+        let kept = read_optional_text(&file)?.unwrap_or_default();
+        let kept = kept.trim_end().rsplit_once('\t');
+        if let Some((of, since)) = kept
+            && of == target
+            && let Ok(since) = since.parse::<i64>()
+        {
+            return Ok(since.min(began));
+        }
+        write_atomic(&file, &format!("{target}\t{began}\n"))?;
+        Ok(began)
     }
 
     /// Whether a moved head is one rule 11 would take: the reviewed change,

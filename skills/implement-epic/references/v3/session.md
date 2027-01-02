@@ -110,7 +110,7 @@ A `judge` holds only what it names. Settle it, then run its `then` line: for a r
 
 ### A missing approval
 
-Only the landing lifts an approval, and only by the operator's word. Run `land --handle <handle> --step <step> --prs <PRs> --heads <heads> --check`. Only when its line for the PR is `approval <why> <PR URL>`, ask: `waiting-add --handle <handle> --kind question --holds <step> --why "<PR> owes only an approval (<why>). Lift it?" --lift <PR>`. Settle that question with `waiting-settle … --reference <q> --lift <PR>`, on its recorded answer or on a grant that covers the PR. A refusal leaves it open. A hold, or another head than the one asked about, needs a new question.
+Only the landing lifts an approval, and only by the operator's word. Run `land --handle <handle> --step <step> --prs <PRs> --heads <heads> --check`. While a line begins with `waiting CI`, CI may still come: run the same call again. Only when its line for the PR is `approval <why> <PR URL>`, ask: `waiting-add --handle <handle> --kind question --holds <step> --why "<PR> owes only an approval (<why>). Lift it?" --lift <PR>`. Settle that question with `waiting-settle … --reference <q> --lift <PR>`, on its recorded answer or on a grant that covers the PR. A refusal leaves it open. A hold, or another head than the one asked about, needs a new question.
 
 A step whose PR merged with commits that no reviewer read: `settle-merged --handle <handle> --step <step>`. The epic's final review reads them.
 

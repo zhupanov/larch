@@ -294,7 +294,7 @@ pub fn form(revisions: &[Revision], examines: bool) -> String {
         String::new()
     };
     format!(
-        "{OPEN}\nheads: {}\n### 1. <what is wrong, in one line>\n{AT} <file>:<line>, or the unmet requirement\n{OLDER} <only for a defect older than the change: how you know>\nSituation: <the input or situation>\nExpected: <what should happen>\nActual: <how the code produces the wrong result>\n{RULES} <the rules it breaks, with their files, or none>\nAssumption: <what you could not verify, or none>\nRepair: <the repair, in one line>\n{part}{READ} <each file you read completely, comma-separated>\nfindings: 1\n{CLOSE}\n",
+        "{OPEN}\nheads: {}\n### 1. <what is wrong, in one line>\n{AT} <file>:<line>, or the unmet requirement\n{OLDER} <only for a defect older than the change: how you know>\nSituation: <the input or situation>\nExpected: <what should happen>\nActual: <how the code produces the wrong result>\n{RULES} <the rules it breaks, with their files, or none>\nAssumption: <what you could not verify, or none>\nRepair: <the repair, in one line>\n{part}{READ} <path/of/each/file/you/read>, <path/of/each/that/you/did/not/read/whole> (in part)\nfindings: 1\n{CLOSE}\n",
         heads.join(",")
     )
 }
@@ -332,13 +332,13 @@ pub fn read_answer(
     let read_at = (0..body.len())
         .rev()
         .find(|at| body[*at].starts_with(READ) && !fenced.contains(at))
-        .ok_or_else(|| fault("no `read:` line names the files you read completely"))?;
+        .ok_or_else(|| fault("no `read:` line names the files you read"))?;
     let (body, read) = body.split_at(read_at);
     let read = read_list(read);
     if read.first().is_none_or(|it| is_nothing(it)) || !readable(&read).into_iter().any(is_file) {
-        return Err(fault(
-            "the `read:` line names no file, and who read nothing reviewed nothing",
-        ));
+        return Err(fault(&format!(
+            "the `read:` line names no file that was read, and who read nothing reviewed nothing. {FORM}"
+        )));
     }
     let part = (0..body.len())
         .rev()
@@ -428,92 +428,89 @@ fn words(name: &str) -> impl Iterator<Item = String> {
     name.split_whitespace().map(plain)
 }
 
-/// Whether `name` in a list of files says that there is none.
+/// Whether `name` in a list of files says that there is none, also as a count such as `0/2`.
 fn is_nothing(name: &str) -> bool {
     let first = words(name).next().unwrap_or_default();
-    ["", "none", "nothing", "n/a", "no", "0", "zero"].contains(&&*first)
+    let is_count = first.chars().all(|it| it.is_ascii_digit() || it == '/');
+    ["", "none", "nothing", "n/a", "no", "zero"].contains(&&*first)
+        || (is_count && first.split('/').next() == Some("0"))
 }
 
-/// Words by which an entry of a list of files says by themselves that one wasn't read.
-const FAILED: [&str; 8] = [
-    "unable",
-    "failed",
-    "unavailable",
-    "unreadable",
-    "inaccessible",
-    "missing",
-    "denied",
-    "unread",
-];
-/// Words by which one says it behind a `not`, `can't` or `no`.
-const UNDONE: [&str; 9] = [
-    "open",
-    "opened",
-    "read",
-    "found",
-    "exist",
-    "available",
-    "readable",
-    "accessible",
-    "such",
-];
-/// Words by which an entry says that it is about a part of what was read, or about the rest.
-const PARTLY: [&str; 9] = [
+/// How a file is named there, for who did it otherwise.
+pub(super) const FORM: &str = "Give the path of each file you read and nothing else, or `(in part)` behind one that you didn't read whole, as in `read: src/a.rs, src/b.rs (in part)`. With another note a file counts as not read";
+
+/// What may stand behind a path in a list of files, beside line numbers. Whatever else does
+/// may say that the file wasn't read, so such an entry shows nothing.
+const NOTES: [&str; 9] = [
+    "",
+    "in part",
     "whole",
-    "wholly",
     "completely",
-    "fully",
-    "full",
-    "entirely",
-    "every",
-    "rest",
-    "other",
+    "in full",
+    "deleted",
+    "escaped",
+    "not needed whole",
+    "not read whole",
 ];
 /// What has to be there for any search.
 const NEEDED: [&str; 4] = ["checkout", "clone", "repository", "worktree"];
 
-/// Whether a file's entry of these words says that it wasn't read.
-fn is_failure(words: &[String]) -> bool {
-    let is_no =
-        |it: &String| ["not", "no", "never", "cannot"].contains(&&**it) || it.ends_with("n't");
-    if words.iter().any(|it| PARTLY.contains(&&**it)) {
-        return false;
+/// Whether `rest`, which stands behind a path, leaves the file a read one.
+pub(super) fn is_note(rest: &str) -> bool {
+    let all: Vec<String> = words(rest).filter(|it| !it.is_empty()).collect();
+    let mut text = all.join(" ");
+    // So the brief of a part writes a file of it.
+    if let Some((before, change)) = text.rsplit_once("of change ")
+        && change.parse::<u32>().is_ok()
+    {
+        text = before.trim_end().to_owned();
     }
-    let denied = words.iter().skip_while(|it| !is_no(it));
-    words.iter().any(|it| FAILED.contains(&&**it))
-        || denied.skip(1).any(|it| UNDONE.contains(&&**it))
+    let lines = (text
+        .strip_prefix("lines ")
+        .or_else(|| text.strip_prefix("line ")))
+    .unwrap_or(&text);
+    let is_range = |it: char| it.is_ascii_digit() || ['-', ' ', '\u{2013}'].contains(&it);
+    NOTES.contains(&&*text)
+        || (lines.starts_with(|it| ('1'..='9').contains(&it)) && lines.chars().all(is_range))
 }
 
 fn is_path(word: &str) -> bool {
-    word.contains(['/', '.'])
+    word.contains(['/', '.']) && word.contains(char::is_alphabetic)
 }
 
-/// The entries of the list `read` that don't say that they weren't read. None where one
-/// says it of the whole checkout, and none of those behind one such as `could not open
-/// a.rs`, which goes on with them.
+/// The entries of the list `read` that may name a file. None where one speaks of the whole
+/// checkout, unless of its rest, and none from a sentence on that names a file, such as
+/// `could not open a.rs`, which may go on with the next.
 pub(super) fn readable(read: &[String]) -> Vec<&str> {
     let mut found = Vec::new();
     for name in read {
-        let all: Vec<String> = words(name).collect();
-        if !is_failure(&all) {
-            found.push(name.as_str());
-        } else if !all.iter().any(|it| is_path(it)) {
-            // A longer one is a remark on how it was read.
-            if all.len() <= 8 && all.iter().any(|it| NEEDED.contains(&&**it)) {
+        let all: Vec<String> = words(name).filter(|it| !it.is_empty()).collect();
+        let begins = all.first().is_some_and(|it| is_path(it));
+        if all.len() > 1 && !begins {
+            if all.iter().any(|it| is_path(it)) {
+                break;
+            }
+            let is_rest = all
+                .iter()
+                .find(|it| *it != "the")
+                .is_some_and(|it| it == "rest");
+            if !is_rest && all.iter().any(|it| NEEDED.contains(&&**it)) {
                 return Vec::new();
             }
-        } else if !all.first().is_some_and(|it| is_path(it)) {
-            break;
         }
+        found.push(name.as_str());
     }
     found
 }
 
-/// Whether `name` in a list of files names one: a path, or one word such as `Makefile`,
-/// which a note in brackets may follow.
+/// Whether `name` in a list of files is the path of one, or a name such as `Makefile`, with
+/// no more than a note behind it.
 fn is_file(name: &str) -> bool {
-    let own = name.split_once(" (").map_or(name, |(own, _)| own);
-    !is_nothing(name) && (words(own).count() == 1 || words(name).any(|it| is_path(&it)))
+    let name = name.trim_start_matches(['-', '*', '`', ' ']);
+    let (own, rest) = name.split_once(char::is_whitespace).unwrap_or((name, ""));
+    let own = own.trim_matches(|it: char| !it.is_alphanumeric());
+    let is_named = own.starts_with(char::is_uppercase) && own.ends_with("file");
+    !is_nothing(own) && (is_path(own) || is_named) && is_note(rest)
 }
 
 /// The files of a `read:` line and of those below it.

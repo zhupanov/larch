@@ -313,6 +313,16 @@ mod review_engine_searching_tests {
             "rules/AGENTS.md, checkout unavailable",
             "\n  unread: src/a.rs",
             "src/a.rs (unreadable), src/b.rs can't be opened",
+            "src/a.rs (unable to open; the whole checkout is unavailable)",
+            "src/a.rs (permission denied; other files unavailable)",
+            "src/a.rs (could not be read: every command failed)",
+            "src/a.rs (completely unreadable)",
+            "src/a.rs (skipped)",
+            "src/a.rs (error handling)",
+            "AGENTS.md, the whole checkout is unavailable",
+            "0/2 files (src/a.rs and src/b.rs)",
+            "0/2 files, src/a.rs, src/b.rs",
+            "0/2",
         ] {
             let why = read(
                 &generic,
@@ -320,7 +330,11 @@ mod review_engine_searching_tests {
                 &format!("result: none\nread: {none}\nfindings: 0"),
             );
             let why = why.expect_err(none);
-            assert!(why.contains("names no file"), "{none}: {why}");
+            assert!(
+                why.contains("names no file")
+                    && why.contains("as in `read: src/a.rs, src/b.rs (in part)`"),
+                "{none}: {why}"
+            );
         }
         let why = read(
             &generic,
@@ -342,7 +356,8 @@ mod review_engine_searching_tests {
             "src/not found/a.rs, src/b.rs",
             "src/a.rs (not needed whole)",
             "src/a.rs (not read whole)",
-            "src/a.rs (error handling)",
+            "src/a.rs (in part)",
+            "src/a.rs (error handling), src/b.rs",
             "src/a.rs, src/b.rs, the rest of the repository was not read",
             "Makefile (deleted)",
             "src/a.rs, CI logs unavailable, used no network",
@@ -371,10 +386,13 @@ mod review_engine_searching_tests {
             ("read: src/a.rs\nfindings: 0", "no `result: none`"),
             ("result: none\nfindings: 0", "no `read:` line"),
             ("result: none\nread:\nfindings: 0", "names no file"),
-            ("result: none\nread: a", "`findings: <count>`"),
-            ("result: none\nread: a\nfindings: 1", "differs from the 0"),
+            ("result: none\nread: a.rs", "`findings: <count>`"),
             (
-                "None found.\nread: a\nfindings: 0",
+                "result: none\nread: a.rs\nfindings: 1",
+                "differs from the 0",
+            ),
+            (
+                "None found.\nread: a.rs\nfindings: 0",
                 "before the first finding",
             ),
         ] {
@@ -412,7 +430,7 @@ mod review_engine_searching_tests {
             let told = read(&call, 0, &two.replace(from, to)).expect_err(to);
             assert!(told.contains(why), "{to}: {told}");
         }
-        let bare = "### 1. it is bad\nat: src/a.rs:1\nI don't like it.\nread: a\nfindings: 1";
+        let bare = "### 1. it is bad\nat: src/a.rs:1\nI don't like it.\nread: a.rs\nfindings: 1";
         let told = read(&call, 0, bare).expect_err("no failure");
         assert!(told.contains("finding 1 has no `Situation:`, `Expected:`, `Actual:`"));
     }
@@ -420,7 +438,7 @@ mod review_engine_searching_tests {
     /// Item 6: only a label's own stress goes, and a blank line changes nothing.
     #[test]
     fn a_findings_words_stay_as_they_were_written() {
-        let body = "### 1. a leak\n\nat: src/**/a.rs:3\n\n**older**: `2**32` was there\n\nSituation: src/**/*.rs\n**Expected:** a **strong** one\nActual: x ** 2 ** 3\nAssumption: none\nRepair: z\nread: a\nfindings: 1";
+        let body = "### 1. a leak\n\nat: src/**/a.rs:3\n\n**older**: `2**32` was there\n\nSituation: src/**/*.rs\n**Expected:** a **strong** one\nActual: x ** 2 ** 3\nAssumption: none\nRepair: z\nread: a.rs\nfindings: 1";
         let found = read(&call("epic-data"), 0, body).expect("read");
         let one = &found.findings[0];
         assert_eq!(one.at, "src/**/a.rs:3");

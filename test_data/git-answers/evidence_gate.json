@@ -7,6 +7,19 @@
         "--numstat",
         "-z",
         "-M50%",
+        "2fa5c80165b9c4c2c3d04a2f125948fc3eea2e58",
+        "8934a4f3970112755912f966983e9f70fe7d3a0b"
+      ],
+      "code": 0,
+      "stdout": ""
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
         "6944a86ddfc88f5865b717a8a0416b5cba363a8f",
         "5a84ed44bf7b8b255256dc0756b97a92d8ac507e"
       ],
@@ -105,6 +118,19 @@
       "code": 0,
       "stdout": "Merge made by the 'ort' strategy.\n c | 1 +\n 1 file changed, 1 insertion(+)\n create mode 100644 c\n",
       "left": "tree 2fa5c80165b9c4c2c3d04a2f125948fc3eea2e58\nparents 9c88e1544602a74b7d789bb2e339233a0f5957bf 936b4aeafba2e61b3b216e710ae5b44493587340\n"
+    },
+    {
+      "arguments": [
+        "merge-tree",
+        "--write-tree",
+        "--name-only",
+        "--no-messages",
+        "-z",
+        "9c88e1544602a74b7d789bb2e339233a0f5957bf",
+        "936b4aeafba2e61b3b216e710ae5b44493587340"
+      ],
+      "code": 0,
+      "stdout": "2fa5c80165b9c4c2c3d04a2f125948fc3eea2e58\u0000"
     }
   ],
   "commits": {
@@ -180,6 +206,13 @@
         "a": "100644 7b231fc2069c8c3f4908f8836535720d9b5aa135",
         "b": "100644 61780798228d17af2d34fce4cfbdf35556832472"
       }
+    }
+  },
+  "trees": {
+    "2fa5c80165b9c4c2c3d04a2f125948fc3eea2e58": {
+      "a": "100644 7b231fc2069c8c3f4908f8836535720d9b5aa135",
+      "b": "100644 61780798228d17af2d34fce4cfbdf35556832472",
+      "c": "100644 f2ad6c76f0115a6ba5b00456a849810e7ec0af20"
     }
   },
   "blobs": {

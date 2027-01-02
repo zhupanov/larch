@@ -6,6 +6,7 @@
 pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
     use super::super::{
         FakeWorkspace, World, block_on, check,
+        land_check::land_check_tests::may_lift,
         lifts_landing::lifts_landing_tests::{By, Lifting},
         names,
         phases::phases_tests,
@@ -43,7 +44,10 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
         implement_epic::{
             advance::HEADINGS,
             ci::{Check, CheckState, Conclusion},
-            forge::{ChangeState, ForgeKind, MergeResult, RunForge},
+            forge::{
+                self, ChangeState, DefaultCi, ForgeKind, MergeResult, Mergeability, ReviewKind,
+                RunForge,
+            },
             handback::{remainder::LEFT_TSV, short},
             identity::{ObjectSource, Target},
             landing::{SentAs, SentMerge},
@@ -74,7 +78,7 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
         fs,
         path::{Path, PathBuf},
         slice,
-        sync::{Arc, Mutex},
+        sync::{Arc, Mutex, atomic::Ordering},
     };
 
     const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
@@ -1487,6 +1491,64 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
             assert!(why.contains("what landed isn't proven: ") && why.contains("isn't green at"));
             TEST_DEMANDS.set(None);
         }
+    }
+
+    /// The session ends each of its calls after 170 s: a longer watch for late CI goes on in
+    /// the next, and ends with the line on which the operator is asked.
+    #[test]
+    fn a_long_watch_for_ci_is_made_in_several_calls() {
+        let step = Reviewed::new(ForgeKind::GitLab);
+        step.publish();
+        step.state(StepState::Agreed);
+        let (world, pr) = (&step.world, &step.pr);
+        let mut review = forge::Review::new(ReviewKind::Approval, "not_approved");
+        review.approvals_left = Some(1);
+        world
+            .forge
+            .script_checks(&step.project, &sha('a'), vec![Vec::new()]);
+        may_lift(world, &step.project);
+        let mut state = world.forge.state();
+        state.contents.clear();
+        let settings = state.settings.get_mut(&step.project).expect("settings");
+        settings.merge_without_checks = true;
+        state.owed.insert(pr.clone(), true);
+        let change = state.changes.get_mut(pr).expect("pr");
+        change.mergeable = Mergeability::ReviewRequired(review);
+        // Only what was pushed to the target has CI there.
+        let target = format!("{}@{}", step.project, change.base);
+        let ci = DefaultCi {
+            pipeline: "1".to_owned(),
+            ..DefaultCi::default()
+        };
+        state.default_ci.insert(target.clone(), [Some(ci)].into());
+        let other = format!("{}!99", step.project);
+        state.commit_changes.insert(target, vec![other]);
+        drop(state);
+        let began = world.pace.now();
+        let mut lines = Vec::new();
+        while world.pace.now() - began < 2_000 {
+            let asked = world.pace.now();
+            let heads = [sha('a')];
+            let checked = land_check(
+                world.dyn_forge(),
+                &world.pace,
+                &world.run,
+                "s1",
+                slice::from_ref(pr),
+                &heads,
+            );
+            lines = block_on(checked).expect("checked");
+            assert!(world.pace.now() - asked <= 120, "{lines:?}");
+            if !lines[0].starts_with("waiting CI ") {
+                break;
+            }
+            world.pace.clock().fetch_add(5, Ordering::SeqCst);
+        }
+        assert!(
+            lines[0].starts_with("approval 1 approval(s) left "),
+            "{lines:?}"
+        );
+        assert!((900..1_000).contains(&(world.pace.now() - began)));
     }
 
     /// #10719: a merge that no record tells of is settled as agreed only where such a check

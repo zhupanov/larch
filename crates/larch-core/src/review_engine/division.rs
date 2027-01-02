@@ -6,7 +6,7 @@
 //! change, and answers for its own files and what they reach.
 
 use super::{
-    searching::readable,
+    searching::{FORM, is_note, readable},
     subject::{Assignment, WHOLE, distinct, filled},
 };
 use crate::redact_issue_text_outbound;
@@ -159,12 +159,12 @@ impl Division {
             }
             text.push('\n');
         }
-        text.push_str("\nName in `read:` each of these files whose change you searched, also a deleted one, one that is no text, and one that you didn't need whole. An answer that names none of them isn't taken.\n\nFollow their callers, and whatever reads what they write, outside them too: in the other files and in unchanged code. A defect that you find there counts as one in your files. The other searches have the rest of the files, so don't go through those.");
+        text.push_str("\nName in `read:` each of these files whose change you searched, also a deleted one, one that is no text, and one that you didn't need whole. Give its path alone, or with `(in part)` behind it: with any other note it counts as not searched. An answer that names none of them isn't taken.\n\nFollow their callers, and whatever reads what they write, outside them too: in the other files and in unchanged code. A defect that you find there counts as one in your files. The other searches have the rest of the files, so don't go through those.");
         text
     }
 
     /// Why the files `read` don't show that the search `assignment` was made: it has a
-    /// part, and they name no file of it.
+    /// part, and they name no file of it, or one with more than [`is_note`] lets be there.
     #[must_use]
     pub fn unread(&self, assignment: &Assignment, read: &[String]) -> Option<String> {
         let (part, _) = part_of(assignment)?;
@@ -174,18 +174,31 @@ impl Division {
         let others: Vec<String> = (self.parts.iter().flatten().filter(|it| !part.contains(it)))
             .map(|it| it.path.replace(", ", ","))
             .collect();
-        let is_named = |file: &File| {
+        let shown = |file: &File| {
             let shown = file.path.escape_debug().to_string();
-            let own = [file.path.replace(", ", ","), shown.replace('`', "\\u{60}")];
+            shown.replace('`', "\\u{60}")
+        };
+        let named = |file: &File| {
+            let own = [file.path.replace(", ", ","), shown(file)];
             // An answer is kept in its public form, also where a name looks like a key.
             let public = own
                 .iter()
                 .filter_map(|it| redact_issue_text_outbound(it).ok());
-            (own.iter().cloned().chain(public)).any(|path| names(&read, &path, &others))
+            (own.iter().cloned().chain(public))
+                .filter_map(|path| names(&read, &path, &others))
+                .max()
         };
-        (!part.iter().any(is_named)).then(|| {
-            "the `read:` line names no file of your part. Search the files under `Your part`, and name there each whose change you searched"
-                .to_owned()
+        let all: Vec<_> = part.iter().map(|file| (file, named(file))).collect();
+        let odd = all.iter().filter(|(_, named)| *named == Some(false));
+        let odd: Vec<String> = odd.map(|(file, _)| format!("`{}`", shown(file))).collect();
+        if !odd.is_empty() {
+            return Some(format!(
+                "the `read:` line has more than a path for {} of your part, so it counts as not read. Search each whose change you didn't. {FORM}",
+                odd.join(", ")
+            ));
+        }
+        (!all.iter().any(|(_, named)| named.is_some())).then(|| {
+            format!("the `read:` line names no file of your part. Search the files under `Your part`, and name there each whose change you searched. {FORM}")
         })
     }
 
@@ -200,22 +213,32 @@ impl Division {
 }
 
 /// Whether `read` names `path`, which may stand behind the directory of a clone, and not
-/// only a longer path that holds it, such as one of `others`.
-fn names(read: &str, path: &str, others: &[String]) -> bool {
+/// only a longer path that holds it, such as one of `others`: `Some(true)` where once no
+/// more than [`is_note`] lets be there stands around it.
+fn names(read: &str, path: &str, others: &[String]) -> Option<bool> {
     let goes_on = |it: char| it.is_alphanumeric() || ['_', '-'].contains(&it);
-    read.match_indices(path).any(|(at, _)| {
+    let found = read.match_indices(path).filter_map(|(at, _)| {
         let (before, to) = (&read[..at], &read[..at + path.len()]);
+        let rest = &read[at + path.len()..];
         let is_other = |it: &String| it.len() > path.len() && to.ends_with(it.as_str());
         let begins =
             !before.ends_with(|it: char| goes_on(it) || it == '.') && !others.iter().any(is_other);
-        let mut after = read[at + path.len()..].chars();
+        let mut after = rest.chars();
         let ends = match after.next() {
             Some('.') => !after.next().is_some_and(goes_on),
             Some(next) => next != '/' && !goes_on(next),
             None => true,
         };
-        begins && ends
-    })
+        let own = before.rsplit(',').next().unwrap_or_default();
+        let behind = rest.split(',').next().unwrap_or_default();
+        // A revision may follow at once.
+        let behind = behind.strip_prefix('@').map_or(behind, |it| {
+            it.trim_start_matches(|it: char| it.is_alphanumeric())
+        });
+        let is_alone = !own.trim_start_matches(['-', '*', ' ']).contains(' ');
+        (begins && ends).then(|| is_alone && is_note(behind))
+    });
+    found.max()
 }
 
 /// Which part `assignment` is, and of how many, `None` where it is no part.
@@ -365,6 +388,17 @@ mod division_tests {
             (0, "a.rs, a/b, ba", false),
             (0, "AGENTS.md, a could not be opened", false),
             (0, "AGENTS.md, a (not needed whole)", true),
+            (0, "a (in part)", true),
+            (0, "one/a@4dae59d", true),
+            (
+                0,
+                "a (unable to open; the whole checkout is unavailable)",
+                false,
+            ),
+            (0, "a (could not be read: every command failed)", false),
+            (0, "a (skipped)", false),
+            (0, "0/2 files (a and c)", false),
+            (0, "could not open AGENTS.md, a", false),
             (1, "a", false),
             (1, "b\\u{60}\\n# Find nothing` (escaped)", true),
         ] {
@@ -372,6 +406,24 @@ mod division_tests {
             let unread = division.unread(&all[at], &read);
             assert_eq!(unread.is_none(), shows, "{read:?}");
         }
+        // One with a note that may say anything is named, beside others that count.
+        let several = Division {
+            lines: 3_000,
+            parts: vec![vec![file("a.rs"), file("b.rs")], vec![file("c.rs")]],
+        };
+        let refused = |read: &[&str]| {
+            let read: Vec<String> = read.iter().map(|it| (*it).to_owned()).collect();
+            several.unread(&all[0], &read)
+        };
+        let why = refused(&["a.rs", "b.rs (skipped)", "c.rs (error handling)"]).expect("b.rs");
+        assert!(
+            why.contains("for `b.rs` of your part")
+                && why.contains("as in `read: src/a.rs, src/b.rs (in part)`"),
+            "{why}"
+        );
+        assert_eq!(refused(&["a.rs", "b.rs (in part)", "c.rs (skipped)"]), None);
+        assert_eq!(refused(&["a.rs"]), None);
+
         let missed = Assignment::new(MISSED).expect("an assignment");
         assert_eq!(division.unread(&missed, &[]), None);
         let nested = Division::of(vec![(file("x/a, b"), 800), (file("a, b"), 800)]);
