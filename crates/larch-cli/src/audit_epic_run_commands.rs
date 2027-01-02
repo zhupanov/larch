@@ -27,8 +27,10 @@ mod transcripts;
 
 use crate::implement_epic_commands::{
     Outcome, Verb,
+    account::EpicAccount,
     binding::{EpicRefusal, Pace, epic_host, resolve_epic_argument, with_forge, with_github_forge},
     bindings, emit, id_suffix,
+    review_cli::call_environment,
     version::Identity,
     watching::price_table,
     write_atomic,
@@ -295,6 +297,14 @@ pub fn start(args: &StartArgs, suffix: impl FnMut() -> u16) -> Verb {
         read: None,
     };
     if let Err(why) = write_atomic(&claim.dir.join(RUN_FILE), &facts.render()) {
+        claim.release();
+        return Err(why);
+    }
+    let account = EpicAccount::of_audit(&claim.dir).and_then(|account| {
+        let audited = EpicAccount::of_epic(&facts.epic)?;
+        account.begin_audit(&call_environment().accounts, &audited)
+    });
+    if let Err(why) = account {
         claim.release();
         return Err(why);
     }

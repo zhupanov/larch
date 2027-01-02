@@ -1,8 +1,11 @@
 //! Choosing the entry a run uses and each vendor's account in it.
 
 use super::{
-    AccountEntry, AccountRole, AccountRoute, AccountVendor, AccountsDocument, LARCH_ACCOUNT_ENV,
+    AccountEntry, AccountKind, AccountRole, AccountRoute, AccountVendor, AccountsDocument,
+    LARCH_ACCOUNT_ENV, NO_ACCOUNTS_DOCUMENT,
 };
+use crate::hex_lower;
+use sha2::{Digest as _, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     error::Error,
@@ -55,6 +58,8 @@ pub struct VendorAccount {
 pub struct AccountDecision {
     /// The selected entry's label; `None` without configured accounts.
     pub label: Option<String>,
+    /// The selected entry's kind; `None` without configured accounts.
+    pub kind: Option<AccountKind>,
     /// The host's configuration variable for every host child: as the
     /// invoking session spells it, since a login can depend on the spelling.
     pub host_setting: Option<OsString>,
@@ -63,12 +68,39 @@ pub struct AccountDecision {
     pub document: String,
     /// The vendors of each entry of that file, by label.
     pub configured: BTreeMap<String, Vec<&'static str>>,
+    /// The kind of each classified entry of that file, by label.
+    pub kinds: BTreeMap<String, AccountKind>,
 }
 
 impl AccountDecision {
     #[must_use]
     pub const fn is_managed(&self) -> bool {
         self.label.is_some()
+    }
+
+    /// A digest of what was selected: the entry's label, its kind and each
+    /// vendor's home. A change of anything else in the operator's file leaves
+    /// it as it is.
+    #[must_use]
+    pub fn mark(&self) -> String {
+        let Some(label) = &self.label else {
+            return NO_ACCOUNTS_DOCUMENT.to_owned();
+        };
+        let kind = self.kind.map_or("", AccountKind::as_str);
+        let mut digest = Sha256::new();
+        for part in [label, kind] {
+            digest.update(part);
+            digest.update([0]);
+        }
+        for key in self.vendors.keys() {
+            if let Some(home) = self.managed_home(key) {
+                digest.update(key);
+                digest.update([0]);
+                digest.update(home.as_os_str().as_encoded_bytes());
+                digest.update([0]);
+            }
+        }
+        hex_lower(&digest.finalize())
     }
 
     #[must_use]
@@ -100,6 +132,8 @@ pub enum SelectionError {
     SelectorRequired,
     /// The selector names another entry than the invoking session's.
     SelectorConflict,
+    /// The entry is neither called private or corporate nor says which it is.
+    Unclassified,
     /// The entry's directory is missing or can't be read.
     MissingHome { vendor: &'static str },
     /// Two entries' directories are the same one.
@@ -134,6 +168,10 @@ impl fmt::Display for SelectionError {
             Self::SelectorConflict => write!(
                 formatter,
                 "{LARCH_ACCOUNT_ENV} names another account than this session's Claude configuration directory; unset one of them"
+            ),
+            Self::Unclassified => write!(
+                formatter,
+                "this account isn't marked as private or corporate, so larch signs in to nothing under it; add `type = \"private\"` or `type = \"corporate\"` to it in {FILE}"
             ),
             Self::MissingHome { vendor } => write!(
                 formatter,
@@ -180,6 +218,7 @@ pub fn select(
     }
     refuse_shared_homes(document, vendors, identify)?;
     let entry = select_entry(document, request, vendors, identify)?;
+    let kind = entry.kind.ok_or(SelectionError::Unclassified)?;
     let mut accounts = BTreeMap::new();
     for vendor in vendors {
         let key = vendor.key();
@@ -216,6 +255,7 @@ pub fn select(
     }
     Ok(AccountDecision {
         label: Some(entry.label.clone()),
+        kind: Some(kind),
         host_setting: host_setting(entry, request, vendors),
         vendors: accounts,
         document: document.identity.clone(),
@@ -223,6 +263,11 @@ pub fn select(
             .entries
             .iter()
             .map(|entry| (entry.label.clone(), entry.homes.keys().copied().collect()))
+            .collect(),
+        kinds: document
+            .entries
+            .iter()
+            .filter_map(|entry| Some((entry.label.clone(), entry.kind?)))
             .collect(),
     })
 }

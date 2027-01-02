@@ -51,19 +51,27 @@ pub fn reviewers(run: Option<&Path>, replace_account: bool) -> Verb {
         Some(read_pins(reviewers_setting(lookup))?)
     };
     let account = run.as_ref().map(EpicAccount::of).transpose()?;
-    if let Some(account) = account.as_ref().filter(|_| replace_account) {
-        account.replace(&super::review_cli::call_environment().accounts)?;
+    let accounts = &super::review_cli::call_environment().accounts;
+    let replaced = account.as_ref().filter(|_| replace_account);
+    if let Some(account) = replaced {
+        account.may_replace(accounts)?;
     }
+    // A new account is asked before the earlier one's record goes.
+    let held = account.as_ref().filter(|_| !replace_account);
     let (lines, admission) = if let Some(pins) = &pins {
-        let (probes, admission) = probe_bound(account.as_ref(), pins, &limits)?;
+        let (probes, admission) = probe_bound(held, pins, &limits)?;
         (report_lines(&probes), admission)
     } else {
         let panel = Panel::shipped()?;
-        let (probes, admission) = setups_bound(account.as_ref(), &panel.setups(), &limits)?;
+        let (probes, admission) = setups_bound(held, &panel.setups(), &limits)?;
         (panel.report(&probes), admission)
     };
+    if let Some(account) = replaced {
+        require_host(accounts, &admission)?;
+        account.replace(accounts)?;
+    }
     if let Some(account) = &account {
-        account.bind(&super::review_cli::call_environment().accounts)?;
+        account.bind(accounts)?;
         account.bind_identities(&admission)?;
     }
     if let Some(run) = run {

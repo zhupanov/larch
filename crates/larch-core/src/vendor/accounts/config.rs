@@ -1,6 +1,6 @@
 //! The `[accounts]` table of the operator's `larch.toml`.
 
-use super::{AccountRole, AccountVendor};
+use super::{AccountKind, AccountRole, AccountVendor};
 use sha2::{Digest as _, Sha256};
 use std::{
     borrow::Cow,
@@ -27,12 +27,17 @@ pub const RESERVED_DOMAINS: &[&str] = &[
 
 const ACCOUNTS: &str = "accounts";
 const HOME: &str = "home";
+/// The field that says whether an account is private or corporate.
+const KIND: &str = "type";
 const MAX_LABEL: usize = 64;
 
 /// One pairing: a label, and the home of each vendor it has.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AccountEntry {
     pub label: String,
+    /// `None` for an account nobody has classified: its name says nothing of
+    /// it, and larch doesn't guess.
+    pub kind: Option<AccountKind>,
     /// Each vendor's directory by its key, as an absolute path spelled as the
     /// operator spelled it.
     pub homes: BTreeMap<&'static str, PathBuf>,
@@ -191,9 +196,28 @@ impl Reader<'_> {
         home
     }
 
+    fn kind(&mut self, label: &str, value: &Spanned<DeValue<'_>>) -> Option<AccountKind> {
+        let start = value.span().start;
+        let kind = value.get_ref().as_str().and_then(AccountKind::named);
+        if kind.is_none() {
+            self.fault_of(
+                start,
+                format!("{KIND} must be \"private\" or \"corporate\""),
+                &[label],
+            );
+        }
+        kind
+    }
+
     fn entry(&mut self, label: &str, start: usize, table: &DeTable<'_>) -> AccountEntry {
         let mut homes = BTreeMap::new();
+        // An account of before there were types is what it is called.
+        let mut kind = AccountKind::named(label);
         for (name, value) in table {
+            if name.get_ref() == KIND {
+                kind = self.kind(label, value);
+                continue;
+            }
             let vendor = self
                 .vendors
                 .iter()
@@ -220,6 +244,7 @@ impl Reader<'_> {
         }
         AccountEntry {
             label: label.to_owned(),
+            kind,
             homes,
             line: self.line(start),
         }

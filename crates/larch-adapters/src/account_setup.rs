@@ -1418,7 +1418,8 @@ impl SetupEngine<'_> {
         if let Some(host) = host {
             for entry in &self.document()?.entries {
                 if let Some(home) = entry.homes.get(host.key()) {
-                    let text = account_launcher(self.vendors, host, home, self.user_home);
+                    let text =
+                        account_launcher(self.vendors, host, &entry.label, home, self.user_home);
                     notes.extend(launchers.write(&launcher_name(host, &entry.label), &text)?);
                 }
             }
@@ -1604,6 +1605,42 @@ impl SetupEngine<'_> {
                 "~/{LAUNCHER_DIRECTORY} is not on your PATH; run the commands there by their whole path, as {}",
                 directory.join(ACCOUNTS_LAUNCHER).display()
             ));
+        }
+        Ok(notes)
+    }
+
+    /// Write each account's launcher as this larch writes it, where an earlier
+    /// larch wrote the one that is there. Returns what the operator should
+    /// know.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the accounts or a launcher can't be read or written.
+    pub fn renew_launchers(&self) -> Result<Vec<String>, String> {
+        let mut notes = Vec::new();
+        let document = self.document()?;
+        let mut hosts = self.vendors.iter().copied();
+        let host = hosts.find(|vendor| vendor.role() == AccountRole::Host);
+        let Some(host) = host.filter(|_| !document.entries.is_empty()) else {
+            return Ok(notes);
+        };
+        let state = self.state()?;
+        let _lock = lock_evidence(&self.evidence()?)?;
+        let launchers = Launchers {
+            state: &state,
+            user_home: self.user_home,
+        };
+        for entry in &document.entries {
+            let Some(home) = entry.homes.get(host.key()) else {
+                continue;
+            };
+            let name = launcher_name(host, &entry.label);
+            let text = account_launcher(self.vendors, host, &entry.label, home, self.user_home);
+            if launchers.renew(&name, &text)? {
+                notes.push(format!(
+                    "~/{LAUNCHER_DIRECTORY}/{name} was updated: a session it starts names its account"
+                ));
+            }
         }
         Ok(notes)
     }

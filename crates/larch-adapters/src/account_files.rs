@@ -14,8 +14,9 @@ use crate::{
 use larch_core::{
     account_vendors,
     accounts::{
-        AccountRole, AccountVendor, AccountsFault, LARCH_ACCOUNT_ENV, LARCH_ACCOUNTS_DOCUMENT_ENV,
-        edit::EditFault, is_label, parse_accounts, setup::FileIdentity,
+        AccountRole, AccountVendor, AccountsFault, LARCH_ACCOUNT_ENV, LARCH_ACCOUNT_SELECTED_ENV,
+        LARCH_ACCOUNTS_DOCUMENT_ENV, edit::EditFault, is_label, parse_accounts,
+        setup::FileIdentity,
     },
     hex_lower,
 };
@@ -190,7 +191,11 @@ fn unset(vendors: &[&'static dyn AccountVendor]) -> String {
             let names = vendor.excluded_environment().iter().copied();
             names.chain(vendor.home_variable())
         })
-        .chain([LARCH_ACCOUNT_ENV, LARCH_ACCOUNTS_DOCUMENT_ENV])
+        .chain([
+            LARCH_ACCOUNT_ENV,
+            LARCH_ACCOUNT_SELECTED_ENV,
+            LARCH_ACCOUNTS_DOCUMENT_ENV,
+        ])
         .collect();
     names.sort_unstable();
     names.dedup();
@@ -224,11 +229,15 @@ if [ "$(pwd -P)" = "$(cd "$HOME" && pwd -P)" ]; then
 fi
 "#;
 
-/// The launcher that starts `host` under `home`.
+/// The launcher that starts `host` under `home`, the account `label`'s.
+///
+/// It names the account too, so that a session whose commands lose the
+/// directory is refused and not taken for the default directory's account.
 #[must_use]
 pub fn account_launcher(
     vendors: &[&'static dyn AccountVendor],
     host: &dyn AccountVendor,
+    label: &str,
     home: &Path,
     user_home: &Path,
 ) -> String {
@@ -241,7 +250,7 @@ pub fn account_launcher(
             (format!("export {name}={home}\n"), NOT_AT_HOME)
         });
     format!(
-        "#!/bin/sh\n# Written by larch. Change accounts with {ACCOUNTS_LAUNCHER}.\n{}{selected}export CLAUDE_CODE_PLUGIN_CACHE_DIR=\"$HOME/{PLUGINS}\"\n{not_at_home}exec {} \"$@\"\n",
+        "#!/bin/sh\n# Written by larch. Change accounts with {ACCOUNTS_LAUNCHER}.\n{}{selected}export {LARCH_ACCOUNT_ENV}={label}\nexport CLAUDE_CODE_PLUGIN_CACHE_DIR=\"$HOME/{PLUGINS}\"\n{not_at_home}exec {} \"$@\"\n",
         unset(vendors),
         host.executables()[0]
     )
@@ -519,6 +528,18 @@ impl Launchers<'_> {
         record.insert(name.to_owned(), new);
         self.keep(&record)?;
         Ok(None)
+    }
+
+    /// Write the launcher `name` anew, where there is one of larch's own that
+    /// says something else. Returns whether it did.
+    pub(crate) fn renew(&self, name: &str, text: &str) -> Result<bool, String> {
+        let Ok(Some(found)) = self.found(name) else {
+            return Ok(false);
+        };
+        if found == text || !is_own(self.record()?.get(name), &found) {
+            return Ok(false);
+        }
+        Ok(self.write(name, text)?.is_none())
     }
 
     /// Delete the launcher `name`, unless it was changed.

@@ -11,9 +11,9 @@ use larch_core::{
     accounts::{
         AccountCapability, AccountDecision, AccountRequest, AccountRole, AccountRoute,
         AccountVendor, AccountsDocument, AccountsFault, CLAUDE_CONFIG_DIR_ENV, CLAUDE_HOST_ENV,
-        DirectoryIdentity, LARCH_ACCOUNT_ENV, LARCH_ACCOUNTS_DOCUMENT_ENV, NO_ACCOUNTS_DOCUMENT,
-        Operator, OptionSettings, SelectionError, VendorHome, managed_launch, parse_accounts,
-        select, setup::FileIdentity,
+        DirectoryIdentity, LARCH_ACCOUNT_ENV, LARCH_ACCOUNT_SELECTED_ENV,
+        LARCH_ACCOUNTS_DOCUMENT_ENV, NO_ACCOUNTS_DOCUMENT, Operator, OptionSettings,
+        SelectionError, VendorHome, managed_launch, parse_accounts, select, setup::FileIdentity,
     },
     codex_env_auth_from_key, env as env_names, external_auth_verdict, hex_lower, is_executable,
 };
@@ -39,12 +39,8 @@ const CREDENTIAL_LIMIT: u64 = 1024 * 1024;
 /// What this process decided by each operator's file.
 static ADMITTED: Mutex<BTreeMap<PathBuf, Admitted>> = Mutex::new(BTreeMap::new());
 
-/// The one version of an operator's file this process uses, and the decision
-/// it made from that for each request.
-struct Admitted {
-    document: String,
-    decisions: Vec<(AccountRequest, AccountDecision)>,
-}
+/// The decision this process made for each request.
+type Admitted = Vec<(AccountRequest, AccountDecision)>;
 
 /// Why this process has no account decision. Its text names no label, so that
 /// a log or a brief may hold it.
@@ -85,20 +81,40 @@ pub struct AccountContext<'a> {
 ///
 /// Returns why no account can be selected; the caller must not launch.
 pub fn decide(context: AccountContext<'_>) -> Result<AccountDecision, AccountError> {
-    choose(context, &carried_document(context)?, &request_of(context))
+    carried(context, &request_of(context))
 }
 
-/// The operator's file, when it is the version this command was given.
+/// The decision for `request`, when it is the one this command was given.
+fn carried(
+    context: AccountContext<'_>,
+    request: &AccountRequest,
+) -> Result<AccountDecision, AccountError> {
+    let document = carried_document(context)?;
+    let decision = choose(context, &document, request)?;
+    match carried_mark(context) {
+        Some(mark) if mark != *decision.mark() => Err(changed_account()),
+        _ => Ok(decision),
+    }
+}
+
+fn carried_mark(context: AccountContext<'_>) -> Option<OsString> {
+    (context.variable)(LARCH_ACCOUNT_SELECTED_ENV).filter(|mark| !mark.is_empty())
+}
+
+/// The operator's file. An earlier larch gives no mark of the account, only the
+/// version of the whole file, which it has to be then.
 fn carried_document(context: AccountContext<'_>) -> Result<AccountsDocument, AccountError> {
     // A relative home would let the working directory supply the file.
     if !context.user_home.is_absolute() {
         return Err(no_home());
     }
     let document = read_document(context)?;
-    if (context.variable)(LARCH_ACCOUNTS_DOCUMENT_ENV).is_some_and(|carried| {
-        !carried.is_empty() && carried != carried_identity(&document.identity)
-    }) {
-        return Err(changed_file());
+    if carried_mark(context).is_none()
+        && (context.variable)(LARCH_ACCOUNTS_DOCUMENT_ENV).is_some_and(|carried| {
+            !carried.is_empty() && carried != carried_identity(&document.identity)
+        })
+    {
+        return Err(changed_account());
     }
     Ok(document)
 }
@@ -153,20 +169,22 @@ const fn carried_identity(identity: &str) -> &str {
     }
 }
 
-fn changed_file() -> AccountError {
+fn changed_account() -> AccountError {
     AccountError::File(
-        "the file changed after this command began to use it; start the command again".to_owned(),
+        "this account changed after this command began to use it; start the command again"
+            .to_owned(),
     )
 }
 
 /// The decision for this process, with `user_home` as the operator's home.
 ///
-/// A decision is made once and kept. A later version of the operator's file is
-/// refused, so what was admitted is what is launched and billed.
+/// A later version of the operator's file that changes the account is refused,
+/// so what was admitted is what is launched and billed. Any other change of the
+/// file is none of this process's.
 ///
 /// # Errors
 ///
-/// As [`decide`], or when the file changed since the first decision.
+/// As [`decide`], or when the account changed since the first decision.
 pub fn account_decision(user_home: &Path) -> Result<AccountDecision, AccountError> {
     decide_once(AccountContext {
         vendors: &account_vendors(),
@@ -181,28 +199,28 @@ pub fn account_decision(user_home: &Path) -> Result<AccountDecision, AccountErro
 ///
 /// As [`account_decision`].
 pub fn decide_once(context: AccountContext<'_>) -> Result<AccountDecision, AccountError> {
-    let document = carried_document(context)?;
     let request = request_of(context);
+    let decision = carried(context, &request)?;
     let mut admitted = ADMITTED.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(earlier) = admitted.get(context.user_home) {
-        if earlier.document != document.identity {
-            return Err(changed_file());
-        }
-        if let Some((_, decision)) = earlier.decisions.iter().find(|(made, _)| *made == request) {
-            return Ok(decision.clone());
-        }
+    let made = admitted.entry(context.user_home.to_path_buf()).or_default();
+    let earlier = made.iter().find(|(asked, _)| *asked == request);
+    let earlier = earlier.map(|(_, decision)| decision.clone());
+    if earlier.is_none() {
+        made.push((request, decision.clone()));
     }
-    let decision = choose(context, &document, &request)?;
-    admitted
-        .entry(context.user_home.to_path_buf())
-        .or_insert_with(|| Admitted {
-            document: document.identity,
-            decisions: Vec::new(),
-        })
-        .decisions
-        .push((request, decision.clone()));
     drop(admitted);
-    Ok(decision)
+    let Some(earlier) = earlier else {
+        return Ok(decision);
+    };
+    if earlier.mark() != decision.mark() {
+        return Err(changed_account());
+    }
+    Ok(if decision.is_managed() {
+        decision
+    } else {
+        // How an ordinary login signs in is told once.
+        earlier
+    })
 }
 
 /// The decision for this process under its own `HOME`.
@@ -621,8 +639,8 @@ fn nested_environment(request: &ProcessRequest) -> Result<Vec<(&'static str, OsS
             .map(|value| (name, value))
     })
     .collect();
-    // Name the entry and the version of the file, so that a child that loses
-    // a setting or reads another version refuses to run instead of selecting
+    // Name the entry and what was selected, so that a child that loses a
+    // setting or reads another pairing refuses to run instead of selecting
     // another account.
     let decision = match process_account_decision() {
         Ok(decision) => decision,
@@ -637,6 +655,7 @@ fn nested_environment(request: &ProcessRequest) -> Result<Vec<(&'static str, OsS
     };
     let document = carried_identity(&decision.document);
     set.push((LARCH_ACCOUNTS_DOCUMENT_ENV, document.into()));
+    set.push((LARCH_ACCOUNT_SELECTED_ENV, decision.mark().into()));
     if let Some(label) = decision.label {
         set.retain(|(name, _)| *name != LARCH_ACCOUNT_ENV);
         set.push((LARCH_ACCOUNT_ENV, label.into()));

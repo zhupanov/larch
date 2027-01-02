@@ -10,6 +10,7 @@
 mod config;
 pub mod edit;
 mod health;
+mod kind;
 mod selection;
 pub mod setup;
 pub mod signin;
@@ -22,6 +23,7 @@ pub use config::{
 pub use health::{
     AccountHealth, AccountIdentity, AccountReading, LOGIN_EXPIRY_WARNING, UNCONFIRMED, judge,
 };
+pub use kind::AccountKind;
 pub use selection::{
     AccountDecision, AccountRequest, DirectoryIdentity, SelectionError, VendorAccount, VendorHome,
     select,
@@ -39,10 +41,13 @@ use std::{
 pub const LARCH_ACCOUNT_ENV: &str = "LARCH_ACCOUNT";
 /// Claude Code's configuration directory.
 pub const CLAUDE_CONFIG_DIR_ENV: &str = "CLAUDE_CONFIG_DIR";
-/// Carries the identity of the operator's file into nested larch commands, so
-/// that one run never decides by two versions of it.
+/// Carries [`AccountDecision::mark`] into nested larch commands, so that one
+/// run never uses two versions of its account.
+pub const LARCH_ACCOUNT_SELECTED_ENV: &str = "LARCH_ACCOUNT_SELECTED";
+/// Carries the identity of the operator's whole file into a nested larch of
+/// before there was [`LARCH_ACCOUNT_SELECTED_ENV`].
 pub const LARCH_ACCOUNTS_DOCUMENT_ENV: &str = "LARCH_ACCOUNTS_DOCUMENT";
-/// Its value where the operator has no file.
+/// The value of both where the operator has no file or no account.
 pub const NO_ACCOUNTS_DOCUMENT: &str = "none";
 /// Set by Claude Code in every command it runs.
 pub const CLAUDE_HOST_ENV: &str = "CLAUDECODE";

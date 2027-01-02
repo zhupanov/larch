@@ -8587,6 +8587,7 @@ pub(super) mod review_cli_tests {
         let config = home.join(".config/larch/larch.toml");
         let paired = fs::read_to_string(&config).expect("accounts");
         let state = home.join(".local/state/larch");
+        fs::create_dir(home.join("moved")).expect("directory");
         let replacement = lock_accounts(&state).expect("the replacement's");
         std::thread::scope(|scope| {
             scope.spawn(|| {
@@ -8618,7 +8619,7 @@ pub(super) mod review_cli_tests {
         fs::create_dir_all(home.join("other")).expect("directory");
         fs::write(
             &config,
-            format!("{accounts}[accounts.home]\nclaude = \"~/other\"\n"),
+            format!("{accounts}[accounts.home]\ntype = \"private\"\nclaude = \"~/other\"\n"),
         )
         .expect("accounts");
         fs::write(home.join("who"), "ada@example.com").expect("who");
@@ -8926,7 +8927,7 @@ pub(super) mod review_cli_tests {
         }
         fs::write(
             root.join(".config/larch/larch.toml"),
-            "[accounts.work]\nclaude = \"~/claude\"\ncodex = { home = \"~/codex\" }\n",
+            "[accounts.work]\ntype = \"private\"\nclaude = \"~/claude\"\ncodex = { home = \"~/codex\" }\n",
         )
         .expect("accounts");
         // Only looked for: a changed file makes its login a question again.

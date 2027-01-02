@@ -177,7 +177,8 @@ fn a_renamed_label_keeps_its_logins() {
     let report = inspect_by(&renamed, vendor, &evidence, Some(&user(1)));
     assert!(report.is_usable(), "{report:?}");
     let kept = fs::read_to_string(&evidence).expect("evidence");
-    assert!(kept.contains("home") && !kept.contains("one"), "{kept}");
+    // The earlier name's stays, which another command's file may still have.
+    assert!(kept.contains("home") && kept.contains("one"), "{kept}");
 }
 
 fn user(id: u32) -> String {

@@ -138,6 +138,16 @@ fn operator() -> tempfile::TempDir {
 
 /// Run this file's `test`, in a process with an environment of its own, as an unattended larch process of `label`.
 fn under(root: &Path, label: &str, test: &str) -> std::process::Child {
+    under_with(root, label, test, [])
+}
+
+/// [`under`], with more `variables`.
+fn under_with<'a>(
+    root: &Path,
+    label: &str,
+    test: &str,
+    variables: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> std::process::Child {
     let mut command = Command::new(env::current_exe().expect("test"));
     for name in ["CLAUDECODE", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_STATE_HOME"] {
         command.env_remove(name);
@@ -152,6 +162,7 @@ fn under(root: &Path, label: &str, test: &str) -> std::process::Child {
         .env("PATH", format!("{}:/usr/bin:/bin", root.join("bin").display()))
         .env("LARCH_ACCOUNT", label)
         .env(ROOT, root)
+        .envs(variables)
         .spawn()
         .expect("the test")
 }
@@ -332,6 +343,13 @@ async fn an_updated_cursor_is_checked_again_and_one_without_the_store_never_call
         .expect_err("an answer that proves nothing");
 }
 
+/// How `vendor` was among the logins [`asked`].
+fn asked_of(root: &Path, vendor: &str) -> Vec<String> {
+    let mut asked = asked(root);
+    asked.retain(|name| name == vendor);
+    asked
+}
+
 /// The logins asked since the last look.
 fn asked(root: &Path) -> Vec<String> {
     let file = root.join("tmp/asked");
@@ -364,7 +382,7 @@ async fn a_launch_asks_a_changed_login_once_and_another_users_never_starts() {
     for _ in 0..3 {
         said(VendorProgram::Codex, &["exec", "-"]).await;
     }
-    assert_eq!(asked(&root), ["codex"]);
+    assert_eq!(asked_of(&root, "codex"), ["codex"]);
     sign_in("bob");
     for _ in 0..2 {
         let error = launch(VendorProgram::Codex, &["exec", "-"])
@@ -376,15 +394,61 @@ async fn a_launch_asks_a_changed_login_once_and_another_users_never_starts() {
     }
     sign_in("ada");
     said(VendorProgram::Codex, &["exec", "-"]).await;
-    asked(&root);
+    asked_of(&root, "codex");
+    // Who was confirmed is lost, so an earlier confirmation proves nothing.
+    fs::remove_file(root.join(".local/state/larch/accounts.json")).expect("evidence");
+    said(VendorProgram::Codex, &["exec", "-"]).await;
+    assert_eq!(asked_of(&root, "codex"), ["codex"]);
 
     // No file shows Claude's login, so it is asked each time.
+    asked(&root);
     said(VendorProgram::Claude, &["-p"]).await;
     fs::write(root.join("private/claude/who"), "bob").expect("who");
     launch(VendorProgram::Claude, &["-p"])
         .await
         .expect_err("another user");
     assert_eq!(asked(&root), ["claude", "claude"]);
+}
+
+/// A session can be signed in anew as someone else, which no file shows. Its
+/// account's other vendors are not used beside that login.
+#[tokio::test]
+async fn another_vendor_is_never_used_beside_a_host_signed_in_as_someone_else() {
+    const HERE: &str = "another_vendor_is_never_used_beside_a_host_signed_in_as_someone_else";
+    let Some(root) = inside() else {
+        for session in [false, true] {
+            let home = operator();
+            let claude = home.path().join("private/claude");
+            let session = session.then_some(("CLAUDECODE", "1"));
+            let directory = session.map(|_| ("CLAUDE_CONFIG_DIR", claude.to_str().expect("text")));
+            passes(under_with(home.path(), "private", HERE, session.into_iter().chain(directory)));
+        }
+        return;
+    };
+    let host = |answer: &str| executable(&root.join("bin/claude"), &format!("#!/bin/sh\necho claude >> \"$TMPDIR/asked\"\n{answer}\n"));
+    let refused = async || {
+        let launched = launch(VendorProgram::Codex, &["exec", "-"]).await;
+        launched.err().map(|error| error.to_string())
+    };
+    fs::write(root.join("private/codex/who"), "ada").expect("who");
+    fs::write(root.join("private/claude/who"), "ada").expect("who");
+    assert_eq!(refused().await, None);
+    asked(&root);
+    fs::write(root.join("private/claude/who"), "bob").expect("who");
+    let error = refused().await.expect("another user");
+    assert!(error.contains("account claude identity-mismatch"), "{error}");
+    assert!(!error.contains("bob"), "{error}");
+    assert_eq!(asked(&root), ["claude"], "Codex is not even asked");
+
+    // One unreadable answer is asked again, a second one refuses.
+    host("exit 1");
+    let error = refused().await.expect("no answer");
+    assert!(error.contains("account claude "), "{error}");
+    assert_eq!(asked(&root), ["claude", "claude"]);
+
+    // Something signs a session in that says no one is.
+    host("echo '{\"loggedIn\":false}'");
+    assert_eq!(refused().await.is_some(), env::var_os("CLAUDECODE").is_some());
 }
 
 /// A login replaced after the vendor said who it is, and before the command
@@ -406,7 +470,7 @@ mv "$CODEX_HOME/new.json" "$CODEX_HOME/auth.json"
     // The same user's login, renewed once by the question itself.
     meanwhile(&format!("rm \"$TMPDIR/meanwhile\"\n{renew}"));
     said(VendorProgram::Codex, &["exec", "-"]).await;
-    assert_eq!(asked(&root), ["codex", "codex"]);
+    assert_eq!(asked_of(&root, "codex"), ["codex", "codex"]);
 
     meanwhile(&format!("rm \"$TMPDIR/meanwhile\"\necho bob > \"$CODEX_HOME/who\"\n{renew}"));
     let error = launch(VendorProgram::Codex, &["exec", "-"])
@@ -414,7 +478,7 @@ mv "$CODEX_HOME/new.json" "$CODEX_HOME/auth.json"
         .expect_err("another user")
         .to_string();
     assert!(error.contains("codex identity-mismatch"), "{error}");
-    assert_eq!(asked(&root), ["codex", "codex"]);
+    assert_eq!(asked_of(&root, "codex"), ["codex", "codex"]);
 
     fs::write(codex.join("who"), "ada").expect("who");
     meanwhile(renew);

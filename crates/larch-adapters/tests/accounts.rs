@@ -4,7 +4,7 @@
 use larch_adapters::accounts::{AccountContext, decide, host_directory, prepare_vendor};
 use larch_core::{
     account_vendors,
-    accounts::{AccountRoute, AccountVendor, parse_accounts},
+    accounts::{AccountKind, AccountRoute, AccountVendor, parse_accounts},
 };
 use larch_test_support::Invented;
 use std::{
@@ -213,6 +213,48 @@ fn a_selection_that_does_not_fit_is_refused_and_picks_nothing() {
     );
 }
 
+/// Accounts of any name and number, of which each says whether it is private or
+/// corporate. The two names of before there were types say it themselves.
+#[test]
+fn an_account_is_private_or_corporate_or_signs_in_to_nothing() {
+    let (own, work) = (AccountKind::Private, AccountKind::Corporate);
+    let entry = |label: &str, kind: &str, directory: &str| {
+        format!("[accounts.{label}]\n{kind}\nclaude = \"~/{directory}/claude\"\ncodex = {{ home = \"~/{directory}/codex\" }}\n")
+    };
+    let under = |file: &str| {
+        let mut world = World::new();
+        world.configure(file);
+        world.under_claude("private/claude");
+        let kind = world.run(|context| decide(context).map(|decision| decision.kind));
+        let launched = world.launch("codex", &["exec"], &[]).is_ok();
+        (kind.map_err(|error| error.to_string()), launched)
+    };
+    for (label, kind, is) in [
+        ("private", "", own),
+        ("corporate", "", work),
+        ("a2", "type = \"private\"", own),
+        ("b-2", "type = \"corporate\"", work),
+        ("private", "type = \"corporate\"", work),
+    ] {
+        assert_eq!(under(&entry(label, kind, "private")), (Ok(Some(is)), true), "{label}");
+    }
+    for (label, kind, words) in [
+        ("work", "", "marked as private or corporate"),
+        ("Private", "", "marked as private or corporate"),
+        ("private-2", "", "marked as private or corporate"),
+        ("a", "type = \"mine\"", "line 2: type must be \"private\" or \"corporate\""),
+        ("a", "type = 1", "line 2: type must be"),
+    ] {
+        let (kind, launched) = under(&entry(label, kind, "private"));
+        let why = kind.expect_err(label);
+        assert!(why.contains(words), "{label}: {why}");
+        assert!(!launched, "{label}");
+    }
+    // One that no one classified stops none of the others.
+    let two = entry("a", "type = \"private\"", "private") + &entry("b", "", "corporate");
+    assert_eq!(under(&two), (Ok(Some(own)), true));
+}
+
 #[test]
 fn only_the_operators_own_text_names_labels_and_unknown_keys() {
     let entry = "[accounts.odd]\nclaude = \"~/x\"\n";
@@ -279,6 +321,22 @@ fn a_nested_command_refuses_another_version_of_the_file() {
     ));
     let error = world.launch("codex", &["exec"], &[]).expect_err("changed");
     assert!(error.contains("changed after this command"), "{error}");
+
+    // By the mark, only a change of its own account is one.
+    let mark = world.run(|context| {
+        let variable = |name: &str| (context.variable)(name).filter(|_| name != "LARCH_ACCOUNTS_DOCUMENT");
+        decide(AccountContext { variable: &variable, ..context }).expect("decision").mark()
+    });
+    world.set("LARCH_ACCOUNT_SELECTED", mark);
+    let now = fs::read_to_string(&file).expect("file");
+    world.configure(&format!("{now}[accounts.new]\ntype = \"private\"\nclaude = \"~/new\"\n"));
+    world.launch("codex", &["exec"], &[]).expect("another account's change");
+    world.configure(&paired);
+    let error = world.launch("codex", &["exec"], &[]).expect_err("its own");
+    assert!(error.contains("changed after this command"), "{error}");
+    world.configure(&now.replacen("[accounts.private]\n", "[accounts.private]\ntype = \"corporate\"\n", 1));
+    world.launch("codex", &["exec"], &[]).expect_err("the other type");
+    world.set("LARCH_ACCOUNT_SELECTED", "");
     world.set("LARCH_ACCOUNTS_DOCUMENT", "none");
     world.label().expect_err("accounts where there were none");
 }

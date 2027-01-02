@@ -906,6 +906,31 @@ exec claude "$@"
     assert_eq!(world.read(corporate), "");
 }
 
+/// A launcher names its account. An upgrade puts the name into those of an
+/// earlier larch, and into no other file.
+#[test]
+fn an_upgrade_has_each_launcher_name_its_account() {
+    let world = set_up(Interface::Terminal);
+    let renew = || world.with(Interface::Terminal, |engine| engine.renew_launchers().expect("renewed"));
+    assert_eq!(renew(), Vec::<String>::new());
+    let record = ".local/state/larch/account-launchers.json";
+    let digest = |text: &str| larch_core::hex_lower(&Sha256::digest(text));
+    for label in ["corporate", "private"] {
+        let name = format!(".local/bin/claude-{label}");
+        let written = world.read(&name);
+        let line = format!("export LARCH_ACCOUNT={label}\n");
+        assert!(written.contains(&line), "{written}");
+        let earlier = written.replace(&line, "");
+        world.write(&name, &earlier);
+        assert_eq!(renew(), Vec::<String>::new(), "it was edited");
+        assert_eq!(world.read(&name), earlier);
+        let recorded = world.read(record).replace(&digest(&written), &digest(&earlier));
+        world.write(record, &recorded);
+        assert_eq!(renew().len(), 1);
+        assert_eq!(world.read(&name), written);
+    }
+}
+
 /// Codex and Cursor go through what differs in them: the proof of Cursor's
 /// store, their credential files and their own fields of the file.
 #[test]
@@ -1346,7 +1371,7 @@ fn unconfirmed_account() -> World {
     let world = World::new();
     world.write(
         ".config/larch/larch.toml",
-        "[accounts.work]\nclaude = \"~/.claude\"\ninvented = { home = \"~/.invented-work\" }\n",
+        "[accounts.work]\ntype = \"corporate\"\nclaude = \"~/.claude\"\ninvented = { home = \"~/.invented-work\" }\n",
     );
     world.write(".claude/who", "me");
     world.write(".invented-work/who", "me");
