@@ -23,7 +23,7 @@ use larch_core::{
 };
 use serde_json::json;
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     fmt::Write as _,
     fs,
     os::unix::fs::PermissionsExt as _,
@@ -38,6 +38,12 @@ const SYSTEM_PATH: [&str; 2] = ["/usr/bin", "/bin"];
 /// The programs a call may find on the fake `PATH`. A file there starts
 /// nothing: a call that did start it would fail.
 const PROGRAMS: [&str; 2] = ["codex", "claude"];
+
+/// What the installed Cursor prints on its error output beside each good answer.
+const CURSOR_SAYS: &str = "Could not undo an interrupted switch to the Grok Build CLI. The Cursor CLI build was not found. Reinstall it with: curl https://cursor.com/install -fsS | bash\n";
+
+/// The model that Cursor has.
+pub const ALTERNATE: &str = "gpt-6.3-astra-medium";
 
 /// Who searches what changed since a child's first round, at the same time as Codex
 /// checks the repairs: it finds nothing without a script.
@@ -75,6 +81,10 @@ struct Told {
     answers: Option<Answers>,
     scripts: BTreeMap<String, VecDeque<Scripted>>,
     modes: BTreeMap<String, Mode>,
+    /// Codex is at its usage limit, and Cursor says what it was to say.
+    limited: bool,
+    /// Who no longer lists the model of its role.
+    unlisted: BTreeSet<String>,
     /// How many texts `Call::Says` gave.
     said: usize,
     calls: Vec<String>,
@@ -112,27 +122,52 @@ impl FakePanel {
         }
         let told = Arc::new(Mutex::new(Told::default()));
         let programs = Answered::default();
-        for program in PROGRAMS {
-            for name in SYSTEM_PATH {
-                assert!(
-                    !Path::new(name).join(program).exists(),
-                    "a real {program} is reachable in {name}"
-                );
-            }
-            let path = root.join("bin").join(program);
-            fs::write(&path, "").expect("fake program");
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("fake mode");
-            let told = told.clone();
-            programs.answer(program, move |called| {
-                let reply = answer(&mut told.lock().expect("told"), program, &called);
-                async move { reply }
-            });
-        }
-        Self {
+        let panel = Self {
             root: root.to_path_buf(),
             told,
             programs: Arc::new(programs),
+        };
+        for program in PROGRAMS {
+            panel.install(program);
         }
+        panel
+    }
+
+    pub fn install(&self, program: &'static str) {
+        for name in SYSTEM_PATH {
+            assert!(
+                !Path::new(name).join(program).exists(),
+                "a real {program} is reachable in {name}"
+            );
+        }
+        let path = self.dir("bin").join(program);
+        fs::write(&path, "").expect("fake program");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("fake mode");
+        let told = self.told.clone();
+        self.programs.answer(program, move |called| {
+            let mut reply = answer(&mut told.lock().expect("told"), program, &called);
+            if program == "cursor" {
+                reply.stderr.insert_str(0, CURSOR_SAYS);
+            }
+            async move { reply }
+        });
+    }
+
+    /// Codex is at its usage limit from now on, or no more. Cursor is installed, and
+    /// each of its review calls goes by the script of `codex`.
+    pub fn limit_codex(&self, limited: bool) {
+        self.install("cursor");
+        self.told().limited = limited;
+    }
+
+    /// `program` is gone from `PATH`.
+    pub fn remove(&self, program: &str) {
+        fs::remove_file(self.dir("bin").join(program)).expect("it was there");
+    }
+
+    /// The account of `program` has its model no more.
+    pub fn unlist(&self, program: &str) {
+        self.told().unlisted.insert(program.to_owned());
     }
 
     /// What answers for the panel's programs.
@@ -318,8 +353,12 @@ fn answer(told: &mut Told, program: &str, called: &Called) -> Reply {
         },
         ("codex", ["login", "status"]) => Reply::says("Logged in using ChatGPT\n"),
         ("codex", ["debug", "models"]) => {
-            let models: Vec<_> = models(program)
-                .into_iter()
+            let listed = if told.unlisted.contains(program) {
+                vec!["gpt-5.5".to_owned()]
+            } else {
+                models(program)
+            };
+            let models: Vec<_> = (listed.into_iter())
                 .map(|slug| json!({ "slug": slug }))
                 .collect();
             Reply::says(format!("{}\n", json!({ "models": models })))
@@ -331,6 +370,17 @@ fn answer(told: &mut Told, program: &str, called: &Called) -> Reply {
         ("claude", ["auth", "status"]) => {
             Reply::says("{\"loggedIn\": true, \"authMethod\": \"claude.ai\"}\n")
         }
+        ("cursor", ["agent", "status"]) if out => Reply::exits(1, "Not logged in"),
+        ("cursor", ["agent", "status"]) => Reply::says("Logged in as a@b.c\n"),
+        ("cursor", ["agent", "models"]) => {
+            let is_there = !told.unlisted.contains(program);
+            let own = if is_there { ALTERNATE } else { "composer-2.5" };
+            Reply::says(format!("Available models\n{own} - A Model\n"))
+        }
+        ("cursor", ["agent", "create-chat"]) => Reply::says(format!(
+            "3c2b1a0f-9e8d-4c7b-a6f5-{:012}\n",
+            next(told, "chat")
+        )),
         _ => review(told, program, called),
     }
 }
@@ -378,7 +428,19 @@ fn review(told: &mut Told, program: &str, called: &Called) -> Reply {
     markers_agree(called, &stage);
     let brief = fs::read_to_string(Path::new(&stage).join("brief.md")).unwrap_or_default();
     let is_late = brief.contains("You search only what changed since");
-    let script = if is_late { LATE } else { program };
+    if program == "codex" && told.limited {
+        told.reads.push(format!("codex limit {stage}"));
+        return Reply::exits(1, "ERROR: You've hit your usage limit. Try again later.");
+    }
+    if program == "cursor" {
+        assert!(!told.limited || after(arguments, "--mode") == Some("ask"));
+        assert_eq!(after(arguments, "--model"), Some(ALTERNATE));
+    }
+    let script = match program {
+        _ if is_late => LATE,
+        "cursor" => "codex",
+        _ => program,
+    };
     let scripted = told
         .scripts
         .get(script)
@@ -399,8 +461,9 @@ fn review(told: &mut Told, program: &str, called: &Called) -> Reply {
     } else {
         after(arguments, "--resume")
     };
+    let who = if is_late { LATE } else { program };
     told.reads.push(format!(
-        "{script} {} {} {stage}",
+        "{who} {} {} {stage}",
         resumed.unwrap_or("new"),
         step.name
     ));
@@ -421,17 +484,7 @@ fn review(told: &mut Told, program: &str, called: &Called) -> Reply {
         }
         (Does::Answer(None) | Does::Lose, _) => in_form(&stage),
     };
-    let id = resumed.map_or_else(
-        || {
-            let session = match program {
-                "codex" => "0199a213-81c0-7800-8aa1-",
-                "sonnet" => "5e4d3c2b-1a0f-4e9d-8c7b-",
-                _ => "4d3c2b1a-0f9e-4d8c-a7b6-",
-            };
-            format!("{session}{:012}", next(told, program))
-        },
-        str::to_owned,
-    );
+    let id = resumed.map_or_else(|| new_session(told, program), str::to_owned);
     let answer = whole.unwrap_or_else(|| marked(&stage, body));
     if program == "codex" {
         // A thread's usage is its running total: one turn's more at each call.
@@ -449,6 +502,9 @@ fn review(told: &mut Told, program: &str, called: &Called) -> Reply {
             json!({"type": "turn.completed", "usage": usage}),
         ));
     }
+    if program == "cursor" {
+        return cursor_says(&answer, &id);
+    }
     let (input, output) = if sonnet { (40, 10) } else { (50, 20) };
     let result = json!({
         "type": "result",
@@ -457,6 +513,38 @@ fn review(told: &mut Told, program: &str, called: &Called) -> Reply {
         "result": answer,
         "session_id": id,
         "usage": {"input_tokens": input, "output_tokens": output},
+    });
+    Reply::says(format!("{result}\n"))
+}
+
+/// The id of `program`'s next session.
+fn new_session(told: &mut Told, program: &str) -> String {
+    let session = match program {
+        "codex" => "0199a213-81c0-7800-8aa1-",
+        "sonnet" => "5e4d3c2b-1a0f-4e9d-8c7b-",
+        _ => "4d3c2b1a-0f9e-4d8c-a7b6-",
+    };
+    format!("{session}{:012}", next(told, program))
+}
+
+/// The result of a Cursor call, as the installed one gives it.
+fn cursor_says(answer: &str, id: &str) -> Reply {
+    let usage = json!({
+        "inputTokens": 9,
+        "outputTokens": 149,
+        "cacheReadTokens": 27880,
+        "cacheWriteTokens": 14434,
+    });
+    let result = json!({
+        "type": "result",
+        "subtype": "success",
+        "is_error": false,
+        "duration_ms": 6168,
+        "duration_api_ms": 6168,
+        "result": answer,
+        "session_id": id,
+        "request_id": "709b469f-790c-476a-b0a0-888158fa4d56",
+        "usage": usage,
     });
     Reply::says(format!("{result}\n"))
 }

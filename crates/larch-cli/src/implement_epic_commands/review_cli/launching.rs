@@ -58,7 +58,7 @@ pub struct Launching<'a> {
 
 /// A call that may start.
 struct Ready {
-    place: Option<Place>,
+    place: Place,
     clone: PathBuf,
 }
 
@@ -106,15 +106,9 @@ impl<'a> Launching<'a> {
         let goes_on = || self.goes_on();
         let stopped = || self.stopped(call);
         let places = Places::of(&self.run.epic(), launch.runs_on.setup.cli)?;
-        let place = match places {
-            None => None,
-            Some(places) => {
-                let first = call.duty != Duty::Search;
-                let name = call.to_string();
-                let place = places.wait((self.child, &name), first, &goes_on)?;
-                Some(place.ok_or_else(stopped)?)
-            }
-        };
+        let (first, name) = (call.duty != Duty::Search, call.to_string());
+        let place = places.wait((self.child, &name), first, &goes_on)?;
+        let place = place.ok_or_else(stopped)?;
         // It may have waited for long.
         require_vendor(&self.given.accounts, launch.runs_on.setup.cli)?;
         still_admitted(self.run, Cli::from(launch.runs_on.setup.cli))?;
@@ -162,14 +156,12 @@ impl<'a> Launching<'a> {
             // The conversation keeps each thread's total and takes it off.
             codex_baseline: PanelUsage::default(),
         };
-        if let Some(place) = &ready.place {
-            place.starting()?;
-        }
+        ready.place.starting()?;
         // The files and the place took their time.
         if !self.goes_on() {
             return Err(self.stopped(call));
         }
-        let runner = programs_watched(ready.place.as_ref().map(Place::watch));
+        let runner = programs_watched(Some(ready.place.watch()));
         let runtime = LarchRuntime::current_thread().map_err(|error| error.to_string())?;
         let mut stop = self.stop.clone();
         let called = runtime.block_on(async {

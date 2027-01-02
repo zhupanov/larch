@@ -106,7 +106,9 @@ pub(super) mod epic_check_tests {
         briefs: Mutex<Vec<String>>,
         /// The next times without an answer: how many calls are answered before, how many
         /// then are not, and whether these bring an answer that is refused.
-        away: Mutex<VecDeque<(usize, usize, bool)>>,
+        away: Mutex<VecDeque<(usize, usize, Option<&'static str>)>>,
+        /// Whether Codex is at its usage limit.
+        limited: bool,
         /// The clock of the jobs.
         pace: Pace,
     }
@@ -145,6 +147,7 @@ pub(super) mod epic_check_tests {
                 launched: Mutex::default(),
                 briefs: Mutex::default(),
                 away: Mutex::default(),
+                limited: false,
                 pace: Pace::fake(1_000_000),
             };
             made.lands("s1", 11, "one\ntwo\n");
@@ -189,7 +192,7 @@ pub(super) mod epic_check_tests {
         /// `grand-review`, whose reviewer finds something if it `finds_one`.
         pub fn review(&self, finds_one: bool) -> Vec<String> {
             // A test's epic is of one thread.
-            let (launched, away) = (&self.launched, &self.away);
+            let (launched, away, limited) = (&self.launched, &self.away, self.limited);
             let done = review_at(
                 &self.args(),
                 &|review, begin, lost| {
@@ -197,7 +200,8 @@ pub(super) mod epic_check_tests {
                     let own = name_of(&self.epic.run);
                     a_round_by(review, (&own, begin, lost), &|call, stage| {
                         launched.lock().expect("launched").push(call.to_string());
-                        gone(away).unwrap_or_else(|| plays(call, stage, judge))
+                        let gone = at_limit(limited, &call.reviewer).or_else(|| gone(away));
+                        gone.unwrap_or_else(|| plays(call, stage, judge))
                     })
                 },
                 &self.pace,
@@ -212,6 +216,7 @@ pub(super) mod epic_check_tests {
             let main = self.epic.repo(app).join("src/a.rs");
             let there = tree_name(app, "main");
             let (launched, away, briefs) = (&self.launched, &self.away, &self.briefs);
+            let limited = self.limited;
             check_at(
                 &self.args(),
                 &|trees, begin, lost, act| {
@@ -224,7 +229,9 @@ pub(super) mod epic_check_tests {
                         launch: &|call, _, stage| {
                             let one = format!("{} {:?}", call.reviewer, call.duty);
                             launched.lock().expect("launched").push(one);
-                            if let Some(failed) = gone(away) {
+                            if let Some(failed) =
+                                at_limit(limited, &call.reviewer).or_else(|| gone(away))
+                            {
                                 return Ok(failed);
                             }
                             if call.duty != Duty::Check {
@@ -355,7 +362,7 @@ pub(super) mod epic_check_tests {
         /// after them, with a question to the operator about the work `of`.
         fn refused(&self, (before, calls): (usize, usize), of: &str, go: impl Fn() -> Vec<String>) {
             self.launched();
-            *self.away.lock().expect("away") = [(before, calls, true)].into();
+            *self.away.lock().expect("away") = [(before, calls, Some("perhaps"))].into();
             let lines = go();
             assert!(lines.iter().any(|it| it.starts_with("held ")), "{lines:?}");
             let launched = self.launched();
@@ -368,7 +375,7 @@ pub(super) mod epic_check_tests {
             assert_eq!(stand.held.as_deref(), held);
             for said in [
                 &format!("{of} of cycle 1 of the epic's final review can't go on after "),
-                "epic-generic and epic-generic-substitute (refused: ",
+                "epic-generic and epic-generic-alternate and epic-generic-substitute (refused: ",
                 "in reviews/",
             ] {
                 assert!(ask.contains(said), "{ask}");
@@ -392,8 +399,15 @@ pub(super) mod epic_check_tests {
         }
     }
 
+    /// The end of a call of `who`, if it runs on Codex at its limit.
+    fn at_limit(limited: bool, who: &Party) -> Option<Brought> {
+        let why = "You've hit your usage limit".to_owned();
+        (limited && who.as_str() == "epic-generic")
+            .then(|| brought(Ran::Failed { why }, String::new()))
+    }
+
     /// The end of a call while everybody is `away`.
-    fn gone(away: &Mutex<VecDeque<(usize, usize, bool)>>) -> Option<Brought> {
+    fn gone(away: &Mutex<VecDeque<(usize, usize, Option<&'static str>)>>) -> Option<Brought> {
         let mut away = away.lock().expect("away");
         let (before, left, mumbles) = away.front_mut()?;
         let (is_gone, mumbles) = (*before == 0, *mumbles);
@@ -404,11 +418,10 @@ pub(super) mod epic_check_tests {
         drop(away);
         let why = || "exit 1".to_owned();
         is_gone.then(|| {
-            if mumbles {
-                brought(Ran::Answered, "perhaps".to_owned())
-            } else {
-                brought(Ran::Failed { why: why() }, String::new())
-            }
+            mumbles.map_or_else(
+                || brought(Ran::Failed { why: why() }, String::new()),
+                |says| brought(Ran::Answered, says.to_owned()),
+            )
         })
     }
 
@@ -420,18 +433,43 @@ pub(super) mod epic_check_tests {
         let epic = Reviewed::new();
         assert_eq!(epic.review(true), ["asked map"]);
         epic.answers(1);
-        epic.refused((0, 8), "round-1", || epic.review(true));
+        epic.refused((0, 12), "round-1", || epic.review(true));
         // At the verdicts, where the one finding is answered by nobody at all.
-        epic.refused((1, 16), "round-1", || epic.review(true));
+        epic.refused((1, 20), "round-1", || epic.review(true));
         epic.review(true);
         let run = &epic.epic.run;
         let stand = standing(run, &dir(run, 1), "round-1").expect("read");
         assert_eq!(stand.expect("one").ask, None);
         epic.answers(1);
         epic.repaired();
-        epic.refused((0, 12), "checks", || epic.checked());
+        epic.refused((0, 16), "checks", || epic.checked());
         assert_eq!(epic.checked(), ["done"]);
         assert_eq!(epic.due(), [Action::Freeze { cycle: 2 }]);
+    }
+
+    /// Everyone declines a part of the search. That is asked of nobody again by itself: the
+    /// session is told, and no pause has the job begun anew.
+    #[test]
+    fn the_final_review_is_held_where_everyone_declines() {
+        let epic = Reviewed::new();
+        assert_eq!(epic.review(true), ["asked map"]);
+        epic.answers(1);
+        epic.launched();
+        *epic.away.lock().expect("away") = [(0, 3, Some("declined: a part"))].into();
+        let run = &epic.epic.run;
+        for calls in [3, 0] {
+            let lines = epic.review(true);
+            assert!(lines[0].starts_with("held "), "{lines:?}");
+            assert_eq!(epic.launched().len(), calls);
+            let stand = standing(run, &dir(run, 1), "round-1").expect("read");
+            let stand = stand.expect("one");
+            assert_eq!(stand.ask, None);
+            let held = stand.held.expect("why");
+            assert!(
+                held.contains("everyone who may do some work declined"),
+                "{held}"
+            );
+        }
     }
 
     /// #10608: every reviewer is out for three looks at the search, two at the verdicts
@@ -443,11 +481,11 @@ pub(super) mod epic_check_tests {
         let run = &epic.epic.run;
         assert_eq!(epic.review(true), ["asked map"]);
         epic.answers(1);
-        // The generic reviewer and its stand-in, twice each at each look.
-        *epic.away.lock().expect("away") = [(0, 12, false), (1, 16, false)].into();
+        // The generic reviewer and its two stand-ins, twice each at each look.
+        *epic.away.lock().expect("away") = [(0, 18, None), (1, 20, None)].into();
         let lines = epic.review(true);
         assert_eq!(lines, ["asked repairs"]);
-        assert_eq!(epic.launched().len(), 12 + 1 + 16 + 2);
+        assert_eq!(epic.launched().len(), 18 + 1 + 20 + 2);
         let told = || {
             let text = run.read_kept("anomalies.md").expect("anomalies");
             text.matches("reviewers out since ").count()
@@ -455,11 +493,34 @@ pub(super) mod epic_check_tests {
         assert_eq!(told(), 2);
         epic.answers(1);
         epic.repaired();
-        *epic.away.lock().expect("away") = [(0, 12, false)].into();
+        *epic.away.lock().expect("away") = [(0, 16, None)].into();
         assert_eq!(epic.checked(), ["done"]);
-        assert_eq!(epic.launched().len(), 12 + 2);
+        assert_eq!(epic.launched().len(), 16 + 2);
         assert_eq!(epic.due(), [Action::Freeze { cycle: 2 }]);
         assert_eq!(told(), 3);
+    }
+
+    /// Codex is at its limit in the final review: the same model on Cursor searches,
+    /// gives its verdict beside the peer and checks the repairs. The log names it.
+    #[test]
+    fn the_alternate_reviews_the_epic_while_codex_is_at_its_limit() {
+        let mut epic = Reviewed::new();
+        epic.limited = true;
+        let calls = |epic: &Reviewed, who: &str| {
+            let launched = epic.launched();
+            let of = |one: &&String| one.contains(who);
+            launched.iter().filter(of).count()
+        };
+        epic.to_the_end(1, || epic.review(true));
+        // The search and its voice.
+        assert_eq!(calls(&epic, "epic-generic-alternate"), 2);
+        epic.repaired();
+        assert_eq!(epic.checked(), ["done"]);
+        assert_eq!(calls(&epic, "epic-generic-alternate"), 1);
+        assert_eq!(epic.due(), [Action::Freeze { cycle: 2 }]);
+        let log = crate::implement_epic_commands::checkpoint::step_logs(&epic.epic.run);
+        assert!(log.contains("epic-generic-alternate"), "{log}");
+        assert!(!log.contains("epic-generic-substitute"), "{log}");
     }
 
     /// #9562: a round begins only on a complete snapshot. Without one nobody is called.
@@ -531,7 +592,7 @@ pub(super) mod epic_check_tests {
         let run = epic.epic.run.clone();
         epic.review(true);
         epic.answers(1);
-        *epic.away.lock().expect("away") = [(1, 8, false)].into();
+        *epic.away.lock().expect("away") = [(1, 10, None)].into();
         let draining = run.path("draining");
         let ends = draining.clone();
         epic.pace = Pace::fake_then(1_000_000, move |_| fs::write(&ends, "").expect("draining"));
@@ -540,7 +601,7 @@ pub(super) mod epic_check_tests {
         let stand = standing(&run, &dir(&run, 1), "round-1");
         let stand = stand.expect("read").expect("it stands");
         assert_eq!((stand.held, stand.done), (None, false));
-        assert_eq!(epic.launched().len(), 1 + 8);
+        assert_eq!(epic.launched().len(), 1 + 10);
         fs::remove_file(draining).expect("the next session");
         epic.pace = Pace::fake(1_000_600);
         epic.review(true);

@@ -503,6 +503,7 @@ impl EpicAccount {
             return Ok(());
         }
         ask(accounts, cli)
+            .map_err(|why| format!("{NO_LOGIN}{why}"))
             .and_then(|admission| self.bind_identities(&admission))
             .map_err(|why| infrastructure_stop(&why, "Nothing was called"))?;
         self.write(&name, &asked)
@@ -514,6 +515,16 @@ const ANOTHER_BEGAN: &str = "this epic began under another account; go on from a
 
 /// How the line begins of a call that an account's login stops.
 pub const INFRASTRUCTURE: &str = "infrastructure: ";
+
+/// How the reason begins where [`EpicAccount::recheck`] finds no login that can be used.
+const NO_LOGIN: &str = "no usable login: ";
+
+/// Whether the line `why` of a stop says that the login asked can't be used. One of another
+/// user, or a record that can't be read, is something else.
+#[must_use]
+pub fn is_without_login(why: &str) -> bool {
+    (why.strip_prefix(INFRASTRUCTURE)).is_some_and(|why| why.starts_with(NO_LOGIN))
+}
 
 /// The line of a call that an account's login stops, and what follows from it.
 pub fn infrastructure_stop(why: &str, done: &str) -> String {

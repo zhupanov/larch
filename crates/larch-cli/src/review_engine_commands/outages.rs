@@ -18,7 +18,7 @@ use larch_core::{
     implement_epic::parse_utc,
     review_engine::{
         call::{CallId, Duty},
-        conversation::Conversation,
+        conversation::{Conversation, DECLINED},
         subject::Party,
     },
 };
@@ -173,10 +173,13 @@ pub struct GivenUp {
     pub dir: PathBuf,
     /// Whether it may be asked for again.
     pub goes_on: bool,
+    /// Whether everyone who may do it declined: that is never asked for again.
+    pub declined: bool,
 }
 
 /// What of the work that `holds` the review was given up, in the directories
-/// `conversations`, as the `run` sees it.
+/// `conversations`, as the `run` sees it. What everyone declined counts only once nothing
+/// else is left that can go on: the round may do without it.
 ///
 /// # Errors
 /// A record that can't be read: it could hide such work.
@@ -186,10 +189,12 @@ pub fn given_up(
     holds: &dyn Fn(&CallId) -> bool,
 ) -> Result<Vec<GivenUp>, String> {
     let mut all = Vec::new();
+    let mut waits = false;
     for dir in conversations {
         let Some(conversation) = written::<Conversation>(&dir.join(CONVERSATION))? else {
             continue;
         };
+        waits |= conversation.outages().iter().any(|it| holds(&it.call));
         let own = conversation.given_up();
         let own: Vec<_> = own.into_iter().filter(|it| holds(&it.call)).collect();
         let mut works: Vec<(String, Vec<&str>, String)> = Vec::new();
@@ -200,16 +205,23 @@ pub fn given_up(
                 None => works.push((work, vec![who], causes(&conversation.reasons(&one.call)))),
             }
         }
+        // What others declined holds nobody back who didn't.
+        let mut others = own.iter().filter(|it| it.why != DECLINED).peekable();
         if !works.is_empty() {
             let works = works.iter().map(|(work, who, why)| {
                 format!("{work} by {} (refused: {why})", who.join(" and "))
             });
             all.push(GivenUp {
                 told: works.collect::<Vec<_>>().join(", "),
-                goes_on: own.iter().all(|it| conversation.may_go_on(it, run)),
+                goes_on: others.peek().is_some()
+                    && others.all(|it| conversation.may_go_on(it, run)),
+                declined: own.iter().all(|it| it.why == DECLINED),
                 dir,
             });
         }
+    }
+    if waits || all.iter().any(|one| !one.declined) {
+        all.retain(|one| !one.declined);
     }
     Ok(all)
 }
@@ -242,12 +254,16 @@ pub(super) fn causes(reasons: &[&str]) -> String {
     ];
     let of_form = |why: &&&str| FORM.iter().any(|begins| why.starts_with(begins));
     let of_form = reasons.iter().filter(of_form).count();
+    let declined = reasons.iter().filter(|why| **why == DECLINED).count();
     let mut causes = Vec::new();
     if of_form > 0 {
         causes.push("no answer in the form asked for");
     }
-    if of_form < reasons.len() {
+    if of_form + declined < reasons.len() {
         causes.push("an entry that is missing or refused");
+    }
+    if declined > 0 {
+        causes.push("a part of the work that it declined");
     }
     causes.join(", and ")
 }
@@ -275,6 +291,13 @@ pub fn question(what: &str, (reviews, calls): (&Path, usize), all: &[GivenUp]) -
             .unwrap_or_else(|_| Path::new("-"));
         format!("{}, in {}", one.told, folder.display())
     });
+    if all.iter().any(|one| one.declined) {
+        return format!(
+            "{}{calls}{DECLINED_BY_ALL}: {}. Nobody is asked for it again, so nobody has examined it.",
+            begins(what),
+            each.collect::<Vec<_>>().join("; ")
+        );
+    }
     format!(
         "{}{calls}{EACH_REFUSED}, also after new attempts: {}. That folder has the answers, and its {CONVERSATION} the exact reasons. Once this is answered, they are asked again.",
         begins(what),
@@ -284,14 +307,26 @@ pub fn question(what: &str, (reviews, calls): (&Path, usize), all: &[GivenUp]) -
 
 /// What follows the number of calls in a [`question`].
 const EACH_REFUSED: &str = " calls: each answer to some work was refused";
+/// The same where everyone who may do some work declined it.
+const DECLINED_BY_ALL: &str = " calls: everyone who may do some work declined a part of it";
 /// What stands before it.
 const AFTER: &str = " can't go on after ";
 
 /// Whether `why` is a [`question`].
 #[must_use]
 pub fn is_question(why: &str) -> bool {
+    is_about(why, EACH_REFUSED)
+}
+
+/// Whether `why` is a [`question`] about work that everyone declined.
+#[must_use]
+pub fn is_declined_by_all(why: &str) -> bool {
+    is_about(why, DECLINED_BY_ALL)
+}
+
+fn is_about(why: &str, end: &str) -> bool {
     why.split_once(AFTER).is_some_and(|(what, rest)| {
-        let calls = rest.split_once(EACH_REFUSED).map(|(calls, _)| calls);
+        let calls = rest.split_once(end).map(|(calls, _)| calls);
         !what.contains(':') && calls.is_some_and(|calls| calls.parse::<usize>().is_ok())
     })
 }

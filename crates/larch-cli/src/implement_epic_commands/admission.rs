@@ -80,25 +80,23 @@ pub struct Places {
 }
 
 impl Places {
-    /// Those of `cli` for `epic`, `None` for a CLI without a limit.
+    /// Those of `cli` for `epic`.
     ///
     /// # Errors
     /// A setting that is no number of places, no state directory, and a process
     /// that can't tell its own identity.
-    pub fn of(epic: &str, cli: VendorProgram) -> Result<Option<Self>, String> {
-        let Some(count) = places_setting(cli, env)? else {
-            return Ok(None);
-        };
+    pub fn of(epic: &str, cli: VendorProgram) -> Result<Self, String> {
+        let count = places_setting(cli, env)?;
         let epic = hex_lower(&Sha256::digest(epic));
         let own = i32::try_from(std::process::id()).ok().and_then(process);
-        Ok(Some(Self {
+        Ok(Self {
             dir: state_dir()?
                 .join("places")
                 .join(epic)
                 .join(cli.executable()),
             count,
             launcher: own.ok_or("this process can't read when it was started")?,
-        }))
+        })
     }
 
     /// Change the calls under their lock, once what runs was looked at and those
@@ -450,18 +448,18 @@ mod admission_tests {
             [state, one("CODEX_PLACES"), one("CLAUDE_PLACES")].into(),
         ));
         let of = |epic, cli| Places::of(epic, cli).expect("places");
-        let codex = of("o/r#1", VendorProgram::Codex).expect("limited");
+        let codex = of("o/r#1", VendorProgram::Codex);
         let _place = now(&codex, "first").expect("place");
-        let again = of("o/r#1", VendorProgram::Codex).expect("limited");
+        let again = of("o/r#1", VendorProgram::Codex);
         assert!(now(&again, "second").is_none());
         for (epic, cli) in [
             ("o/r#1", VendorProgram::Claude),
+            ("o/r#1", VendorProgram::Cursor),
             ("o/r#2", VendorProgram::Codex),
         ] {
-            let other = of(epic, cli).expect("limited");
+            let other = of(epic, cli);
             assert!(now(&other, "second").is_some(), "{epic} {cli:?}");
         }
-        assert!(of("o/r#1", VendorProgram::Cursor).is_none());
         set_test_env(None);
     }
 

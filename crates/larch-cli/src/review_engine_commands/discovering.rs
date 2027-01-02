@@ -6,7 +6,7 @@
 //! again itself, this goes on from the records and repeats no answered call.
 
 use super::{
-    covering::Covered,
+    covering::{Covered, stand_ins},
     driving::{answered, load, save, text},
     grand::{CARRIED, Discovered, Discovering, Held, handed_on},
     local_findings::withheld,
@@ -305,8 +305,9 @@ fn held(ends: Ends) -> Result<Result<Found, Held>, String> {
 /// The first call that `it` can come to.
 fn first(given: &Discovering<'_>, it: &Assigned) -> Result<CallId, String> {
     let mut call = first_call(given.place, &it.reviewer, &it.assignment, it.ask);
+    let dir = given.keeper.conversation(&it.reviewer, &it.assignment);
     if it.attempts[0] == 0
-        && let Some(second) = given.panel.substitute(&it.reviewer)
+        && let Some(second) = stand_ins(given.panel, (&dir, &call), 0)?.first()
     {
         call.stands_for = Some(call.reviewer);
         call.reviewer = Party::new(second.role.id)?;

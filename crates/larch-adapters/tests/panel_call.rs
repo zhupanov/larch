@@ -1194,6 +1194,8 @@ fn installed_cursor_ask_mode_resume_keeps_history() {
     let mut environment = cursor_child_environment(credential.as_ref());
     environment.push((ChildEnvironment::Path, path));
     environment.push((ChildEnvironment::Home, home));
+    let model = std::env::var("LARCH_LIVE_CURSOR_MODEL");
+    let model = model.unwrap_or_else(|_| "composer-2.5".to_owned());
     let limits = limits("300", "2");
     let runtime = LarchRuntime::current_thread().expect("runtime");
     let runner = TokioProcessRunner::default();
@@ -1202,7 +1204,7 @@ fn installed_cursor_ask_mode_resume_keeps_history() {
         fs::create_dir_all(&out).expect("out");
         let request = PanelCall {
             cli: Cli::Cursor,
-            model: "composer-2.5",
+            model: &model,
             effort: "-",
             workdir: &dir,
             prompt,

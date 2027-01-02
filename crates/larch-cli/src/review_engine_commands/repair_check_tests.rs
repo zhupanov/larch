@@ -3,7 +3,7 @@ mod review_engine_repair_check_tests {
     use super::super::{
         child_rounds::touched,
         covering::{Cover, Covered, cover},
-        driving::{Brought, CONVERSATION, Ended},
+        driving::{Brought, CONVERSATION, Ended, Out},
         keeping::{Keeper, Shown},
         keeping_tests::review_engine_keeping_tests::ledger,
         repair_check::{Asked, check, since},
@@ -851,17 +851,31 @@ mod review_engine_repair_check_tests {
     /// after reading what the search found. The proposer is never asked.
     #[test]
     fn a_stand_in_checks_every_repair() {
+        let role = "child-generic";
+        for who in [format!("{role}-alternate"), format!("{role}-substitute")] {
+            a_stand_in_checks(&who);
+        }
+    }
+
+    fn a_stand_in_checks(who: &str) {
         let first = round(1, 'c', "none: it writes nothing");
         let panel = Panel::shipped().expect("a panel");
         let reviewer = Reviewer::new();
         let with = Cover {
             dir: &reviewer.path(),
             panel: &panel,
-            runs_on: &|_| Ok(runs_on("a")),
+            runs_on: &|one| {
+                let gone = one.role.has_next() && one.role.id != who;
+                let why = || Out::Unavailable("not installed".to_owned());
+                (!gone).then(|| runs_on("a")).ok_or_else(why)
+            },
             attempts: [ATTEMPTS; 2],
             takes_part: &[],
         };
-        let covered = cover(&call(2, Duty::Check), &with, &mut |id, _| {
+        let covered = cover(&call(2, Duty::Check), &with, &mut |id, on| {
+            if let Err(out) = on {
+                return Ok(Ended::Out(out.clone()));
+            }
             reviewer.check((&first, id, "a"), None, &|launch, stage| {
                 if launch.began != Began::StandIn {
                     return Ok(brought(THREAD, String::new(), 110));
@@ -882,7 +896,7 @@ mod review_engine_repair_check_tests {
             panic!("{covered:?}");
         };
         assert_eq!(answer.verdicts.len(), first.repairs.due.len());
-        assert_eq!(answer.call.reviewer.as_str(), "child-generic-substitute");
+        assert_eq!(answer.call.reviewer.as_str(), who);
         assert_eq!(answer.call.place.round, 2);
         let out = instead_of.expect("who was out");
         assert_eq!(out.call.reviewer.as_str(), "child-generic");

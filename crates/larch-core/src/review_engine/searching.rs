@@ -19,7 +19,7 @@ use super::{
 use crate::{
     implement_epic::{
         brief::{section, shared_text},
-        panel_answer::{CLOSE, Fault, OPEN, quoted},
+        panel_answer::{CLOSE, Fault, OPEN, between_markers, quoted},
     },
     text::balanced_fence_line_indices,
 };
@@ -281,6 +281,9 @@ const OLDER: &str = "older:";
 const READ: &str = "read:";
 /// Begins a line that makes an answer no review, wherever it stands outside a fence.
 const UNREAD: &str = "unread:";
+/// Begins the line of a reviewer that declines a part of its work. As [`UNREAD`]
+/// otherwise, and its answer may lack its form.
+const DECLINES: &str = "declined";
 const NONE: &str = "result: none";
 
 /// The form of a search's answer about `revisions`, with the part on what the
@@ -411,6 +414,31 @@ pub(super) fn is_unread(lines: &[&str]) -> bool {
     let fenced = balanced_fence_line_indices(lines);
     let mut plain = (lines.iter().enumerate()).filter(|(at, _)| !fenced.contains(at));
     plain.any(|(_, line)| behind(line, UNREAD).is_some())
+}
+
+/// Whether the `answer` to any duty says that its author declines a part: in a line outside
+/// a fence between its markers, or anywhere where it has none.
+#[must_use]
+pub fn declines(answer: &str) -> bool {
+    let lines = between_markers(answer).unwrap_or_else(|_| answer.lines().collect());
+    let fenced = balanced_fence_line_indices(&lines);
+    let mut plain = (lines.iter().enumerate()).filter(|(at, _)| !fenced.contains(at));
+    plain.any(|(_, line)| {
+        // A bullet and bold letters change nothing. A quote is of something else.
+        let of_quote = |it| {
+            [
+                '>', '`', '"', '\'', '\u{201c}', '\u{201e}', '\u{2018}', '\u{ab}', '\u{2039}',
+            ]
+            .contains(&it)
+        };
+        let line = line.trim_start_matches(|it: char| !it.is_alphanumeric() && !of_quote(it));
+        let what = line.to_lowercase().strip_prefix(DECLINES).and_then(|rest| {
+            let what = rest.trim_start_matches(['*', '_', ' ']).strip_prefix(':')?;
+            let words = words(what).filter(|it| !it.is_empty());
+            Some(words.collect::<Vec<_>>().join(" "))
+        });
+        what.is_some_and(|what| !["none", "nothing", "n/a", "no"].contains(&what.as_str()))
+    })
 }
 
 fn heading(line: &str) -> Option<(usize, &str)> {
